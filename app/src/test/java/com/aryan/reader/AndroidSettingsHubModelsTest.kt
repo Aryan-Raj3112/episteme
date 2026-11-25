@@ -118,6 +118,30 @@ class AndroidSettingsHubModelsTest {
     }
 
     @Test
+    fun `marketing theme toggle is debug only and reports its state`() {
+        val releaseActions = sharedSettingsHubModel(
+            androidSettingsHubInput(
+                uiState = ReaderScreenState(),
+                isDebugBuild = false,
+                debugMarketingThemeEnabled = true,
+            )
+        ).visibleNestedActions()
+        assertFalse(SharedSettingsAction.DEBUG_MARKETING_THEME in releaseActions)
+
+        val debugModel = sharedSettingsHubModel(
+            androidSettingsHubInput(
+                uiState = ReaderScreenState(),
+                isDebugBuild = true,
+                debugMarketingThemeEnabled = true,
+            )
+        )
+        val row = debugModel.page(SharedSettingsDestination.HELP_ABOUT)
+            .items
+            .single { it.action == SharedSettingsAction.DEBUG_MARKETING_THEME }
+        assertEquals(true, row.checked)
+    }
+
+    @Test
     fun `android settings reflect global toggles from reader state`() {
         val model = sharedSettingsHubModel(
             androidSettingsHubInput(

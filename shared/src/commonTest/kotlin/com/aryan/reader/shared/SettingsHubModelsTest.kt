@@ -541,6 +541,7 @@ class SettingsHubModelsTest {
                 includeCloudLocalDataClear = true,
                 includeDiagnosticLogExport = true,
                 includeFpsOverlayToggle = true,
+                includeDebugMarketingThemeToggle = true,
                 supportProjectAvailable = true
             )
         }.visibleNestedActions()

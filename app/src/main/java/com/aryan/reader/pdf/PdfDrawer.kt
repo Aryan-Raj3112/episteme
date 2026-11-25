@@ -806,8 +806,8 @@ internal fun PdfNavigationDrawerContent(
                         pageLabel = { highlight ->
                             context.resources.getString(R.string.pdf_page_short, highlight.pageIndex + 1)
                         },
-                        color = { highlight -> highlight.resolvedColor(customHighlightColors) },
-                        colorArgb = { highlight -> highlight.resolvedColor(customHighlightColors).toArgb() },
+                        color = { highlight -> highlight.displayColor(customHighlightColors) },
+                        colorArgb = { highlight -> highlight.displayColor(customHighlightColors).toArgb() },
                         onNavigateToHighlight = { highlight ->
                             onCloseDrawer()
                             onPageSelected(highlight.pageIndex)

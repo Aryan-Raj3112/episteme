@@ -114,6 +114,7 @@ import com.aryan.reader.shared.pdf.pdfCommentChildren
 import com.aryan.reader.shared.pdf.visiblePdfAnnotationComments
 import com.aryan.reader.shared.pdf.withoutPdfCommentThread
 import com.aryan.reader.shared.ui.SharedReaderNoteAutosave
+import com.aryan.reader.shared.ui.debugMarketingHighlightColorOrNull
 import com.aryan.reader.shared.ui.sharedMobileAnnotationSheetLayout
 import timber.log.Timber
 import java.text.DateFormat
@@ -161,6 +162,14 @@ data class PdfUserHighlight(
         colorArgb?.let { return Color(it) }
         return color.color
     }
+
+    /**
+     * The colour the reader paints. Unlike [resolvedColor], this honours the
+     * debug marketing override, so screenshots can be recoloured while an
+     * export still writes the user's real annotation colours.
+     */
+    fun displayColor(customHighlightColors: Map<PdfHighlightColor, Color> = emptyMap()): Color =
+        debugMarketingHighlightColorOrNull() ?: resolvedColor(customHighlightColors)
 }
 
 internal data class CustomPdfMenuState(
@@ -761,7 +770,7 @@ fun PdfAnnotationBottomSheet(
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 16.dp)
             ) {
-                val displayColor = highlight.resolvedColor(customHighlightColors)
+                val displayColor = highlight.displayColor(customHighlightColors)
 
                 PdfHighlightStyleRow(
                     selectedStyle = highlight.style,

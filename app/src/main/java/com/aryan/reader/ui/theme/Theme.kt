@@ -122,6 +122,8 @@ fun AppTheme(
     contrastLevel: Double = 0.0,
     textDimFactor: Float = 1.0f,
     appFontFamily: FontFamily? = null,
+    /** Debug-only exact palette; skips seed generation and text dimming. */
+    forcedColorScheme: ColorScheme? = null,
     content: @Composable () -> Unit
 ) {
     val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -155,8 +157,10 @@ fun AppTheme(
         }
     }
 
-    val finalColorScheme = remember(baseColorScheme, textDimFactor) {
-        if (textDimFactor >= 1.0f) {
+    val finalColorScheme = remember(baseColorScheme, textDimFactor, forcedColorScheme) {
+        if (forcedColorScheme != null) {
+            forcedColorScheme
+        } else if (textDimFactor >= 1.0f) {
             baseColorScheme
         } else {
             baseColorScheme.copy(

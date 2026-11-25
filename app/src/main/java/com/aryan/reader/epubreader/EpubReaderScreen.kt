@@ -184,6 +184,8 @@ import com.aryan.reader.isByokCloudTtsAvailable
 import com.aryan.reader.isByokModelReady
 import com.aryan.reader.isByokTtsReady
 import com.aryan.reader.shared.ReaderAiFeature as AiFeature
+import com.aryan.reader.shared.ui.DebugMarketingTheme
+import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import com.aryan.reader.shared.ui.SharedAnnotationExportFormatDialog
 import com.aryan.reader.shared.ui.rememberSharedReaderClockTime
 import com.aryan.reader.shared.ui.sharedAnnotationExportFormatOptions
@@ -1307,6 +1309,7 @@ fun EpubReaderHost(
         )
     }
     var customThemes by remember { mutableStateOf(loadCustomThemes(context)) }
+    val debugMarketingThemeEnabled by DebugMarketingThemeState.enabled.collectAsStateWithLifecycle()
     var globalTextureTransparency by remember {
         mutableFloatStateOf(
             if (loadThemeIsLocal(context, bookId)) {
@@ -1317,10 +1320,14 @@ fun EpubReaderHost(
         )
     }
 
-    val activeTheme = remember(currentThemeId, customThemes) {
-        BuiltInThemes.find { it.id == currentThemeId }
-            ?: customThemes.find { it.id == currentThemeId }
-            ?: BuiltInThemes[0]
+    val activeTheme = remember(currentThemeId, customThemes, debugMarketingThemeEnabled) {
+        if (debugMarketingThemeEnabled) {
+            DebugMarketingTheme.readerTheme
+        } else {
+            BuiltInThemes.find { it.id == currentThemeId }
+                ?: customThemes.find { it.id == currentThemeId }
+                ?: BuiltInThemes[0]
+        }
     }
 
     val systemIsDark = isSystemInDarkTheme()

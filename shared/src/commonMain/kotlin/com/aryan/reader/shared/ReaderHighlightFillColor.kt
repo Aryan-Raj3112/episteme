@@ -3,6 +3,7 @@ package com.aryan.reader.shared
 import androidx.compose.ui.graphics.Color
 import kotlin.math.roundToInt
 import com.aryan.reader.shared.ui.SharedNativeHighlightPaintPlan
+import com.aryan.reader.shared.ui.debugMarketingHighlightColorOrNull
 
 /**
  * The CSS a renderer should fill a highlight with, as `rgba(r, g, b, a)`.
@@ -23,7 +24,14 @@ import com.aryan.reader.shared.ui.SharedNativeHighlightPaintPlan
  */
 fun UserHighlight.fillCssColor(
     legacyAlpha: Float = SharedNativeHighlightPaintPlan.LEGACY_HIGHLIGHT_ALPHA
-): String = colorArgb?.highlightFillCss(legacyAlpha) ?: renderColor(legacyAlpha).toRgbaCss()
+): String = debugMarketingHighlightFillCssOrNull(legacyAlpha)
+    ?: colorArgb?.highlightFillCss(legacyAlpha)
+    ?: renderColor(legacyAlpha).toRgbaCss()
+
+/** The forced marketing fill, or `null` when the debug palette is off. */
+fun debugMarketingHighlightFillCssOrNull(
+    legacyAlpha: Float = SharedNativeHighlightPaintPlan.LEGACY_HIGHLIGHT_ALPHA
+): String? = debugMarketingHighlightColorOrNull()?.copy(alpha = legacyAlpha)?.toRgbaCss()
 
 /**
  * The fill for a stored colour, applying the legacy alpha by the same rule as

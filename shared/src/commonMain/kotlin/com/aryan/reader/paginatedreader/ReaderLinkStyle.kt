@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextDecoration
+import com.aryan.reader.shared.ui.debugMarketingReaderLinkColorOrNull
 import kotlin.math.abs
 
 fun SpanStyle.withReaderLinkStyle(
@@ -35,7 +36,8 @@ fun readerLinkSpanStyle(
         ?: if (isDarkTheme) Color.Black else Color.White
     val text = themeTextColor.takeIf { it.isSpecified }
         ?: if (isDarkTheme) Color.White else Color.Black
-    val linkColor = readerLinkColorForTheme(isDarkTheme, background, text)
+    val linkColor = debugMarketingReaderLinkColorOrNull()
+        ?: readerLinkColorForTheme(isDarkTheme, background, text)
     val backgroundAlpha = if (background.safeLuminance() < 0.45f) 0.24f else 0.16f
     return SpanStyle(
         color = linkColor,

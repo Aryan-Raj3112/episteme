@@ -87,6 +87,7 @@ enum class SharedSettingsAction {
     TEST_SPEECH_BUBBLE_DETECTION,
     EXPORT_LOGS,
     FPS_OVERLAY,
+    DEBUG_MARKETING_THEME,
     HELP_FEEDBACK,
     SUPPORT,
     ABOUT
@@ -398,6 +399,9 @@ data class SharedSettingsHubInput(
     /** Exposes the debug FPS meter toggle. Both hosts ship a global overlay. */
     val includeFpsOverlayToggle: Boolean = false,
     val fpsOverlayEnabled: Boolean = false,
+    /** Exposes the debug-only marketing screenshot theme override. */
+    val includeDebugMarketingThemeToggle: Boolean = false,
+    val debugMarketingThemeEnabled: Boolean = false,
     val supportProjectAvailable: Boolean = true,
     val isTabsEnabled: Boolean = true,
     val isSyncEnabled: Boolean = false,
@@ -980,6 +984,21 @@ private fun SharedSettingsHubInput.helpAndAboutCategory(): SharedSettingsCategor
                         summary = t("fps_overlay_summary", "Draw a frame-rate meter over the app"),
                         kind = SharedSettingsItemKind.TOGGLE,
                         checked = fpsOverlayEnabled
+                    )
+                )
+            }
+            if (includeDebugMarketingThemeToggle) {
+                add(
+                    item(
+                        action = SharedSettingsAction.DEBUG_MARKETING_THEME,
+                        title = t("debug_marketing_theme_title", "Marketing theme (Night Shift)"),
+                        summary = t(
+                            "debug_marketing_theme_summary",
+                            "Force the Night Shift palette across the app, both reader themes, highlights and links. Debug builds only."
+                        ),
+                        kind = SharedSettingsItemKind.TOGGLE,
+                        checked = debugMarketingThemeEnabled,
+                        keywords = listOf("screenshot", "marketing", "theme", "palette", "highlight", "link", "debug")
                     )
                 )
             }

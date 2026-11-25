@@ -91,6 +91,7 @@ import com.aryan.reader.shared.reader.pullToTurnEnabled
 import com.aryan.reader.shared.readerThemeById
 import com.aryan.reader.shared.sharedSettingsHubModel
 import com.aryan.reader.shared.toReaderSettings
+import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import com.aryan.reader.shared.ui.SharedSettingsHub
 import com.aryan.reader.shared.ui.rememberSharedSettingsItemValues
 import com.aryan.reader.shared.ui.rememberStartupBehaviorValue
@@ -147,6 +148,7 @@ fun SettingsScreen(
     // Home > More owned the FPS toggle before that screen was retired; the store is
     // process-wide so Settings reads it to render the same switch state.
     val fpsOverlayEnabled = rememberDebugFpsEnabled()
+    val debugMarketingThemeEnabled by DebugMarketingThemeState.enabled.collectAsStateWithLifecycle()
     var epubReaderDefaults by remember(context, uiState.renderMode) {
         mutableStateOf(loadAndroidEpubReaderDefaultSettings(context, uiState.renderMode))
     }
@@ -227,12 +229,19 @@ fun SettingsScreen(
     }
     // Model build allocates section/item lists; remember on its real inputs
     // so unrelated uiState emissions (progress, sync ticks) skip it.
-    val settingsModel = remember(uiState, hideReaderAi, fpsOverlayEnabled, settingsItemValues) {
+    val settingsModel = remember(
+        uiState,
+        hideReaderAi,
+        fpsOverlayEnabled,
+        debugMarketingThemeEnabled,
+        settingsItemValues,
+    ) {
         sharedSettingsHubModel(
             androidSettingsHubInput(
                 uiState = uiState,
                 hideReaderAi = hideReaderAi,
                 fpsOverlayEnabled = fpsOverlayEnabled,
+                debugMarketingThemeEnabled = debugMarketingThemeEnabled,
             ).copy(itemValues = settingsItemValues)
         )
     }
@@ -426,6 +435,8 @@ fun SettingsScreen(
                     SharedSettingsAction.EXPORT_LOGS -> viewModel.exportLogsToFile(context)
                     SharedSettingsAction.FPS_OVERLAY ->
                         DebugFpsStore.setEnabled(context, !fpsOverlayEnabled)
+                    SharedSettingsAction.DEBUG_MARKETING_THEME ->
+                        DebugMarketingThemeStore.setEnabled(context, !debugMarketingThemeEnabled)
                     SharedSettingsAction.HELP_FEEDBACK -> navController.navigateIfReady(com.aryan.reader.shared.ui.SharedMobileAppDestination.FEEDBACK)
                     SharedSettingsAction.SUPPORT -> navController.navigateIfReady(com.aryan.reader.shared.ui.SharedMobileAppDestination.SUPPORT_PROJECT)
                     SharedSettingsAction.ABOUT -> showAboutDialog = true

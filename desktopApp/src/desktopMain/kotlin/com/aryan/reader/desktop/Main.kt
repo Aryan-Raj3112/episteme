@@ -4335,6 +4335,7 @@ internal fun EpistemeDesktopApp(
                                     SharedSettingsAction.TEST_SPEECH_BUBBLE_DETECTION,
                                     SharedSettingsAction.EXPORT_LOGS,
                                     SharedSettingsAction.FPS_OVERLAY,
+                                    SharedSettingsAction.DEBUG_MARKETING_THEME,
                                     SharedSettingsAction.DEVICE_MANAGEMENT,
                                     SharedSettingsAction.STRICT_FILE_FILTER,
                                     SharedSettingsAction.PDF_FILENAME_DISPLAY_NAME,

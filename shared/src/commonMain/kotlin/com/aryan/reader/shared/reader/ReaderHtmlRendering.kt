@@ -16,7 +16,9 @@ import com.aryan.reader.paginatedreader.BorderStyle
 import com.aryan.reader.paginatedreader.CssStyle
 import com.aryan.reader.paginatedreader.isReaderMissingFigure
 import com.aryan.reader.shared.ReaderTexture
+import com.aryan.reader.shared.ui.debugMarketingReaderLinkColorOrNull
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.isSpecified
 import kotlin.math.abs
@@ -585,6 +587,15 @@ internal fun Long.toCssColor(): String {
 internal fun readerLinkCssColors(backgroundArgb: Long, textArgb: Long, darkMode: Boolean): ReaderLinkCssColors {
     val backgroundLuminance = backgroundArgb.relativeLuminance()
     val textLuminance = textArgb.relativeLuminance()
+    val alpha = if (backgroundLuminance < 0.45f) 0.24f else 0.16f
+    debugMarketingReaderLinkColorOrNull()?.let { forced ->
+        val argb = forced.toArgb().toLong() and 0xFFFFFFFFL
+        return ReaderLinkCssColors(
+            color = argb.toCssColor(),
+            decoration = argb.toCssColor(),
+            background = argb.toCssRgba(alpha)
+        )
+    }
     val candidates = if (darkMode || backgroundLuminance < 0.45f) {
         listOf(0xFF7DD3FCL, 0xFF5EEAD4L, 0xFFA5B4FCL, 0xFFFDE68AL, 0xFFFFFFFFL)
     } else {
@@ -593,7 +604,6 @@ internal fun readerLinkCssColors(backgroundArgb: Long, textArgb: Long, darkMode:
     val linkColor = candidates.firstOrNull {
         it.contrastRatio(backgroundArgb) >= 4.5f && abs(it.relativeLuminance() - textLuminance) >= 0.08f
     } ?: candidates.maxByOrNull { it.contrastRatio(backgroundArgb) } ?: if (darkMode) 0xFF7DD3FCL else 0xFF005FCCL
-    val alpha = if (backgroundLuminance < 0.45f) 0.24f else 0.16f
     return ReaderLinkCssColors(
         color = linkColor.toCssColor(),
         decoration = linkColor.toCssColor(),

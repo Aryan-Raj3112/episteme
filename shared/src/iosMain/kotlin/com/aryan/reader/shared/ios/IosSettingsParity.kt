@@ -66,5 +66,6 @@ internal fun SharedSettingsAction.iosDisposition(): IosSettingsActionDisposition
     SharedSettingsAction.TEST_PANEL_DETECTION,
     SharedSettingsAction.TEST_SPEECH_BUBBLE_DETECTION -> IosSettingsActionDisposition.DEBUG_ONLY
 
-    SharedSettingsAction.FPS_OVERLAY -> IosSettingsActionDisposition.DEBUG_ONLY
+    SharedSettingsAction.FPS_OVERLAY,
+    SharedSettingsAction.DEBUG_MARKETING_THEME -> IosSettingsActionDisposition.DEBUG_ONLY
 }

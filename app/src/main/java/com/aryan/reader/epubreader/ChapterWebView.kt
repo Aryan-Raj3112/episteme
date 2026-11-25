@@ -91,6 +91,7 @@ import com.aryan.reader.ReaderFontDiagnosticsTag
 import com.aryan.reader.copyPlainTextToClipboard
 import com.aryan.reader.getReaderTextureDataUri
 import com.aryan.reader.readerFontDiagnosticSummary
+import com.aryan.reader.shared.debugMarketingHighlightFillCssOrNull
 import com.aryan.reader.shared.fillCssColor
 import com.aryan.reader.shared.highlightFillCss
 import com.aryan.reader.shared.detectFontVariant
@@ -762,15 +763,21 @@ internal fun highlightsJsonForWebView(userHighlights: List<UserHighlight>): Stri
         obj.put("cssClass", highlight.color.cssClass)
         obj.put("colorId", highlight.color.id)
         obj.put("style", highlight.style.id)
+        val forcedFillCss = debugMarketingHighlightFillCssOrNull()
         highlight.colorArgb?.let { argb ->
             obj.put("colorArgb", argb)
-            obj.put("colorCss", argb.highlightFillCss())
+            // A forced marketing fill replaces the stored tone here too; otherwise the inline
+            // `colorCss` would beat the payload and keep painting the book's original yellow.
+            obj.put("colorCss", forcedFillCss ?: argb.highlightFillCss())
+        }
+        if (forcedFillCss != null && highlight.colorArgb == null) {
+            obj.put("colorCss", forcedFillCss)
         }
         // The tone the other surfaces fill with, alpha included. Sent for every highlight, palette or
         // custom, so a highlight looks the same here as it does in pagination and scrolling. Without
         // it the WebView painted stored colours fully opaque and palette colours tinted, which is how
         // the same book showed one highlight at two different tones.
-        obj.put("fillCss", highlight.fillCssColor())
+        obj.put("fillCss", forcedFillCss ?: highlight.fillCssColor())
         // The note mark is drawn by the document, so it has to be told which highlights carry one.
         // Its colour is fixed (HIGHLIGHT_NOTE_MARK_CSS_COLOR) and lives in the document, not in the
         // payload: a mark that took its colour from the highlight is invisible on a yellow one. The

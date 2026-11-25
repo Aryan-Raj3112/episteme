@@ -764,7 +764,7 @@ internal fun PdfHighlightsLayer(
 
             // 9. Persistent User Highlights
             userHighlightScreenRects.forEach { (highlight, screenRects) ->
-                val displayColor = highlight.resolvedColor(customHighlightColors)
+                val displayColor = highlight.displayColor(customHighlightColors)
                 drawPdfUserHighlight(
                     color = displayColor,
                     style = highlight.style,

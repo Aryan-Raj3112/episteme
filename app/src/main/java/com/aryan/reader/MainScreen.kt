@@ -21,7 +21,6 @@
 package com.aryan.reader
 
 import androidx.activity.ComponentActivity
-import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -35,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavHostController
 import com.aryan.reader.shared.SharedLibraryEditor
+import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import com.aryan.reader.shared.ui.SharedAddToShelfDialog
 import com.aryan.reader.shared.ui.SharedMobileMainScaffold
 import com.aryan.reader.shared.ui.SharedMobileTagSheet
@@ -47,10 +47,10 @@ fun MainScreen(
     navController: NavHostController
 ) {
     val context = LocalContext.current
+    val debugMarketingThemeEnabled by DebugMarketingThemeState.enabled.collectAsStateWithLifecycle()
 
     SideEffect {
-        val activity = context as? ComponentActivity
-        activity?.enableEdgeToEdge()
+        (context as? ComponentActivity)?.applyDebugMarketingSystemBars(debugMarketingThemeEnabled)
     }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()

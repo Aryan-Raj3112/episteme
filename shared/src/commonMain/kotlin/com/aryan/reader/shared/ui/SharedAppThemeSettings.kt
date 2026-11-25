@@ -157,15 +157,20 @@ fun SharedAppTheme(
     appFontFamily: FontFamily? = null,
     content: @Composable () -> Unit
 ) {
-    val darkTheme = resolveSharedAppDarkTheme(appThemeMode, isSystemInDarkTheme())
+    val forcedDarkTheme = rememberDebugMarketingThemeEnabled()
+    val darkTheme = forcedDarkTheme || resolveSharedAppDarkTheme(appThemeMode, isSystemInDarkTheme())
     val textDimFactor = sharedAppTextDimFactor(darkTheme, appTextDimFactorLight, appTextDimFactorDark)
-    val colorScheme = remember(darkTheme, appContrastOption, textDimFactor, appSeedColor) {
-        sharedAppColorScheme(
-            darkTheme = darkTheme,
-            seedColor = appSeedColor,
-            contrastLevel = appContrastOption.value,
-            textDimFactor = textDimFactor
-        )
+    val colorScheme = remember(darkTheme, appContrastOption, textDimFactor, appSeedColor, forcedDarkTheme) {
+        if (forcedDarkTheme) {
+            DebugMarketingTheme.colorScheme
+        } else {
+            sharedAppColorScheme(
+                darkTheme = darkTheme,
+                seedColor = appSeedColor,
+                contrastLevel = appContrastOption.value,
+                textDimFactor = textDimFactor
+            )
+        }
     }
 
     MaterialTheme(

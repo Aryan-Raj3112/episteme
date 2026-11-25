@@ -12,6 +12,7 @@ fun androidSettingsHubInput(
     isDebugBuild: Boolean = BuildConfig.DEBUG,
     hideReaderAi: Boolean = false,
     fpsOverlayEnabled: Boolean = false,
+    debugMarketingThemeEnabled: Boolean = false,
 ): SharedSettingsHubInput {
     val supportsSync = !isOssBuild && !isOfflineBuild
     // AI keys and models ship on every online build (iOS parity): OSS
@@ -61,5 +62,7 @@ fun androidSettingsHubInput(
         hideReaderAi = hideReaderAi,
         includeFpsOverlayToggle = isDebugBuild,
         fpsOverlayEnabled = fpsOverlayEnabled,
+        includeDebugMarketingThemeToggle = isDebugBuild,
+        debugMarketingThemeEnabled = debugMarketingThemeEnabled,
     )
 }

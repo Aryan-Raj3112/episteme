@@ -246,6 +246,8 @@ import com.aryan.reader.shared.formatSpendGuardCountdown
 import com.aryan.reader.shared.hasSpendableBalance
 import com.aryan.reader.shared.parseSpendGuardSentinel
 import com.aryan.reader.shared.spendableDisplayText
+import com.aryan.reader.shared.ui.DebugMarketingTheme
+import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import com.aryan.reader.shared.ui.launchScrollPhysics
 import com.aryan.reader.SummaryCacheManager
 import com.aryan.reader.TtsSettingsSheet
@@ -485,11 +487,16 @@ fun PdfViewerScreen(
     val tabStateMap = remember { mutableStateMapOf<String, Int>() }
     var showInsufficientCreditsDialog by remember { mutableStateOf(false) }
     var poppedUpPanelBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val debugMarketingThemeEnabled by DebugMarketingThemeState.enabled.collectAsStateWithLifecycle()
 
-    val activeTheme = remember(currentThemeId, customThemes) {
-        PdfBuiltInThemes.find { it.id == currentThemeId }
-            ?: customThemes.find { it.id == currentThemeId }
-            ?: PdfBuiltInThemes[0]
+    val activeTheme = remember(currentThemeId, customThemes, debugMarketingThemeEnabled) {
+        if (debugMarketingThemeEnabled) {
+            DebugMarketingTheme.readerTheme
+        } else {
+            PdfBuiltInThemes.find { it.id == currentThemeId }
+                ?: customThemes.find { it.id == currentThemeId }
+                ?: PdfBuiltInThemes[0]
+        }
     }
     val isPdfDarkMode = activeTheme.isDark || activeTheme.id == "reverse"
     var pageAspectRatios by remember { mutableStateOf<List<Float>>(emptyList()) }
