@@ -310,6 +310,7 @@ import com.aryan.reader.shared.ui.SharedAppThemeBottomSheet
 import com.aryan.reader.shared.ui.SharedGoogleFontsBottomSheet
 import com.aryan.reader.shared.ui.SharedGoogleFontsLabels
 import com.aryan.reader.shared.ui.SharedMobileFontsScreen
+import com.aryan.reader.shared.ui.normalizeBookCoverBytesWithSkia
 import com.aryan.reader.shared.ui.SharedMobileFontsStrings
 import com.aryan.reader.shared.ui.SharedMobileLanguageSelectionList
 import com.aryan.reader.shared.ui.SharedMobileTopAppBar
@@ -6300,16 +6301,19 @@ private fun ReaderIosApp(
             )
             // PDF cover/metadata extraction rasterizes a page through PDFium; keep it off the
             // UI thread and serialized with the shared reader pipeline (Android parity).
-            val presentation = withContext(Dispatchers.Default) {
-                if (book.type == FileType.PDF) {
+            val (presentation, coverPath) = withContext(Dispatchers.Default) {
+                val extracted = if (book.type == FileType.PDF) {
                     IosPdfiumRuntime.mutex.withLock { extractIosBookPresentation(book) }
                 } else {
                     extractIosBookPresentation(book)
                 }
+                // A comic's first page can be a multi-megabyte scan. Normalizing and
+                // writing it belongs here with extraction, not on the main thread.
+                val path = extracted.coverBytes
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { bytes -> persistIosGeneratedCover(book, bytes) }
+                extracted to path
             }
-            val coverPath = presentation.coverBytes
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { bytes -> persistIosGeneratedCover(book, bytes) }
             IosDiagnosticLogStore.record(
                 LIBRARY_COVER_LOG_TAG,
                 "extract.done id=${book.id} coverBytes=${presentation.coverBytes?.size} " +
@@ -11118,17 +11122,18 @@ private fun persistIosGeneratedCover(book: BookItem, bytes: ByteArray): String? 
         attributes = null,
         error = null,
     )
+    val storedBytes = runCatching { normalizeBookCoverBytesWithSkia(bytes) }.getOrNull() ?: bytes
     val extension = when {
-        bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xD8.toByte() &&
-            bytes[2] == 0xFF.toByte() -> "jpg"
-        bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() &&
-            bytes[1] == 0x50.toByte() &&
-            bytes[2] == 0x4E.toByte() &&
-            bytes[3] == 0x47.toByte() -> "png"
-        bytes.size >= 6 && bytes.decodeToString(0, 6) in setOf("GIF87a", "GIF89a") -> "gif"
+        storedBytes.size >= 3 &&
+            storedBytes[0] == 0xFF.toByte() &&
+            storedBytes[1] == 0xD8.toByte() &&
+            storedBytes[2] == 0xFF.toByte() -> "jpg"
+        storedBytes.size >= 8 &&
+            storedBytes[0] == 0x89.toByte() &&
+            storedBytes[1] == 0x50.toByte() &&
+            storedBytes[2] == 0x4E.toByte() &&
+            storedBytes[3] == 0x47.toByte() -> "png"
+        storedBytes.size >= 6 && storedBytes.decodeToString(0, 6) in setOf("GIF87a", "GIF89a") -> "gif"
         else -> "img"
     }
     val outputPath = "$directoryPath/${book.id.normalizedId()}.$extension"
@@ -11136,23 +11141,23 @@ private fun persistIosGeneratedCover(book: BookItem, bytes: ByteArray): String? 
     if (file == null) {
         IosDiagnosticLogStore.record(
             LIBRARY_COVER_LOG_TAG,
-            "persist.open-failed id=${book.id} path=$outputPath bytes=${bytes.size}",
+            "persist.open-failed id=${book.id} path=$outputPath bytes=${storedBytes.size}",
         )
         return null
     }
     val written = try {
-        bytes.usePinned { pinned ->
-            fwrite(pinned.addressOf(0), 1u, bytes.size.toULong(), file)
+        storedBytes.usePinned { pinned ->
+            fwrite(pinned.addressOf(0), 1u, storedBytes.size.toULong(), file)
         }
     } finally {
         fclose(file)
     }
-    val succeeded = outputPath.takeIf { written == bytes.size.toULong() }
+    val succeeded = outputPath.takeIf { written == storedBytes.size.toULong() }
     // The whole point of logging the resolved path: the renderer is later handed
     // whatever this returns, and a mismatch between the two is invisible otherwise.
     IosDiagnosticLogStore.record(
         LIBRARY_COVER_LOG_TAG,
-        "persist.done id=${book.id} path=$outputPath expected=${bytes.size} written=$written " +
+        "persist.done id=${book.id} path=$outputPath expected=${storedBytes.size} written=$written " +
             "exists=${NSFileManager.defaultManager.fileExistsAtPath(outputPath)} ok=${succeeded != null}",
     )
     // Covers are rewritten in place at a stable path, so any decoded bitmap still

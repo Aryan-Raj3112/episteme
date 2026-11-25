@@ -33,7 +33,7 @@ class BookCoverImageCacheIosTest {
             BookCoverImageCache.clearForTests()
             writeCover(path, width = 64, height = 64)
 
-            val first = BookCoverImageCache.load(path)
+            val first = BookCoverImageCache.load(path, 512, 512)
             assertNotNull(first)
             assertEquals(64, first.width)
 
@@ -43,7 +43,7 @@ class BookCoverImageCacheIosTest {
             // until the app was restarted.
             writeCover(path, width = 96, height = 48)
 
-            val second = BookCoverImageCache.load(path)
+            val second = BookCoverImageCache.load(path, 512, 512)
             assertNotNull(second)
             assertEquals(96, second.width)
             assertEquals(48, second.height)
@@ -51,21 +51,21 @@ class BookCoverImageCacheIosTest {
     }
 
     @Test
-    fun largeCoversAreCachedAtThumbnailSize() = runTest {
+    fun largeCoversAreDecodedForTheRequestedView() = runTest {
         withTempCoverFile("large-cover.png") { path ->
             BookCoverImageCache.clearForTests()
             writeCover(path, width = 1200, height = 800)
 
-            val bitmap = BookCoverImageCache.load(path)
+            val bitmap = BookCoverImageCache.load(path, 512, 512)
 
             assertNotNull(bitmap)
+            // Crop semantics need the 768px width to cover a square 512px view,
+            // but the source must not be decoded at its full 1200px size.
+            assertTrue(bitmap.width >= 512, "width ${bitmap.width} did not cover the view")
+            assertTrue(bitmap.height >= 512, "height ${bitmap.height} did not cover the view")
             assertTrue(
-                bitmap.width <= BookCoverMaxDimensionPx,
-                "width ${bitmap.width} exceeded $BookCoverMaxDimensionPx",
-            )
-            assertTrue(
-                bitmap.height <= BookCoverMaxDimensionPx,
-                "height ${bitmap.height} exceeded $BookCoverMaxDimensionPx",
+                maxOf(bitmap.width, bitmap.height) <= 768,
+                "decoded ${bitmap.width}x${bitmap.height} exceeded the 512px cover budget",
             )
         }
     }
@@ -76,10 +76,10 @@ class BookCoverImageCacheIosTest {
             BookCoverImageCache.clearForTests()
             writeCover(path, width = 40, height = 40)
 
-            val loaded = BookCoverImageCache.load(path)
+            val loaded = BookCoverImageCache.load(path, 512, 512)
 
             assertNotNull(loaded)
-            assertEquals(loaded, BookCoverImageCache.peek(path))
+            assertEquals(loaded, BookCoverImageCache.peek(path, 512, 512))
         }
     }
 
@@ -88,12 +88,32 @@ class BookCoverImageCacheIosTest {
         withTempCoverFile("late-cover.png") { path ->
             BookCoverImageCache.clearForTests()
             // Extraction writes the file after the grid has already asked for it.
-            assertNull(BookCoverImageCache.load(path))
-            assertNull(BookCoverImageCache.peek(path))
+            assertNull(BookCoverImageCache.load(path, 512, 512))
+            assertNull(BookCoverImageCache.peek(path, 512, 512))
 
             writeCover(path, width = 32, height = 32)
 
-            assertEquals(32, BookCoverImageCache.load(path)?.width)
+            assertEquals(32, BookCoverImageCache.load(path, 512, 512)?.width)
+        }
+    }
+
+    @Test
+    fun differentViewSizesKeepSeparateCachedEntries() = runTest {
+        withTempCoverFile("sized-cover.png") { path ->
+            BookCoverImageCache.clearForTests()
+            writeCover(path, width = 1200, height = 800)
+
+            val large = BookCoverImageCache.load(path, 800, 800)
+            val small = BookCoverImageCache.load(path, 256, 256)
+
+            assertNotNull(large)
+            assertNotNull(small)
+            assertEquals(1200, large.width)
+            assertEquals(256, small.height)
+            assertTrue(large !== small)
+            assertEquals(large, BookCoverImageCache.peek(path, 800, 800))
+            assertEquals(small, BookCoverImageCache.peek(path, 256, 256))
+            assertEquals(2, BookCoverImageCache.cacheEntryCountForTests())
         }
     }
 
@@ -102,13 +122,13 @@ class BookCoverImageCacheIosTest {
         withTempCoverFile("invalidated-cover.png") { path ->
             BookCoverImageCache.clearForTests()
             writeCover(path, width = 40, height = 40)
-            BookCoverImageCache.load(path)
+            BookCoverImageCache.load(path, 512, 512)
             val before = BookCoverImageCache.revision
 
             BookCoverImageCache.invalidate(path)
 
             assertNotEquals(before, BookCoverImageCache.revision)
-            assertNull(BookCoverImageCache.peek(path))
+            assertNull(BookCoverImageCache.peek(path, 512, 512))
         }
     }
 

@@ -68,15 +68,34 @@ import org.json.JSONArray
 import androidx.room.withTransaction
 
 private const val COVER_CACHE_DIR = "cover_cache"
-private const val DIRECT_EMBEDDED_COVER_MAX_BYTES = 8L * 1024L * 1024L
-private const val EMBEDDED_COVER_MAX_DIMENSION = 1200
 
 /**
- * Generated thumbnails render at <=72dp in every list/grid, so 600px covers even the densest
- * phones at ~3x. The previous 800px PNG pass produced covers 10x larger than needed.
+ * Embedded covers are kept byte-for-byte when they are already a sane display source. Larger
+ * originals are re-encoded so a library full of 4000px scans cannot turn the cover cache into
+ * several gigabytes of data.
  */
-private const val GENERATED_COVER_MAX_DIMENSION = 600
-private const val GENERATED_COVER_JPEG_QUALITY = 85
+internal const val DIRECT_EMBEDDED_COVER_MAX_BYTES = 1_572_864L // 1.5 MiB
+internal const val EMBEDDED_COVER_ORIGINAL_MAX_DIMENSION = 3000
+internal const val EMBEDDED_COVER_REENCODE_MAX_DIMENSION = 1600
+
+/**
+ * Generated covers keep enough resolution for a 160dp cell on a 3x display and for the larger
+ * player hero, without storing a full-resolution page render.
+ */
+internal const val GENERATED_COVER_MAX_DIMENSION = 1200
+internal const val GENERATED_COVER_JPEG_QUALITY = 90
+
+/**
+ * Transient bound for the in-memory bitmap being scaled before JPEG encoding. This is an
+ * allocation cap, not the on-disk JPEG size: at 1600px the bitmap itself can exceed 8MB.
+ */
+private const val COVER_BITMAP_MAX_BYTES = 32L * 1024L * 1024L
+
+internal fun canStoreEmbeddedCoverDirectly(byteCount: Int, width: Int, height: Int): Boolean =
+    byteCount > 0 &&
+        byteCount.toLong() <= DIRECT_EMBEDDED_COVER_MAX_BYTES &&
+        width in 1..EMBEDDED_COVER_ORIGINAL_MAX_DIMENSION &&
+        height in 1..EMBEDDED_COVER_ORIGINAL_MAX_DIMENSION
 
 /** A just-written cover is briefly unreferenced: the file lands before its row is updated. */
 private const val COVER_CACHE_ORPHAN_GRACE_MILLIS = 60L * 60L * 1000L
@@ -1157,14 +1176,28 @@ class RecentFilesRepository(
      * written, which keeps the cache from accumulating duplicates without listing the directory.
      */
     override suspend fun saveCoverToCache(bitmap: Bitmap, uri: Uri, previousPath: String?): String? = withContext(Dispatchers.IO) {
+        saveCoverBitmapToCache(
+            bitmap = bitmap,
+            uri = uri,
+            previousPath = previousPath,
+            maxDimension = GENERATED_COVER_MAX_DIMENSION,
+        )
+    }
+
+    private fun saveCoverBitmapToCache(
+        bitmap: Bitmap,
+        uri: Uri,
+        previousPath: String?,
+        maxDimension: Int,
+    ): String? {
         val cacheDir = getCoverCacheDirInternal()
         val file = File(cacheDir, coverFileName(uri, "jpg"))
         var fos: FileOutputStream? = null
         var scaledCopy: Bitmap? = null
         try {
             val bitmapToSave = bitmap.scaledToCanvasLimit(
-                maxBytes = 2L * 1024L * 1024L,
-                maxDimension = GENERATED_COVER_MAX_DIMENSION
+                maxBytes = COVER_BITMAP_MAX_BYTES,
+                maxDimension = maxDimension
             ).also {
                 if (it !== bitmap) scaledCopy = it
             }
@@ -1173,11 +1206,11 @@ class RecentFilesRepository(
             fos.flush()
             Timber.d("Saved cover image to: ${file.absolutePath}")
             deleteCoverCacheEntry(previousPath)
-            return@withContext file.absolutePath
+            return file.absolutePath
         } catch (e: Exception) {
             Timber.e(e, "Failed to save cover image to cache for $uri")
             file.delete()
-            return@withContext null
+            return null
         } finally {
             fos?.close()
             scaledCopy?.recycle()
@@ -1191,18 +1224,18 @@ class RecentFilesRepository(
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
 
         val safeExtension = extension.lowercase().takeIf { it in EMBEDDED_COVER_EXTENSIONS } ?: "png"
-        if (
-            bytes.size.toLong() <= DIRECT_EMBEDDED_COVER_MAX_BYTES &&
-            bounds.outWidth <= EMBEDDED_COVER_MAX_DIMENSION &&
-            bounds.outHeight <= EMBEDDED_COVER_MAX_DIMENSION
-        ) {
+        if (canStoreEmbeddedCoverDirectly(bytes.size, bounds.outWidth, bounds.outHeight)) {
             return@withContext saveEmbeddedCoverBytesToCache(bytes, uri, safeExtension, previousPath)
         }
 
+        // Keep the sampled longest edge close to the re-encode target. Allowing one step
+        // down to 75% of the target caps the transient bitmap at roughly 15MB instead of
+        // decoding a just-over-1600px original at full size only to shrink it immediately.
+        // The saved cover then lands at 1200-1600px, never above the target.
+        val samplingFloor = (EMBEDDED_COVER_REENCODE_MAX_DIMENSION * 3) / 4
         var sampleSize = 1
         while (
-            (bounds.outWidth / sampleSize) > EMBEDDED_COVER_MAX_DIMENSION ||
-            (bounds.outHeight / sampleSize) > EMBEDDED_COVER_MAX_DIMENSION
+            maxOf(bounds.outWidth, bounds.outHeight) / (sampleSize * 2) >= samplingFloor
         ) {
             sampleSize *= 2
         }
@@ -1215,7 +1248,12 @@ class RecentFilesRepository(
         ) ?: return@withContext null
 
         try {
-            return@withContext saveCoverToCache(decoded, uri, previousPath)
+            return@withContext saveCoverBitmapToCache(
+                bitmap = decoded,
+                uri = uri,
+                previousPath = previousPath,
+                maxDimension = EMBEDDED_COVER_REENCODE_MAX_DIMENSION,
+            )
         } finally {
             decoded.recycle()
         }

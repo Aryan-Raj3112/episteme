@@ -295,7 +295,7 @@ internal class PptxTextPage(
 internal class PptxCoverGenerator(context: Context) {
     private val appContext = context.applicationContext
 
-    suspend fun generateCover(uri: Uri, targetHeight: Int = 800): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun generateCover(uri: Uri, targetHeight: Int = 1200): Bitmap? = withContext(Dispatchers.IO) {
         val cacheFile = File(appContext.cacheDir, "pptx_cover_${System.currentTimeMillis()}.pptx")
         try {
             openInputStream(uri)?.use { input ->

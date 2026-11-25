@@ -45,10 +45,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Palette sampling decodes far smaller than the 512px cover cache: 32px is
- * enough for hue statistics and cheap enough to redo whenever a cover changes.
+ * Palette sampling decodes far smaller than a displayed cover: 32px is enough
+ * for hue statistics and cheap enough to redo whenever a cover changes.
  */
 private const val SharedCoverPaletteDecodeDimension = 32
+
+/** The backdrop is intentionally soft and scaled 1.7x; decoding it at hero size is wasted. */
+private const val SharedCoverBackdropMaxDimensionPx = 512
 
 private val SharedHeroShape = RoundedCornerShape(24.dp)
 
@@ -80,7 +83,11 @@ internal object SharedCoverPaletteCache {
         entries[path]?.let { cached ->
             if (cached.stamp == stamp) return cached.palette
         }
-        val bitmap = decodeBookCoverBitmap(path, SharedCoverPaletteDecodeDimension) ?: return null
+        val bitmap = decodeBookCoverBitmap(
+            path = path,
+            targetWidthPx = SharedCoverPaletteDecodeDimension,
+            targetHeightPx = SharedCoverPaletteDecodeDimension,
+        ) ?: return null
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.readPixels(pixels)
         val palette = sharedCoverPaletteFromPixels(pixels, bitmap.width, bitmap.height) ?: return null
@@ -143,6 +150,7 @@ internal fun SharedPlayerBackdrop(
                     scaleX = 1.7f
                     scaleY = 1.7f
                 },
+                maxDecodeDimensionPx = SharedCoverBackdropMaxDimensionPx,
             )
         }
         Box(
