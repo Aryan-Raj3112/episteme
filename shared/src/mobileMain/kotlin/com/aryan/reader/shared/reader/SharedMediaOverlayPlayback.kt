@@ -11,17 +11,26 @@ import kotlin.math.roundToInt
  * sounds: two platforms advancing differently is a highlight that drifts from the voice, which is
  * the one bug this whole feature exists to avoid.
  *
- * The engines differ in mechanism and must agree in behaviour. Both now give the boundary to the
- * player, which is the point:
+ * The engines differ in mechanism and must agree in behaviour. Both hand the clip boundaries to the
+ * player; they differ in what a boundary costs:
  *
- * - **Android** builds one ExoPlayer `MediaItem` per clip with a `ClippingConfiguration`, so
- *   `onMediaItemTransition` *is* the active-fragment signal — no polling, no drift.
+ * - **Android** plays a whole *run* of one audio file as one clipped `MediaItem`
+ *   ([SharedMediaOverlayAudioRun]) and resolves the active clip from the player clock. One item per
+ *   clip was the first design, and it is what silenced the first word of every sentence: a playlist
+ *   transition flushes the audio decoder, and an Opus decoder discards 80 ms of seek pre-roll after
+ *   a flush. A run only breaks where the audio breaks, so a correction in the clock replaces a
+ *   correction from the codec.
  * - **iOS** builds one `AVPlayerItem` per clip over a shared asset, carrying the clip's end as
  *   `forwardPlaybackEndTime`, and `AVPlayerItemDidPlayToEndTime` is the transition. `AVPlayerItem`
  *   has no start counterpart to that property, so the clip's beginning is a seek — which must be
  *   issued paused, because a seek issued while playing does not stop playback and doubles the opening
  *   of every line. It used to seek while playing, from a periodic observer that also had to do the
  *   boundary arithmetic; both are gone.
+ *
+ * The asymmetry is deliberate and documented at the iOS engine: the discard above is an Android
+ * decoder behaviour, and rebuilding iOS's playback around a clock would trade a working mechanism
+ * for an unverifiable one. [SharedMediaOverlayAudioRun] is shared, so the two can converge there if
+ * the loss is ever heard on iOS.
  */
 
 /** Where playback is, and how it is going. */

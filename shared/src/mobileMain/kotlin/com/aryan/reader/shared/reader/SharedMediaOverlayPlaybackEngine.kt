@@ -9,8 +9,9 @@ import kotlinx.coroutines.flow.asStateFlow
  *
  * Deliberately narrow. Everything sequencing-related is a pure function in this package, so the
  * engines only have to move audio and report where they are — which is the part that genuinely
- * differs (ExoPlayer clips per `MediaItem`; `AVPlayer` seeks and watches the clock). A wider
- * interface would put sequencing decisions back where they can drift.
+ * differs (ExoPlayer runs one clipped item per audio run and reads the clip off its clock;
+ * `AVPlayer` seeks per clip and watches the item end). A wider interface would put sequencing
+ * decisions back where they can drift.
  */
 interface SharedMediaOverlayPlayback {
     val state: StateFlow<SharedMediaOverlayPlaybackState>

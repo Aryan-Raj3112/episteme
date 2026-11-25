@@ -10,10 +10,11 @@ import kotlin.test.assertTrue
  * The platform-free half of media overlay playback: what plays, how long each clip really runs, and
  * what "next" means.
  *
- * These are the decisions two engines must agree on. Android hands clip boundaries to ExoPlayer as
- * `ClippingConfiguration`; iOS has to enforce them itself against an `AVPlayer` clock. If the two
- * disagreed about where a clip ends, the highlight would drift from the voice — the one bug this
- * feature exists not to have. So the rules live here, tested once, and both engines consume them.
+ * These are the decisions two engines must agree on. Android plays a whole run of one file as a
+ * clipped `MediaItem` and resolves the clip from its clock; iOS seeks a shared asset per clip and
+ * watches the item end. If the two disagreed about where a clip ends, the highlight would drift from
+ * the voice — the one bug this feature exists not to have. So the rules live here, tested once, and
+ * both engines consume them.
  */
 class SharedMediaOverlayPlaybackPlanTest {
 

@@ -14,11 +14,20 @@ import platform.posix.memcpy
 /**
  * iOS media overlay playback.
  *
- * **The mechanism is Android's, as far as AVFoundation allows.** Android hands ExoPlayer one
- * `MediaItem` per clip with a `ClippingConfiguration`, and `onMediaItemTransition` *is* the
- * active-fragment signal — no polling, no arithmetic, nothing to get wrong at a boundary. iOS builds
- * one `AVPlayerItem` per clip over a shared asset, carrying the clip's end as
- * `forwardPlaybackEndTime`, and `AVPlayerItemDidPlayToEndTime` is that same transition.
+ * **One `AVPlayerItem` per clip, over a shared asset.** The clip's end is its
+ * `forwardPlaybackEndTime`, and `AVPlayerItemDidPlayToEndTime` is the transition — the player, not a
+ * sampling clock, is the sequencer. That is mechanically what Android used to do with a `MediaItem`
+ * per clip, and Android has moved away from it for a reason that is real there and only there: a
+ * playlist transition resets the audio renderer, and an Opus decoder on Android throws away 80 ms of
+ * seek pre-roll after that reset, so every sentence lost its first word. Android now plays a whole
+ * run of one file as a single clipped item and reads the active clip off the clock
+ * ([SharedMediaOverlayAudioRun]).
+ *
+ * This engine keeps its per-clip items deliberately. Nothing here has shown that loss, the fix is not
+ * verifiable without the recording that caused it, and rebuilding a working mechanism on a hypothesis
+ * is how a reader who is deaf in one ear gets a regression. If the loss is ever heard on iOS,
+ * `SharedMediaOverlayClip.audioRuns()` is the cut to make: the clip indices in
+ * [SharedMediaOverlayPlaybackState] do not change, and no host code would have to.
  *
  * One asymmetry is real. `AVPlayerItem` declares `forwardPlaybackEndTime` and
  * `reversePlaybackEndTime` and **no start counterpart**, so a clip's beginning cannot be a property

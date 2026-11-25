@@ -108,7 +108,10 @@ class MediaOverlayPlaybackService : MediaSessionService(), Player.Listener {
         // shade, for a chapter that already finished, is worse than no entry.
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
 
-        val exoPlayer = ExoPlayer.Builder(this)
+        // The renderers factory is where the MP4 Opus pre-skip is repaired before the decoder sees
+        // it: unpatched, media3 reads the header little-endian and every decode session discards 299 ms
+        // of narration instead of 6.5 ms. See MediaOverlayRenderersFactory.
+        val exoPlayer = ExoPlayer.Builder(this, MediaOverlayRenderersFactory(this))
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(this).setDataSourceFactory(archive.dataSourceFactory(this))
             )
