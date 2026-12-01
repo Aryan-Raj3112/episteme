@@ -84,11 +84,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -127,6 +128,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -141,7 +144,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
@@ -246,6 +248,8 @@ import com.aryan.reader.shared.formatSpendGuardCountdown
 import com.aryan.reader.shared.hasSpendableBalance
 import com.aryan.reader.shared.parseSpendGuardSentinel
 import com.aryan.reader.shared.spendableDisplayText
+import com.aryan.reader.shared.ui.animatedPadding
+import com.aryan.reader.shared.ui.rememberAnimatedDpState
 import com.aryan.reader.shared.ui.DebugMarketingTheme
 import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import com.aryan.reader.shared.ui.launchScrollPhysics
@@ -839,6 +843,123 @@ private class PdfViewerScreenContentInputs(
     val viewModel: MainViewModel,
 )
 
+/**
+ * Owns the top-overlay inset animation outside every large reader scope. The animated value is
+ * read by overlay padding in the layout phase, so the setup/content composables do not restart on
+ * each animation frame when the chrome is shown or hidden.
+ */
+@Composable
+private fun PdfTopOverlayInsetDriver(surfaceState: PdfViewerSurfaceState) {
+    val showBars by surfaceState.showBars
+    val isEditMode by surfaceState.isEditMode
+    val isTopToolbarEnabled by surfaceState.isTopToolbarEnabled
+    val systemUiMode by surfaceState.systemUiMode
+    val statusBarHeightDp by surfaceState.statusBarHeightDp
+    val isPdfTabStripVisible by surfaceState.isPdfTabStripVisible
+    val showStandardBars = showBars && !isEditMode
+    val showTopBar = showStandardBars && isTopToolbarEnabled
+    val isSplitPane = surfaceState.isSplitPane
+    val targetTopOverlayInset = remember(
+        showTopBar,
+        systemUiMode,
+        statusBarHeightDp,
+        isPdfTabStripVisible,
+        isSplitPane
+    ) {
+        if (!showTopBar) {
+            0.dp
+        } else {
+            var inset = 56.dp
+            // A split pane sits below the workspace toolbar, which already pads for the status bar.
+            val isStatusBarVisible = !isSplitPane &&
+                (
+                    systemUiMode == SystemUiMode.DEFAULT ||
+                        (systemUiMode == SystemUiMode.SYNC && showStandardBars)
+                    )
+            if (isStatusBarVisible) inset += statusBarHeightDp
+            if (isPdfTabStripVisible) inset += PdfTabStripHeight
+            inset
+        }
+    }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(targetTopOverlayInset) {
+        if (!initialized) {
+            surfaceState.topOverlayInsetAnimation.snapTo(targetTopOverlayInset)
+            initialized = true
+        } else {
+            surfaceState.topOverlayInsetAnimation.animateTo(
+                targetValue = targetTopOverlayInset,
+                animationSpec = tween(durationMillis = 200),
+            )
+        }
+    }
+}
+
+/**
+ * Publishes the scroll limits from a tiny scope. They depend on the IME, the edit-mode dock and
+ * the animated vertical header; reading those here keeps their updates from restarting
+ * [PdfViewerScreenContent] and the document surface with it.
+ */
+@Composable
+private fun PdfScrollLimitDriver(surfaceState: PdfViewerSurfaceState) {
+    val density = surfaceState.density.value
+    val isEditMode by surfaceState.isEditMode
+    val navBarHeight = surfaceState.navBarHeight.value
+    val dockLocation by surfaceState.dockLocation
+    val isDockMinimized by surfaceState.isDockMinimized
+    val systemUiMode by surfaceState.systemUiMode
+    val showBars by surfaceState.showBars
+    val isBottomToolbarEnabled by surfaceState.isBottomToolbarEnabled
+    val verticalHeaderHeight = surfaceState.verticalHeaderHeight.value
+    val showStandardBars = showBars && !isEditMode
+    val showBottomBar = showStandardBars && isBottomToolbarEnabled
+    val imeHeight = WindowInsets.ime.getBottom(density)
+    val bottomScrollLimitPx = remember(
+        isEditMode,
+        imeHeight,
+        navBarHeight,
+        dockLocation,
+        isDockMinimized,
+        systemUiMode,
+        showBottomBar,
+    ) {
+        // navBarHeight is bridged as 0 for split panes (the system bar is hidden).
+        val effectiveNavBar = if (
+            systemUiMode == SystemUiMode.DEFAULT ||
+            (systemUiMode == SystemUiMode.SYNC && showBottomBar)
+        ) navBarHeight else 0
+        if (isEditMode) {
+            if (imeHeight > 0) {
+                imeHeight.toFloat()
+            } else if (dockLocation == DockLocation.BOTTOM && !isDockMinimized) {
+                with(density) { 64.dp.toPx() } + effectiveNavBar
+            } else {
+                with(density) { 16.dp.toPx() } + effectiveNavBar
+            }
+        } else if (showBottomBar) {
+            with(density) { 56.dp.toPx() } + effectiveNavBar
+        } else {
+            effectiveNavBar.toFloat()
+        }
+    }
+    val topScrollLimitPx = with(density) { verticalHeaderHeight.toPx() }
+    SideEffect {
+        surfaceState.bottomScrollLimitPx.value = bottomScrollLimitPx
+        surfaceState.topScrollLimitPx.value = topScrollLimitPx
+    }
+    LaunchedEffect(imeHeight, navBarHeight, systemUiMode, showStandardBars, isEditMode, bottomScrollLimitPx) {
+        Timber.tag(PDF_LAYOUT_DEBUG_TAG).d("""
+            [Global Metrics]
+            - IME Height: ${imeHeight}px (${with(density) { imeHeight.toDp() }})
+            - Nav Bar Height: ${navBarHeight}px (${with(density) { navBarHeight.toDp() }})
+            - System UI Mode: $systemUiMode
+            - Show Standard Bars: $showStandardBars
+            - Is Edit Mode: $isEditMode
+            - Bottom Scroll Limit: ${bottomScrollLimitPx}px
+        """.trimIndent())
+    }
+}
+
 @Composable
 @OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
 private fun PdfViewerScreenContent(
@@ -1028,12 +1149,7 @@ private fun PdfViewerScreenContent(
     val dockHeightPx = surfaceState.dockHeightPx.value
     val density = surfaceState.density.value
     val viewConfiguration = surfaceState.viewConfiguration
-    val statusBarHeightDp = surfaceState.statusBarHeightDp.value
     val searchState = surfaceState.searchState
-    val navBarHeight = surfaceState.navBarHeight.value
-    val verticalHeaderHeight = surfaceState.verticalHeaderHeight.value
-    val topOverlayInset = surfaceState.topOverlayInset.value
-    val verticalFooterHeight = surfaceState.verticalFooterHeight.value
     var errorMessage by surfaceState.errorMessage
     var showToolSettings by surfaceState.showToolSettings
     val isHighlighterSnapEnabled = surfaceState.isHighlighterSnapEnabled
@@ -4133,44 +4249,6 @@ private fun PdfViewerScreenContent(
     var smartSearchResult by remember { mutableStateOf<SmartSearchResult?>(null) }
     var currentPdfSearchResult by remember { mutableStateOf<SearchResult?>(null) }
 
-    val imeHeight = WindowInsets.ime.getBottom(density)
-
-    val bottomScrollLimitPx = remember(isEditMode, imeHeight, navBarHeight, dockLocation, isDockMinimized, systemUiMode, showBottomBar) {
-        // navBarHeight is bridged as 0 for split panes (the system bar is hidden).
-        val effectiveNavBar = if (systemUiMode == SystemUiMode.DEFAULT || (systemUiMode == SystemUiMode.SYNC && showBottomBar)) navBarHeight else 0
-        if (isEditMode) {
-            if (imeHeight > 0) {
-                imeHeight.toFloat()
-            } else {
-                if (dockLocation == DockLocation.BOTTOM && !isDockMinimized) {
-                    with(density) { 64.dp.toPx() } + effectiveNavBar
-                } else {
-                    with(density) { 16.dp.toPx() } + effectiveNavBar
-                }
-            }
-        } else {
-            if (showBottomBar) {
-                with(density) { 56.dp.toPx() } + effectiveNavBar
-            } else {
-                effectiveNavBar.toFloat()
-            }
-        }
-    }
-
-    val topScrollLimitPx = with(density) { verticalHeaderHeight.toPx() }
-
-    LaunchedEffect(imeHeight, navBarHeight, systemUiMode, showStandardBars, isEditMode, bottomScrollLimitPx) {
-        Timber.tag(PDF_LAYOUT_DEBUG_TAG).d("""
-            [Global Metrics]
-            - IME Height: ${imeHeight}px (${with(density) { imeHeight.toDp() }})
-            - Nav Bar Height: ${navBarHeight}px (${with(density) { navBarHeight.toDp() }})
-            - System UI Mode: $systemUiMode
-            - Show Standard Bars: $showStandardBars
-            - Is Edit Mode: $isEditMode
-            - Bottom Scroll Limit: ${bottomScrollLimitPx}px
-        """.trimIndent())
-    }
-
     LaunchedEffect(searchState.searchQuery, currentBookId) {
         val query = searchState.searchQuery
         if (query.isBlank() || currentBookId == null) {
@@ -4524,8 +4602,6 @@ private fun PdfViewerScreenContent(
             all = visibleTextBoxes,
             byPage = visibleTextBoxesByPage,
         )
-        surfaceState.bottomScrollLimitPx.value = bottomScrollLimitPx
-        surfaceState.topScrollLimitPx.value = topScrollLimitPx
         surfaceState.visibleUserHighlights = visibleUserHighlights
         surfaceState.bubbleZoomDownloadProgress = bubbleZoomDownloadProgress
         surfaceState.scrubDebounceJob = scrubDebounceJob
@@ -4589,6 +4665,8 @@ private fun PdfViewerScreenContent(
         surfaceState.uriHandler = uriHandler
     }
 
+    PdfTopOverlayInsetDriver(surfaceState)
+    PdfScrollLimitDriver(surfaceState)
     PdfViewerScreenOverlays(surfaceState)
 }
 
@@ -5756,6 +5834,7 @@ private class PdfViewerDocumentSetupInputs(
     val systemUiMode: PdfViewerMutableValue<SystemUiMode>,
 )
 
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 @OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
 private fun PdfViewerDocumentSetup(
@@ -6260,10 +6339,14 @@ private fun PdfViewerDocumentSetup(
     val density = LocalDensity.current
     val viewConfiguration = LocalViewConfiguration.current
 
-    val statusBarHeightDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+    // Visibility-independent insets keep the reader layout stable while the platform
+    // animates the system bars for the chrome toggle.
+    val statusBarHeightDp = with(density) {
+        WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp()
+    }
     val dummySearcher: suspend (String) -> List<SearchResult> = { emptyList() }
     val searchState = rememberSearchState(scope = coroutineScope, searcher = dummySearcher)
-    val navBarHeight = WindowInsets.systemBars.getBottom(density)
+    val navBarHeight = WindowInsets.navigationBarsIgnoringVisibility.getBottom(density)
     // Split view hides the system navigation bar; panes must not reserve its
     // height or every pane's bottom chrome floats above a phantom bar.
     val effectiveNavBarHeight = if (isSplitPane) 0 else navBarHeight
@@ -6294,42 +6377,6 @@ private fun PdfViewerDocumentSetup(
         targetValue = targetVerticalHeaderHeight,
         animationSpec = tween(durationMillis = 200),
         label = "verticalHeaderHeight"
-    )
-
-    val targetTopOverlayInset = remember(
-        showTopBar,
-        systemUiMode,
-        statusBarHeightDp,
-        isPdfTabStripVisible,
-        isSplitPane
-    ) {
-        if (!showTopBar) {
-            0.dp
-        } else {
-            var inset = 56.dp
-            // A split pane sits below the workspace toolbar, which already
-            // pads for the status bar; adding it again would double-pad the
-            // pane's own toolbar.
-            val isStatusBarVisible = !isSplitPane &&
-                (
-                    systemUiMode == SystemUiMode.DEFAULT ||
-                        (systemUiMode == SystemUiMode.SYNC && showStandardBars)
-                    )
-
-            if (isStatusBarVisible) {
-                inset += statusBarHeightDp
-            }
-            if (isPdfTabStripVisible) {
-                inset += PdfTabStripHeight
-            }
-            inset
-        }
-    }
-
-    val topOverlayInset by animateDpAsState(
-        targetValue = targetTopOverlayInset,
-        animationSpec = tween(durationMillis = 200),
-        label = "topOverlayInset"
     )
 
     val verticalFooterHeight by remember(
@@ -6902,7 +6949,6 @@ private fun PdfViewerDocumentSetup(
     surfaceState.searchState = searchState
     surfaceState.navBarHeight.value = effectiveNavBarHeight
     surfaceState.verticalHeaderHeight.value = verticalHeaderHeight
-    surfaceState.topOverlayInset.value = topOverlayInset
     surfaceState.verticalFooterHeight.value = verticalFooterHeight
     surfaceState.errorMessage = pdfViewerMutableValue({ errorMessage }, { errorMessage = it })
     surfaceState.showToolSettings = pdfViewerMutableValue({ showToolSettings }, { showToolSettings = it })
@@ -7230,7 +7276,9 @@ private class PdfViewerSurfaceState {
     lateinit var isMusicianMode: PdfViewerMutableValue<Boolean>
     lateinit var isAutoScrollModeActive: PdfViewerMutableValue<Boolean>
     lateinit var autoScrollResumeJob: androidx.compose.runtime.MutableState<Job?>
-    var topOverlayInset: androidx.compose.runtime.MutableState<androidx.compose.ui.unit.Dp> = mutableStateOf(0.dp)
+    val topOverlayInsetAnimation = Animatable(0.dp, Dp.VectorConverter)
+    val topOverlayInsetState: androidx.compose.runtime.State<androidx.compose.ui.unit.Dp> =
+        topOverlayInsetAnimation.asState()
     lateinit var ocrLanguage: PdfViewerMutableValue<OcrLanguage>
     var bubbleZoomDownloadProgress: Float? = null
     lateinit var systemUiMode: PdfViewerMutableValue<SystemUiMode>
@@ -8508,7 +8556,6 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         var isOcrModelDownloading by surfaceState.isOcrModelDownloading
         var isMusicianMode by surfaceState.isMusicianMode
         var isAutoScrollModeActive by surfaceState.isAutoScrollModeActive
-        val topOverlayInset = surfaceState.topOverlayInset.value
         var ocrLanguage by surfaceState.ocrLanguage
         val bubbleZoomDownloadProgress = surfaceState.bubbleZoomDownloadProgress
         val triggerAutoScrollTempPause = surfaceState.triggerAutoScrollTempPause
@@ -8685,7 +8732,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-            .padding(top = topOverlayInset)
+            .animatedPadding(top = surfaceState.topOverlayInsetState)
             .padding(8.dp)
     ) {
         Surface(
@@ -8726,7 +8773,8 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
             .align(Alignment.TopCenter)
             .fillMaxWidth()
             // shift down slightly if the OCR indicator is also showing
-            .padding(top = topOverlayInset + if (isOcrModelDownloading) 64.dp else 0.dp)
+            .padding(top = if (isOcrModelDownloading) 64.dp else 0.dp)
+            .animatedPadding(top = surfaceState.topOverlayInsetState)
             .padding(8.dp)
     ) {
         Surface(
@@ -8854,7 +8902,6 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         val redoStack = surfaceState.redoStack
         var isMusicianMode by surfaceState.isMusicianMode
         var isAutoScrollModeActive by surfaceState.isAutoScrollModeActive
-        val topOverlayInset = surfaceState.topOverlayInset.value
         var systemUiMode by surfaceState.systemUiMode
         val navBarHeight = surfaceState.navBarHeight.value
         var sliderCurrentPage by surfaceState.sliderCurrentPage
@@ -9404,7 +9451,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
     ReflowProgressOverlay(
         modifier = Modifier
             .align(Alignment.TopCenter)
-            .padding(top = topOverlayInset)
+            .animatedPadding(top = surfaceState.topOverlayInsetState)
             .fillMaxWidth()
             .padding(horizontal = 8.dp),
         showStandardBars = showTopBar,
@@ -9419,7 +9466,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = topOverlayInset)
+                .animatedPadding(top = surfaceState.topOverlayInsetState)
                 .background(MaterialTheme.colorScheme.surface)
         ) {
             if (isBackgroundIndexing) {
@@ -11388,14 +11435,14 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
     }
 
     val effectiveNavBarPaddingForOverlays = if (systemUiMode == SystemUiMode.DEFAULT || (systemUiMode == SystemUiMode.SYNC && showStandardBars)) with(density) { navBarHeight.toDp() } else 0.dp
-    val autoScrollPadding by animateDpAsState(
+    val autoScrollPadding = rememberAnimatedDpState(
         targetValue = if (showBottomBar) (56.dp + 16.dp + effectiveNavBarPaddingForOverlays) else (16.dp + effectiveNavBarPaddingForOverlays),
-        label = "AutoScrollPadding"
+        durationMillis = 200,
     )
 
-    val ttsOverlayPadding by animateDpAsState(
+    val ttsOverlayPadding = rememberAnimatedDpState(
         targetValue = if (showBottomBar) (56.dp + 16.dp + effectiveNavBarPaddingForOverlays) else (16.dp + effectiveNavBarPaddingForOverlays),
-        label = "TtsOverlayPadding"
+        durationMillis = 200,
     )
 
     val ttsAlignmentBias by animateFloatAsState(
@@ -11409,7 +11456,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         exit = slideOutVertically(animationSpec = tween(200)) { it } + fadeOut(animationSpec = tween(200)),
         modifier = Modifier
             .align(BiasAlignment(ttsAlignmentBias, 1f))
-            .padding(bottom = ttsOverlayPadding)
+            .animatedPadding(bottom = ttsOverlayPadding)
             .padding(horizontal = 16.dp)
     ) {
         TtsOverlayControls(
@@ -11456,7 +11503,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         exit = slideOutVertically(animationSpec = tween(200)) { it } + fadeOut(animationSpec = tween(200)),
         modifier = Modifier
             .align(BiasAlignment(alignmentBias, 1f))
-            .padding(bottom = autoScrollPadding)
+            .animatedPadding(bottom = autoScrollPadding)
             .padding(horizontal = 16.dp)
     ) {
         AutoScrollControls(

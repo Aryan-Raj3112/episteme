@@ -3,7 +3,6 @@ package com.aryan.reader.shared.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.AnimationVector2D
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
@@ -3222,14 +3221,13 @@ fun SharedMobilePdfReaderHost(
                         modifier = Modifier.padding(bottom = pdfBottomChromePadding)
                     )
                 }
-                val ttsBottomPadding by animateDpAsState(
+                val ttsBottomPadding = rememberAnimatedDpState(
                     targetValue = if (showChrome) {
                         56.dp + 16.dp + effectiveBottomSystemInset
                     } else {
                         16.dp + effectiveBottomSystemInset
                     },
-                    animationSpec = tween(PdfChromeMotionDurationMillis),
-                    label = "PdfTtsBottomPadding"
+                    durationMillis = PdfChromeMotionDurationMillis,
                 )
                 AnimatedVisibility(
                     visible = pdfTts.isSessionActive || pendingTtsStart != null,
@@ -3287,7 +3285,7 @@ fun SharedMobilePdfReaderHost(
                             ttsOverlaySize = it
                             onTtsOverlaySizePreferenceChange(it)
                         },
-                        modifier = Modifier.padding(bottom = ttsBottomPadding)
+                        modifier = Modifier.animatedPadding(bottom = ttsBottomPadding)
                     )
                 }
                 // Selection handle overlay: present ONLY while it owns the
@@ -3518,7 +3516,7 @@ fun SharedMobilePdfReaderHost(
                                     )
                                 }
                             },
-                            modifier = Modifier.padding(bottom = ttsBottomPadding),
+                            modifier = Modifier.animatedPadding(bottom = ttsBottomPadding),
                             credits = aiCredits,
                             walletMicros = walletMicros,
                             walletMigrated = walletMigrated,
@@ -3538,7 +3536,7 @@ fun SharedMobilePdfReaderHost(
                     exit = fadeOut(animationSpec = tween(PdfChromeMotionDurationMillis)),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = ttsBottomPadding)
+                        .animatedPadding(bottom = ttsBottomPadding)
                         .padding(horizontal = 16.dp)
                 ) {
                     FloatingActionButton(
@@ -3567,10 +3565,9 @@ fun SharedMobilePdfReaderHost(
                 // edge while collapsed and centring when expanded. The previous
                 // fixed 12.dp padding plus a 76.dp TTS lift let it sit on the
                 // toolbar and drift from the EPUB overlay.
-                val pdfAutoScrollBottomPadding by animateDpAsState(
+                val pdfAutoScrollBottomPadding = rememberAnimatedDpState(
                     targetValue = sharedMobilePdfAutoScrollBottomPadding(showChrome, effectiveBottomSystemInset),
-                    animationSpec = tween(PdfChromeMotionDurationMillis),
-                    label = "PdfAutoScrollBottomPadding"
+                    durationMillis = PdfChromeMotionDurationMillis,
                 )
                 val pdfAutoScrollAlignBias by animateFloatAsState(
                     targetValue = sharedMobileAutoScrollAlignmentBias(autoScrollCollapsed),
@@ -3583,7 +3580,7 @@ fun SharedMobilePdfReaderHost(
                     exit = slideOutVertically(tween(PdfChromeMotionDurationMillis)) { it } + fadeOut(tween(PdfChromeMotionDurationMillis)),
                     modifier = Modifier
                         .align(BiasAlignment(pdfAutoScrollAlignBias, 1f))
-                        .padding(bottom = pdfAutoScrollBottomPadding)
+                        .animatedPadding(bottom = pdfAutoScrollBottomPadding)
                         .padding(horizontal = SharedMobileAutoScrollHorizontalPadding),
                 ) {
                     SharedMobileAutoScrollControls(

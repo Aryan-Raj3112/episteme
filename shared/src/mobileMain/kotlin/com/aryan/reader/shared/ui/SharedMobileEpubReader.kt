@@ -12,7 +12,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.pager.HorizontalPager
@@ -3690,27 +3689,25 @@ fun SharedMobileEpubReaderScreen(
                 // padding above the toolbar (inset + 45dp bar + 16dp gap) so
                 // the card never overlaps the bottom bar. The old fixed
                 // -52dp offset ignored the home-indicator inset.
-                val epubTtsBottomPadding by animateDpAsState(
+                val epubTtsBottomPadding = rememberAnimatedDpState(
                     targetValue = if (showChrome) {
                         epubEffectiveBottomInset + SharedReaderEpubBottomBarHeight + 16.dp
                     } else {
                         32.dp
                     },
-                    animationSpec = tween(motionPolicy.durationMillis(200)),
-                    label = "EpubTtsBottomPadding"
+                    durationMillis = motionPolicy.durationMillis(200),
                 )
                 // The narration card's own lift. It shares the read-aloud overlay's numbers, which
                 // reserve for the toolbar alone, but it is taller and has to clear the jump bar and
                 // a bottom page info bar as well — so it gets the whole stack rather than a guess.
-                val epubNarrationBottomPadding by animateDpAsState(
+                val epubNarrationBottomPadding = rememberAnimatedDpState(
                     targetValue = sharedMobileEpubMediaOverlayBottomPadding(
                         bottomChromePadding = epubBottomChromePadding,
                         pageInfoReserve = epubPageInfoReserve,
                         jumpBarVisible = epubJumpVisible,
                         chromeVisible = showChrome
                     ),
-                    animationSpec = tween(motionPolicy.durationMillis(200)),
-                    label = "EpubNarrationBottomPadding"
+                    durationMillis = motionPolicy.durationMillis(200),
                 )
                 val epubTtsAlignBias by animateFloatAsState(
                     targetValue = readerTtsOverlayAlignmentBias(ttsOverlaySize),
@@ -3737,7 +3734,7 @@ fun SharedMobileEpubReaderScreen(
                         },
                         modifier = Modifier
                             .padding(horizontal = 12.dp)
-                            .padding(bottom = epubTtsBottomPadding)
+                            .animatedPadding(bottom = epubTtsBottomPadding)
                     )
                 }
                 AnimatedVisibility(
@@ -3763,7 +3760,7 @@ fun SharedMobileEpubReaderScreen(
                             },
                             modifier = Modifier
                                 .padding(horizontal = 12.dp)
-                                .padding(bottom = epubTtsBottomPadding),
+                                .animatedPadding(bottom = epubTtsBottomPadding),
                             credits = aiCredits,
                             walletMicros = walletMicros,
                             walletMigrated = walletMigrated,
@@ -3779,7 +3776,7 @@ fun SharedMobileEpubReaderScreen(
                     exit = slideOutVertically(animationSpec = tween(motionPolicy.durationMillis(200))) { it } + fadeOut(animationSpec = tween(motionPolicy.durationMillis(200))),
                     modifier = Modifier
                         .align(BiasAlignment(1f, 1f))
-                        .padding(bottom = epubNarrationBottomPadding)
+                        .animatedPadding(bottom = epubNarrationBottomPadding)
                         .padding(horizontal = 16.dp)
                 ) {
                     val session = mediaOverlaySession
@@ -3816,10 +3813,9 @@ fun SharedMobileEpubReaderScreen(
                 // right edge while collapsed and centring when expanded. The
                 // old fixed -52.dp/-12.dp offset ignored the inset, which is
                 // why it overlapped the bottom bar on device.
-                val epubAutoScrollBottomPadding by animateDpAsState(
+                val epubAutoScrollBottomPadding = rememberAnimatedDpState(
                     targetValue = sharedMobileEpubAutoScrollBottomPadding(showChrome, epubEffectiveBottomInset),
-                    animationSpec = tween(motionPolicy.durationMillis(200)),
-                    label = "EpubAutoScrollBottomPadding"
+                    durationMillis = motionPolicy.durationMillis(200),
                 )
                 val epubAutoScrollAlignBias by animateFloatAsState(
                     targetValue = sharedMobileAutoScrollAlignmentBias(autoScrollCollapsed),
@@ -3834,7 +3830,7 @@ fun SharedMobileEpubReaderScreen(
                     exit = slideOutVertically(animationSpec = tween(motionPolicy.durationMillis(200))) { it } + fadeOut(animationSpec = tween(motionPolicy.durationMillis(200))),
                     modifier = Modifier
                         .align(BiasAlignment(epubAutoScrollAlignBias, 1f))
-                        .padding(bottom = epubAutoScrollBottomPadding)
+                        .animatedPadding(bottom = epubAutoScrollBottomPadding)
                         .padding(horizontal = SharedMobileAutoScrollHorizontalPadding)
                 ) {
                     SharedMobileAutoScrollControls(

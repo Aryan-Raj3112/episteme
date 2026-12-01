@@ -43,7 +43,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -184,6 +183,8 @@ import com.aryan.reader.isByokCloudTtsAvailable
 import com.aryan.reader.isByokModelReady
 import com.aryan.reader.isByokTtsReady
 import com.aryan.reader.shared.ReaderAiFeature as AiFeature
+import com.aryan.reader.shared.ui.animatedPadding
+import com.aryan.reader.shared.ui.rememberAnimatedDpState
 import com.aryan.reader.shared.ui.DebugMarketingTheme
 import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import com.aryan.reader.shared.ui.SharedAnnotationExportFormatDialog
@@ -6087,10 +6088,9 @@ fun EpubReaderHost(
                     tabStrip = textTabStrip,
                 )
 
-                val autoScrollPadding by animateDpAsState(
+                val autoScrollPadding = rememberAnimatedDpState(
                     targetValue = if (showBars) (bottomPadding + 45.dp + 16.dp) else 32.dp,
-                    animationSpec = tween(motionPolicy.durationMillis(200)),
-                    label = "AutoScrollPadding"
+                    durationMillis = motionPolicy.durationMillis(200),
                 )
 
                 val alignmentBias by animateFloatAsState(
@@ -6099,17 +6099,16 @@ fun EpubReaderHost(
                     label = "AutoScrollAlignAnimation"
                 )
 
-                val ttsOverlayPadding by animateDpAsState(
+                val ttsOverlayPadding = rememberAnimatedDpState(
                     targetValue = if (showBars) (bottomPadding + 45.dp + 16.dp) else 32.dp,
-                    animationSpec = tween(motionPolicy.durationMillis(200)),
-                    label = "TtsOverlayPadding"
+                    durationMillis = motionPolicy.durationMillis(200),
                 )
 
                 // The narration card's own lift, which unlike the read-aloud overlay's has to clear
                 // the jump bar and a bottom-positioned page info bar as well as the toolbar. It was
                 // sharing `ttsOverlayPadding`, which reserves for the toolbar only, so the jump bar
                 // painted over the card's lower ~24dp.
-                val mediaOverlayBottomPadding by animateDpAsState(
+                val mediaOverlayBottomPadding = rememberAnimatedDpState(
                     targetValue = sharedMobileEpubMediaOverlayBottomPadding(
                         bottomChromePadding = sharedMobileEpubBottomChromePadding(bottomPadding),
                         // Same condition the page info bar itself uses to sit at the bottom, so the
@@ -6124,8 +6123,7 @@ fun EpubReaderHost(
                         jumpBarVisible = isEpubJumpHistoryVisible,
                         chromeVisible = showBars
                     ),
-                    animationSpec = tween(motionPolicy.durationMillis(200)),
-                    label = "MediaOverlayBottomPadding"
+                    durationMillis = motionPolicy.durationMillis(200),
                 )
 
                 val ttsAlignmentBias by animateFloatAsState(
@@ -6148,7 +6146,7 @@ fun EpubReaderHost(
                     },
                     modifier = Modifier
                         .align(BiasAlignment(ttsAlignmentBias, 1f))
-                        .padding(bottom = ttsOverlayPadding)
+                        .animatedPadding(bottom = ttsOverlayPadding)
                         .padding(horizontal = 16.dp)
                 ) {
                     TtsOverlayControls(
@@ -6200,7 +6198,7 @@ fun EpubReaderHost(
                     },
                     modifier = Modifier
                         .align(BiasAlignment(1f, 1f))
-                        .padding(bottom = mediaOverlayBottomPadding)
+                        .animatedPadding(bottom = mediaOverlayBottomPadding)
                         .padding(horizontal = 16.dp)
                 ) {
                     SharedMobileEpubMediaOverlayBar(
@@ -6238,7 +6236,7 @@ fun EpubReaderHost(
                     },
                     modifier = Modifier
                         .align(BiasAlignment(alignmentBias, 1f))
-                        .padding(bottom = autoScrollPadding)
+                        .animatedPadding(bottom = autoScrollPadding)
                         .padding(horizontal = 16.dp)
                 ) {
                     AutoScrollControls(
