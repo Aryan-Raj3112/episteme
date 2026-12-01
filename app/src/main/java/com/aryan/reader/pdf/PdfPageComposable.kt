@@ -225,6 +225,21 @@ data class PageSelectionData(
     val customHighlightColors: StableHolder<Map<PdfHighlightColor, Color>>
 )
 
+/**
+ * The viewport that decides whether a page's zoom must be discarded.
+ *
+ * Paginated pages are measured as the aspect-fitted page-turn sheet at fit
+ * zoom and as the full pager slot while zoomed. Their own bounds therefore
+ * change as a consequence of zooming and cannot be used as the reader
+ * viewport: doing so resets the zoom that caused the layout swap. Hosts pass
+ * their stable viewport (the pager slot); page-local bounds remain the fallback
+ * for the vertical reader and previews.
+ */
+internal fun resolvePdfPageZoomResetViewport(
+    stableHostViewport: Pair<Dp, Dp>?,
+    pageViewport: Pair<Dp, Dp>,
+): Pair<Dp, Dp> = stableHostViewport ?: pageViewport
+
 @OptIn(FlowPreview::class)
 @Suppress("unused")
 @Composable
@@ -264,6 +279,13 @@ internal fun PdfPageComposable(
     onTwoFingerSwipe: (direction: Int) -> Unit = {},
     placeholderBitmap: Bitmap? = null,
     isZoomEnabled: Boolean = true,
+    // Host viewport that governs zoom-reset decisions. Pages in the paginated
+    // reader shrink to an aspect-fitted page-turn sheet at fit zoom and grow to
+    // the full slot while zoomed, so their own bounds are a layout detail, not
+    // a reader viewport change. Passing the pager slot keeps that layout swap
+    // from resetting an in-progress zoom. Null falls back to this page's bounds
+    // (vertical reader, previews).
+    zoomResetViewport: Pair<Dp, Dp>? = null,
     // Shared spread zoom camera (2-page paginated mode): the zoom transform
     // lives on the spread Row's graphicsLayer, so the per-page scale/offset
     // state cannot describe the visible region. When set, the high-res tile
@@ -3777,18 +3799,21 @@ internal fun PdfPageComposable(
             }
         }
 
-        var previousLockedViewportSize by remember { mutableStateOf<Pair<Dp, Dp>?>(null) }
+        var previousZoomResetViewport by remember { mutableStateOf<Pair<Dp, Dp>?>(null) }
+        val currentZoomResetViewport = resolvePdfPageZoomResetViewport(
+            stableHostViewport = zoomResetViewport,
+            pageViewport = this@BoxWithConstraints.maxWidth to this@BoxWithConstraints.maxHeight,
+        )
 
         LaunchedEffect(
-            pageIndex, this@BoxWithConstraints.maxWidth, this@BoxWithConstraints.maxHeight,
-            isScrollLocked, lockedState
+            pageIndex, currentZoomResetViewport, isScrollLocked, lockedState
         ) {
-            val currentViewportSize = this@BoxWithConstraints.maxWidth to this@BoxWithConstraints.maxHeight
-            val previousViewportSize = previousLockedViewportSize
+            val currentViewportSize = currentZoomResetViewport
+            val previousViewportSize = previousZoomResetViewport
             val orientationChanged = previousViewportSize != null &&
                 (previousViewportSize.first > previousViewportSize.second) !=
                 (currentViewportSize.first > currentViewportSize.second)
-            previousLockedViewportSize = currentViewportSize
+            previousZoomResetViewport = currentViewportSize
 
             if (isScrollLocked && !isVerticalScroll) {
                 if (orientationChanged) {

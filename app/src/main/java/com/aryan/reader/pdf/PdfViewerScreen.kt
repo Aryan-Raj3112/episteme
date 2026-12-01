@@ -12531,6 +12531,12 @@ private fun PdfViewerPaginationPage(
         excludeImages = excludeImages,
         reverseColorMode = reverseColorMode,
         isScrollLocked = if (useSharedSpreadZoom) false else isScrollLocked,
+        // The page's own bounds are the fitted turn sheet at fit zoom and the
+        // full slot while zoomed. Reset decisions must follow the pager slot so
+        // that swap cannot discard the pinch that caused it.
+        zoomResetViewport = with(density) {
+            paginationPageState.boxMaxWidth.toDp() to paginationPageState.boxMaxHeight.toDp()
+        },
         customHighlightColors = customHighlightColors,
         externalScale = if (useSharedSpreadZoom) currentActiveScale else 1f,
         spreadCameraProvider = spreadCameraProvider,
