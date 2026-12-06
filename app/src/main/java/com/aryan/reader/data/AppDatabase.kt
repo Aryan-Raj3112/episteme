@@ -40,6 +40,8 @@ import com.aryan.reader.mediaoverlay.MediaOverlayNarrationProgressEntity
         TagEntity::class,
         BookTagCrossRef::class,
         AudiobookEntity::class,
+        AudiobookPartEntity::class,
+        AudiobookChapterEntity::class,
         BookTtsListeningProgressEntity::class,
         MediaOverlayNarrationProgressEntity::class,
         PendingFolderAnnotationExportEntity::class,
@@ -55,7 +57,7 @@ import com.aryan.reader.mediaoverlay.MediaOverlayNarrationProgressEntity
         CloudFolderMetadataOutboxEntity::class,
         CloudBookDeleteIntentEntity::class,
     ],
-    version = 40,
+    version = 41,
     exportSchema = false
 )
 @TypeConverters(FileTypeConverter::class)
@@ -1010,6 +1012,235 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Consolidates the legacy one-file-per-row audiobook table into one
+         * book with ordered parts, and removes audiobook rows from the normal
+         * library projection.
+         */
+        val MIGRATION_40_41 = object : Migration(40, 41) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val rows = mutableListOf<LegacyAudiobookRow>()
+                db.query(
+                    "SELECT bookId, filePath, format, title, author, album, narrator, " +
+                        "durationMs, positionMs, playbackSpeed, coverPath, addedAt " +
+                        "FROM audiobooks ORDER BY addedAt ASC"
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        rows += LegacyAudiobookRow(
+                            bookId = cursor.getString(0),
+                            filePath = cursor.getString(1),
+                            format = cursor.getString(2),
+                            title = cursor.getString(3),
+                            author = cursor.getStringOrNull(4),
+                            album = cursor.getStringOrNull(5),
+                            narrator = cursor.getStringOrNull(6),
+                            durationMs = cursor.getLong(7),
+                            positionMs = cursor.getLong(8),
+                            playbackSpeed = cursor.getFloat(9),
+                            coverPath = cursor.getStringOrNull(10),
+                            addedAt = cursor.getLong(11),
+                        )
+                    }
+                }
+
+                val groups = LinkedHashMap<String, MutableList<LegacyAudiobookRow>>()
+                rows.forEach { row ->
+                    val albumKey = row.album.orEmpty().trim().lowercase()
+                    val authorKey = row.author.orEmpty().trim().lowercase()
+                    val key = if (albumKey.isBlank()) "row-${row.bookId}" else "$albumKey|$authorKey"
+                    groups.getOrPut(key) { mutableListOf() }.add(row)
+                }
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `audiobooks_new` (
+                        `bookId` TEXT NOT NULL,
+                        `importKey` TEXT,
+                        `filePath` TEXT NOT NULL,
+                        `format` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT,
+                        `album` TEXT,
+                        `narrator` TEXT,
+                        `durationMs` INTEGER NOT NULL,
+                        `positionMs` INTEGER NOT NULL,
+                        `playbackSpeed` REAL NOT NULL,
+                        `coverPath` TEXT,
+                        `addedAt` INTEGER NOT NULL,
+                        `lastListenedAt` INTEGER NOT NULL,
+                        `authors` TEXT,
+                        `narrators` TEXT,
+                        `seriesName` TEXT,
+                        `seriesIndex` REAL,
+                        `sourceFolderUri` TEXT,
+                        `sourceRelativePath` TEXT,
+                        PRIMARY KEY(`bookId`)
+                    )
+                    """.trimIndent()
+                )
+
+                groups.values.forEach { group ->
+                    val ordered = group.sortedWith(
+                        compareBy({ it.title.lowercase() }, { it.addedAt })
+                    )
+                    val active = group.maxByOrNull { it.addedAt } ?: ordered.first()
+                    var activePosition = active.positionMs
+                    var offset = 0L
+                    ordered.forEach { row ->
+                        if (row.bookId == active.bookId) activePosition = offset + row.positionMs
+                        offset += row.durationMs
+                    }
+                    val activeStart = activePosition
+                    val title = ordered.firstNotNullOfOrNull { it.album?.takeIf(String::isNotBlank) }
+                        ?: ordered.first().title
+                    db.execSQL(
+                        "INSERT INTO `audiobooks_new` (`bookId`,`importKey`,`filePath`,`format`,`title`," +
+                            "`author`,`album`,`narrator`,`durationMs`,`positionMs`,`playbackSpeed`," +
+                            "`coverPath`,`addedAt`,`lastListenedAt`,`authors`,`narrators`) " +
+                            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        arrayOf<Any?>(
+                            active.bookId,
+                            legacyAudiobookImportKey(
+                                ordered.firstNotNullOfOrNull { it.album },
+                                ordered.firstNotNullOfOrNull { it.author },
+                                ordered.firstNotNullOfOrNull { it.narrator },
+                            ),
+                            ordered.first().filePath,
+                            ordered.first().format,
+                            title,
+                            ordered.firstNotNullOfOrNull { it.author },
+                            ordered.firstNotNullOfOrNull { it.album },
+                            ordered.firstNotNullOfOrNull { it.narrator },
+                            offset,
+                            activeStart.coerceIn(0L, offset),
+                            active.playbackSpeed,
+                            ordered.firstNotNullOfOrNull { it.coverPath },
+                            ordered.minOf { it.addedAt },
+                            active.addedAt,
+                            ordered.firstNotNullOfOrNull { it.author },
+                            ordered.firstNotNullOfOrNull { it.narrator },
+                        )
+                    )
+                }
+
+                db.execSQL("DROP TABLE `audiobooks`")
+                db.execSQL("ALTER TABLE `audiobooks_new` RENAME TO `audiobooks`")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `audiobook_parts` (
+                        `partId` TEXT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `filePath` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `startOffsetMs` INTEGER NOT NULL,
+                        `trackNumber` INTEGER,
+                        `discNumber` INTEGER,
+                        `format` TEXT NOT NULL,
+                        `fileSize` INTEGER NOT NULL,
+                        `sourceUri` TEXT,
+                        PRIMARY KEY(`partId`),
+                        FOREIGN KEY(`bookId`) REFERENCES `audiobooks`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `audiobook_chapters` (
+                        `chapterId` TEXT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `partId` TEXT,
+                        `title` TEXT NOT NULL,
+                        `startMs` INTEGER NOT NULL,
+                        `endMs` INTEGER,
+                        `source` TEXT NOT NULL,
+                        PRIMARY KEY(`chapterId`),
+                        FOREIGN KEY(`bookId`) REFERENCES `audiobooks`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`partId`) REFERENCES `audiobook_parts`(`partId`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_audiobook_parts_bookId` ON `audiobook_parts` (`bookId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_audiobook_chapters_bookId` ON `audiobook_chapters` (`bookId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_audiobook_chapters_partId` ON `audiobook_chapters` (`partId`)")
+
+                groups.values.forEach { group ->
+                    val ordered = group.sortedWith(
+                        compareBy({ it.title.lowercase() }, { it.addedAt })
+                    )
+                    val active = group.maxByOrNull { it.addedAt } ?: ordered.first()
+                    var offset = 0L
+                    ordered.forEach { row ->
+                        val partId = row.bookId
+                        db.execSQL(
+                            "INSERT INTO `audiobook_parts` (`partId`,`bookId`,`filePath`,`fileName`," +
+                                "`title`,`durationMs`,`startOffsetMs`,`trackNumber`,`discNumber`," +
+                                "`format`,`fileSize`,`sourceUri`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                            arrayOf<Any?>(
+                                partId,
+                                active.bookId,
+                                row.filePath,
+                                row.filePath.substringAfterLast('/'),
+                                row.title,
+                                row.durationMs,
+                                offset,
+                                null,
+                                null,
+                                row.format,
+                                0L,
+                                null,
+                            )
+                        )
+                        db.execSQL(
+                            "INSERT INTO `audiobook_chapters` (`chapterId`,`bookId`,`partId`," +
+                                "`title`,`startMs`,`endMs`,`source`) VALUES (?,?,?,?,?,?,?)",
+                            arrayOf<Any?>(
+                                "part-$partId",
+                                active.bookId,
+                                partId,
+                                row.title,
+                                offset,
+                                offset + row.durationMs,
+                                "PART",
+                            )
+                        )
+                        offset += row.durationMs
+                    }
+                }
+
+                db.execSQL("DELETE FROM `recent_files` WHERE `type` = 'AUDIOBOOK'")
+            }
+        }
+
+        private data class LegacyAudiobookRow(
+            val bookId: String,
+            val filePath: String,
+            val format: String,
+            val title: String,
+            val author: String?,
+            val album: String?,
+            val narrator: String?,
+            val durationMs: Long,
+            val positionMs: Long,
+            val playbackSpeed: Float,
+            val coverPath: String?,
+            val addedAt: Long,
+        )
+
+        private fun android.database.Cursor.getStringOrNull(index: Int): String? =
+            if (isNull(index)) null else getString(index)
+
+        private fun legacyAudiobookImportKey(
+            album: String?,
+            author: String?,
+            narrator: String?,
+        ): String? {
+            val values = listOf(album, author, narrator).map { it?.trim().orEmpty() }
+            if (values.all(String::isBlank)) return null
+            return values.joinToString("|").lowercase().replace(Regex("\\s+"), " ").trim()
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 CloudFolderPrivateStateMigrator.importLegacyState(context.applicationContext)
@@ -1028,7 +1259,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28,
                         MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32,
                         MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36,
-                        MIGRATION_36_37, MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40
+                        MIGRATION_36_37, MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40,
+                        MIGRATION_40_41
                     )
                     .fallbackToDestructiveMigration(false)
                     .build()

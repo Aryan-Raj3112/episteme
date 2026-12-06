@@ -160,13 +160,19 @@ import com.aryan.reader.shared.SharedSettingsPlatform
 import com.aryan.reader.shared.Shelf
 import com.aryan.reader.shared.ShelfType
 import com.aryan.reader.shared.SharedAudiobook
+import com.aryan.reader.shared.SharedAudiobookGroupingMode
 import com.aryan.reader.shared.SharedAudiobookImportMetadata
+import com.aryan.reader.shared.SharedAudiobookProbe
+import com.aryan.reader.shared.SharedAudiobookTagRoleConvention
+import com.aryan.reader.shared.planSharedAudiobookImport
+import com.aryan.reader.shared.toSharedAudiobook
 import com.aryan.reader.shared.SharedAudiobookImportRequest
 import com.aryan.reader.shared.SharedAudiobookImportStatus
 import com.aryan.reader.shared.SharedAudiobookFormats
 import com.aryan.reader.shared.sortBooks
 import com.aryan.reader.shared.splitFilesByAudiobookDecodability
 import com.aryan.reader.shared.SharedAudiobookPlaybackRequest
+import com.aryan.reader.shared.toPlaybackRequest
 import com.aryan.reader.shared.SharedAudiobookPlaybackState
 import com.aryan.reader.shared.SharedTtsListenStartPolicy
 import com.aryan.reader.shared.isOverlay
@@ -5141,38 +5147,23 @@ private fun ReaderIosApp(
         // dropping a second selection before it reaches state.
         val candidates = split.decodable.distinctBy { it.path }
         if (candidates.isEmpty()) return
-        val pending = candidates.withIndex().toMutableList()
+        val pending = candidates.toMutableList()
+        val probes = mutableListOf<SharedAudiobookProbe>()
         val total = candidates.size
-        var addedCount = 0
-        var duplicateCount = 0
-        candidates.forEach { file ->
-            val id = file.contentId.takeIf { it.isNotBlank() }
-                ?: "ios_audio_${file.path.stableIosImportedFilePath().normalizedId()}"
-            audiobookPlayer.extractAudiobookMetadata(
-                filePath = file.path,
-                fallbackTitle = file.name.substringBeforeLast('.').ifBlank { file.name },
-            ) { title, author, album, durationMs ->
-                val result = state.withAudiobookImportedToLibrary(
-                    SharedAudiobookImportRequest(
-                        bookId = id,
-                        filePath = file.path.stableIosImportedFilePath(),
-                        displayName = file.name,
-                        format = file.name.substringAfterLast('.', "").uppercase(),
-                        metadata = SharedAudiobookImportMetadata(
-                            title = title,
-                            author = author,
-                            album = album,
-                            // Android stores narrator metadata independently;
-                            // iOS currently exposes artist/author only, so use
-                            // the same value as the safe narrator fallback.
-                            narrator = author,
-                            durationMs = durationMs,
-                        ),
-                        addedAt = currentTimestamp(),
-                        fileSize = file.fileSize,
-                        isAvailable = NSFileManager.defaultManager.fileExistsAtPath(file.path),
-                    )
-                )
+        var finished = false
+        fun finishImport() {
+            if (finished) return
+            finished = true
+            val plan = planSharedAudiobookImport(
+                probes = probes.toList(),
+                mode = SharedAudiobookGroupingMode.AUTO,
+                roleConvention = SharedAudiobookTagRoleConvention.STANDARD,
+            )
+            var addedCount = 0
+            var duplicateCount = 0
+            plan.books.forEach { planned ->
+                val audiobook = planned.toSharedAudiobook(addedAt = currentTimestamp())
+                val result = state.withAudiobookImportedToLibrary(audiobook)
                 state = result.state
                 when (result.status) {
                     SharedAudiobookImportStatus.ADDED -> addedCount += 1
@@ -5180,22 +5171,47 @@ private fun ReaderIosApp(
                     SharedAudiobookImportStatus.INVALID,
                     SharedAudiobookImportStatus.FAILED -> Unit
                 }
-                pending.removeAll { it.value.path == file.path }
-                if (pending.isEmpty()) {
-                    selectMainPage(SharedMobileMainDestination.LIBRARY)
-                    showMessage(
-                        when {
-                            addedCount > 0 -> if (addedCount == 1) "Added 1 audiobook" else "Added $addedCount audiobooks"
-                            duplicateCount > 0 -> if (duplicateCount == 1) {
-                                "This audiobook is already in the library"
-                            } else {
-                                "$duplicateCount audiobooks are already in the library"
-                            }
-                            total == 1 -> "Could not import the selected audiobook"
-                            else -> "Could not import the selected audiobooks"
-                        }
-                    )
+            }
+            selectMainPage(SharedMobileMainDestination.LIBRARY)
+            showMessage(
+                when {
+                    addedCount > 0 -> if (addedCount == 1) "Added 1 audiobook" else "Added $addedCount audiobooks"
+                    duplicateCount > 0 -> if (duplicateCount == 1) {
+                        "This audiobook is already in the library"
+                    } else {
+                        "$duplicateCount audiobooks are already in the library"
+                    }
+                    total == 1 -> "Could not import the selected audiobook"
+                    else -> "Could not import the selected audiobooks"
                 }
+            )
+        }
+        candidates.forEach { file ->
+            val stablePath = file.path.stableIosImportedFilePath()
+            audiobookPlayer.extractAudiobookMetadata(
+                filePath = file.path,
+                fallbackTitle = file.name.substringBeforeLast('.').ifBlank { file.name },
+            ) { title, author, album, durationMs ->
+                probes += SharedAudiobookProbe(
+                    sourceUri = stablePath,
+                    displayName = file.name,
+                    folderPath = stablePath.substringBeforeLast('/', ""),
+                    relativePath = file.name,
+                    sizeBytes = file.fileSize,
+                    title = title,
+                    album = album,
+                    artist = author,
+                    albumArtist = author,
+                    composer = null,
+                    trackNumber = Regex("""(?i)(?:part|teil|chapter|kapitel|track)\s*0*(\d{1,4})""")
+                        .find(file.name.substringBeforeLast('.'))
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.toIntOrNull(),
+                    durationMs = durationMs,
+                )
+                pending.removeAll { it.path == file.path }
+                if (pending.isEmpty()) finishImport()
             }
         }
     }
@@ -8241,18 +8257,14 @@ private fun ReaderIosApp(
                                     audiobookPlayback = audiobookPlaybackSnapshot,
                                     onPlayAudiobook = { audiobook ->
                                         listeningArbiter.onAudiobookStarting()
+                                        val request = audiobook.toPlaybackRequest()
                                         audiobookPlayer.connect(
-                                            SharedAudiobookPlaybackRequest(
-                                                bookId = audiobook.bookId,
-                                                filePath = audiobook.filePath.resolvedIosImportedFilePath(),
-                                                title = audiobook.title,
-                                                author = audiobook.author,
-                                                narrator = audiobook.narrator,
-                                                album = audiobook.album,
-                                                coverPath = audiobook.coverPath,
-                                                positionMs = sharedAudiobookResumePosition(audiobook.positionMs),
-                                                durationMs = audiobook.durationMs,
-                                                speed = audiobook.playbackSpeed.takeIf { it > 0f } ?: 1f,
+                                            request.copy(
+                                                filePath = request.filePath.resolvedIosImportedFilePath(),
+                                                positionMs = sharedAudiobookResumePosition(request.positionMs),
+                                                parts = request.parts.map { part ->
+                                                    part.copy(filePath = part.filePath.resolvedIosImportedFilePath())
+                                                },
                                             )
                                         )
                                     },

@@ -282,9 +282,9 @@ struct ContentView: View {
             audiobookPlayer.onPlaybackSessionEnded = {
                 bridge.notifyAudiobookSessionEnded()
             }
-            bridge.setAudiobookPlayHandler { filePath, positionMs, speed in
+            bridge.setAudiobookPlayHandler { queueJSON, positionMs, speed in
                 audiobookPlayer.play(
-                    filePath: filePath,
+                    queueJSON: queueJSON,
                     positionMs: positionMs.doubleValue,
                     speed: speed.doubleValue
                 )

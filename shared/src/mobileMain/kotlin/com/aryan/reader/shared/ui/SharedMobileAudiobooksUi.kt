@@ -116,6 +116,7 @@ import com.aryan.reader.shared.SharedTtsListenCapabilities
 import com.aryan.reader.shared.isOverlay
 import com.aryan.reader.shared.filterSharedAudiobooks
 import com.aryan.reader.shared.addCustomSleepTimer
+import com.aryan.reader.shared.effectiveChapters
 import com.aryan.reader.shared.formatSharedPlaybackTime
 import com.aryan.reader.shared.formatSharedSleepTimerLabel
 import com.aryan.reader.shared.matchesSharedAudiobookQuery
@@ -1256,6 +1257,7 @@ fun SharedMobileAudiobookPlayerSheet(
     var showMenu by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
+    var showChapters by remember { mutableStateOf(false) }
     var draggedPosition by remember { mutableStateOf<Float?>(null) }
 
     val duration = playback.durationMs.takeIf { it > 0L } ?: audiobook.durationMs
@@ -1391,6 +1393,14 @@ fun SharedMobileAudiobookPlayerSheet(
                             }
                         },
                     )
+                    if (audiobook.effectiveChapters.size > 1) {
+                        PlayerDockAction(
+                            icon = Icons.Default.Book,
+                            label = readerString("audiobooks_chapters", "Chapters"),
+                            selected = showChapters,
+                            onClick = { showChapters = true },
+                        )
+                    }
                 }
                 Spacer(Modifier.height(20.dp))
             }
@@ -1402,6 +1412,60 @@ fun SharedMobileAudiobookPlayerSheet(
             currentSpeed = playback.speed.takeIf { it > 0f } ?: 1f,
             onSpeedSelected = onSpeedChange,
             onDismiss = { showSpeedDialog = false },
+        )
+    }
+    if (showChapters) {
+        val chapters = audiobook.effectiveChapters
+        val currentIndex = chapters.indexOfLast { it.startMs <= displayedPosition }.coerceAtLeast(0)
+        AlertDialog(
+            onDismissRequest = { showChapters = false },
+            title = { Text(readerString("audiobooks_chapters", "Chapters")) },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    itemsIndexed(chapters) { index, chapter ->
+                        val selected = index == currentIndex
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surface
+                                )
+                                .clickable {
+                                    onSeek(chapter.startMs)
+                                    showChapters = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${index + 1}",
+                                modifier = Modifier.padding(end = 14.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = chapter.title,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = formatSharedPlaybackTime(chapter.startMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChapters = false }) {
+                    Text(readerString("action_close", "Close"))
+                }
+            },
         )
     }
     if (showSleepDialog) {

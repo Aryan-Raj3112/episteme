@@ -170,6 +170,54 @@ class SharedMobileLibraryPersistenceTest {
     }
 
     @Test
+    fun legacyAudiobookRowsMoveToListenAndLeaveTheGenericLibrary() {
+        val audio = BookItem(
+            id = "ab-legacy",
+            path = "/audio/story.m4b",
+            type = FileType.AUDIOBOOK,
+            displayName = "story.m4b",
+            title = "Story",
+            timestamp = 1L,
+        )
+        val novel = BookItem(
+            id = "novel",
+            path = "/books/novel.epub",
+            type = FileType.EPUB,
+            displayName = "novel.epub",
+            timestamp = 2L,
+        )
+        val shelf = Shelf(
+            id = "shelf",
+            name = "Shelf",
+            type = ShelfType.MANUAL,
+            books = listOf(audio, novel),
+            directBooks = listOf(audio, novel),
+        )
+        val snapshot = SharedReaderScreenState(
+            rawLibraryBooks = listOf(audio, novel),
+            libraryBooks = listOf(audio, novel),
+            recentBooks = listOf(audio, novel),
+            shelves = listOf(shelf),
+            pinnedHomeBookIds = setOf("ab-legacy"),
+            openTabIds = listOf("ab-legacy"),
+            activeTabBookId = "ab-legacy",
+        ).toSharedMobileLibrarySnapshot()
+
+        val restored = SharedLibrarySnapshotJson
+            .decodeOrEmpty(SharedLibrarySnapshotJson.encode(snapshot))
+            .toSharedMobileReaderState()
+
+        assertEquals(listOf("ab-legacy"), restored.audiobooks.map { it.bookId })
+        assertEquals(listOf("novel"), restored.rawLibraryBooks.map { it.id })
+        assertTrue(restored.libraryBooks.none { it.id == "ab-legacy" })
+        assertTrue(restored.recentBooks.none { it.id == "ab-legacy" })
+        assertTrue(restored.shelves.single { it.id == "shelf" }.books.none { it.id == "ab-legacy" })
+        assertTrue("ab-legacy" !in restored.pinnedHomeBookIds)
+        assertTrue(restored.openTabIds.isEmpty())
+        assertNull(restored.activeTabBookId)
+    }
+
+    @Test
     fun olderSnapshotDefaultsAudiobooksToEmpty() {
         val restored = SharedLibrarySnapshotJson
             .decodeOrEmpty("""{"schemaVersion":28}""")

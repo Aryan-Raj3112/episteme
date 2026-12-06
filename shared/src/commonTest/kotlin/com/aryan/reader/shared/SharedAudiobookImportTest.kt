@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 
 class SharedAudiobookImportTest {
     @Test
-    fun `a successful audiobook import projects into Listen and library recents`() {
+    fun `a successful audiobook import projects into Listen only`() {
         val request = SharedAudiobookImportRequest(
             bookId = "audio-1",
             filePath = "/imports/story.m4b",
@@ -30,13 +30,9 @@ class SharedAudiobookImportTest {
         assertEquals(SharedAudiobookImportStatus.ADDED, result.status)
         assertTrue(result.wasAdded)
         assertEquals(listOf("audio-1"), result.state.audiobooks.map { it.bookId })
-        assertEquals(listOf("audio-1"), result.state.rawLibraryBooks.map { it.id })
-        assertEquals(listOf("audio-1"), result.state.recentBooks.map { it.id })
-        assertEquals(FileType.AUDIOBOOK, result.libraryBook?.type)
-        assertEquals("The Story", result.libraryBook?.title)
-        assertEquals("Series", result.libraryBook?.seriesName)
-        assertEquals(99L, result.libraryBook?.fileSize)
-        assertEquals(0f, result.libraryBook?.progressPercentage)
+        assertTrue(result.state.rawLibraryBooks.isEmpty())
+        assertTrue(result.state.recentBooks.isEmpty())
+        assertTrue(result.state.libraryBooks.isEmpty())
     }
 
     @Test
@@ -88,7 +84,6 @@ class SharedAudiobookImportTest {
 
         assertEquals(SharedAudiobookImportStatus.DUPLICATE, result.status)
         assertEquals(listOf(existing), result.state.rawLibraryBooks)
-        assertEquals(existing, result.libraryBook)
     }
 
     @Test

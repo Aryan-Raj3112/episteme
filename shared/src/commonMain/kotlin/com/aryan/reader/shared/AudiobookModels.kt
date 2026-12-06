@@ -1,5 +1,30 @@
 package com.aryan.reader.shared
 
+/** One audio file inside a multi-part audiobook. */
+data class SharedAudiobookPart(
+    val partId: String,
+    val filePath: String,
+    val fileName: String,
+    val title: String,
+    val durationMs: Long,
+    val startOffsetMs: Long,
+    val trackNumber: Int? = null,
+    val discNumber: Int? = null,
+    val format: String = "AUDIOBOOK",
+    val fileSize: Long = 0L,
+)
+
+enum class SharedAudiobookChapterSource { EMBEDDED, PART, MANUAL }
+
+data class SharedAudiobookChapter(
+    val chapterId: String,
+    val title: String,
+    val startMs: Long,
+    val endMs: Long? = null,
+    val partId: String? = null,
+    val source: SharedAudiobookChapterSource = SharedAudiobookChapterSource.PART,
+)
+
 /** Platform-neutral audiobook state. Platform stores own the referenced local files. */
 data class SharedAudiobook(
     val bookId: String,
@@ -15,6 +40,15 @@ data class SharedAudiobook(
     val coverPath: String? = null,
     val addedAt: Long,
     val lastListenedAt: Long = 0L,
+    val authors: List<String> = emptyList(),
+    val narrators: List<String> = emptyList(),
+    val seriesName: String? = null,
+    val seriesIndex: Float? = null,
+    val importKey: String? = null,
+    val sourceFolderUri: String? = null,
+    val sourceRelativePath: String? = null,
+    val parts: List<SharedAudiobookPart> = emptyList(),
+    val chapters: List<SharedAudiobookChapter> = emptyList(),
 )
 
 /**
@@ -46,7 +80,6 @@ data class SharedAudiobookImportResult(
     val state: SharedReaderScreenState,
     val status: SharedAudiobookImportStatus,
     val audiobook: SharedAudiobook? = null,
-    val libraryBook: BookItem? = null,
     val message: String? = null,
 ) {
     val wasAdded: Boolean get() = status == SharedAudiobookImportStatus.ADDED
@@ -80,30 +113,6 @@ data class SharedAudiobookImportRequest(
         addedAt = addedAt,
     )
 }
-
-fun SharedAudiobook.toSharedLibraryBook(
-    displayName: String = title,
-    fileSize: Long = 0L,
-    isAvailable: Boolean = true,
-): BookItem = BookItem(
-    id = bookId,
-    path = filePath,
-    type = FileType.AUDIOBOOK,
-    displayName = displayName.ifBlank { title },
-    timestamp = addedAt,
-    dateAddedTimestamp = addedAt,
-    coverImagePath = coverPath,
-    title = title,
-    author = author,
-    progressPercentage = (progressFraction * 100f).coerceIn(0f, 100f),
-    isRecent = true,
-    isAvailable = isAvailable,
-    fileSize = fileSize.coerceAtLeast(0L),
-    fileContentModifiedTimestamp = addedAt,
-    metadataModifiedTimestamp = addedAt,
-    seriesName = album,
-    folderTextMetadataParsed = true,
-)
 
 data class SharedBookTtsListeningProgress(
     val bookId: String,
@@ -153,6 +162,8 @@ data class SharedAudiobookPlaybackRequest(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val speed: Float = 1f,
+    val parts: List<SharedAudiobookPart> = emptyList(),
+    val chapters: List<SharedAudiobookChapter> = emptyList(),
 )
 
 enum class SharedListeningTarget { IMPORTED_AUDIOBOOK, GENERATED_BOOK_TTS }
@@ -166,11 +177,92 @@ fun sharedListeningHandoff(target: SharedListeningTarget): SharedListeningHandof
 }
 
 val SharedAudiobook.progressFraction: Float
-    get() = if (durationMs > 0L) {
-        (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
-    } else {
-        0f
+    get() {
+        val total = effectiveDurationMs
+        return if (total > 0L) (positionMs.toFloat() / total).coerceIn(0f, 1f) else 0f
     }
+
+/** Builds the transport request without losing the part/chapter timeline. */
+fun SharedAudiobook.toPlaybackRequest(speed: Float = playbackSpeed): SharedAudiobookPlaybackRequest =
+    SharedAudiobookPlaybackRequest(
+        bookId = bookId,
+        filePath = filePath,
+        title = title,
+        author = author,
+        narrator = narrator,
+        album = album,
+        coverPath = coverPath,
+        positionMs = positionMs,
+        durationMs = effectiveDurationMs,
+        speed = speed,
+        parts = effectiveParts,
+        chapters = effectiveChapters,
+    )
+
+/** The ordered playable files, synthesizing one part for legacy single-file rows. */
+val SharedAudiobook.effectiveParts: List<SharedAudiobookPart>
+    get() = parts.ifEmpty {
+        if (filePath.isBlank()) emptyList() else listOf(
+            SharedAudiobookPart(
+                partId = bookId,
+                filePath = filePath,
+                fileName = filePath.substringAfterLast('/'),
+                title = title,
+                durationMs = durationMs.coerceAtLeast(0L),
+                startOffsetMs = 0L,
+                format = format,
+            )
+        )
+    }
+
+val SharedAudiobook.effectiveDurationMs: Long
+    get() = effectiveParts.takeIf { it.isNotEmpty() }?.sumOf { it.durationMs.coerceAtLeast(0L) }
+        ?: durationMs.coerceAtLeast(0L)
+
+/** A chapter timeline even for older multi-part rows that predate chapter persistence. */
+val SharedAudiobook.effectiveChapters: List<SharedAudiobookChapter>
+    get() = chapters.ifEmpty {
+        val ordered = effectiveParts
+        if (ordered.size <= 1) emptyList() else ordered.map { part ->
+            SharedAudiobookChapter(
+                chapterId = "part-${part.partId}",
+                title = part.title,
+                startMs = part.startOffsetMs.coerceAtLeast(0L),
+                endMs = (part.startOffsetMs + part.durationMs).coerceAtLeast(part.startOffsetMs),
+                partId = part.partId,
+                source = SharedAudiobookChapterSource.PART,
+            )
+        }
+    }
+
+fun SharedAudiobook.chapterAt(positionMs: Long): SharedAudiobookChapter? {
+    val chapters = effectiveChapters
+    if (chapters.isEmpty()) return null
+    val position = positionMs.coerceAtLeast(0L)
+    return chapters.lastOrNull { it.startMs <= position } ?: chapters.first()
+}
+
+fun SharedAudiobook.partIndexAt(positionMs: Long): Int {
+    val ordered = effectiveParts
+    if (ordered.isEmpty()) return 0
+    val position = positionMs.coerceAtLeast(0L)
+    return ordered.indexOfLast { it.startOffsetMs <= position }.coerceAtLeast(0)
+}
+
+fun SharedAudiobook.partLocalPosition(positionMs: Long): Long {
+    val ordered = effectiveParts
+    if (ordered.isEmpty()) return positionMs.coerceAtLeast(0L)
+    val index = partIndexAt(positionMs).coerceIn(ordered.indices)
+    val part = ordered[index]
+    return (positionMs - part.startOffsetMs).coerceIn(0L, part.durationMs.coerceAtLeast(0L))
+}
+
+fun SharedAudiobook.bookPositionForPart(partIndex: Int, localPositionMs: Long): Long {
+    val ordered = effectiveParts
+    if (ordered.isEmpty()) return localPositionMs.coerceAtLeast(0L)
+    val part = ordered[partIndex.coerceIn(ordered.indices)]
+    return part.startOffsetMs + localPositionMs.coerceIn(0L, part.durationMs.coerceAtLeast(0L))
+}
 
 fun filterSharedAudiobooks(
     items: List<SharedAudiobookLibraryItem>,

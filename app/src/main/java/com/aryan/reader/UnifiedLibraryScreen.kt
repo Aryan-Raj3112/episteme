@@ -236,6 +236,10 @@ fun UnifiedLibraryScreen(
     var pendingAnnotationExportText by remember { mutableStateOf<String?>(null) }
     var showAnnotationExportFormatDialogFor by remember { mutableStateOf<RecentFileItem?>(null) }
     var showAudiobookAddSheet by rememberSaveable { mutableStateOf(false) }
+    var showAudiobookImportSettings by remember { mutableStateOf(false) }
+    var pendingAudiobookUris by remember { mutableStateOf<List<android.net.Uri>?>(null) }
+    var pendingAudiobookFolder by remember { mutableStateOf<android.net.Uri?>(null) }
+    var audiobookTagRole by remember { mutableStateOf(loadAudiobookTagRole(context)) }
     var showTtsBookPicker by rememberSaveable {
         mutableStateOf(false)
     }
@@ -302,28 +306,24 @@ fun UnifiedLibraryScreen(
     }
     val audiobookPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let {
-            scope.launch {
-                audiobookImporter.import(it)
-                    .onSuccess { imported -> viewModel.showBanner(context.getString(R.string.audiobooks_imported, imported.book.title ?: imported.book.displayName)) }
-                    .onFailure { error -> viewModel.showBanner(error.message ?: context.getString(R.string.audiobooks_import_failed), isError = true) }
-            }
+            pendingAudiobookUris = listOf(it)
+            pendingAudiobookFolder = null
+            showAudiobookImportSettings = true
         }
     }
     val audiobookMultiplePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) scope.launch {
-            val results = audiobookImporter.importAll(uris)
-            val imported = results.count { it.isSuccess }
-            val failed = results.size - imported
-            viewModel.showBanner("Imported $imported audiobook${if (imported == 1) "" else "s"}${if (failed > 0) "; $failed failed" else ""}", isError = imported == 0)
+        if (uris.isNotEmpty()) {
+            pendingAudiobookUris = uris
+            pendingAudiobookFolder = null
+            showAudiobookImportSettings = true
         }
     }
     val audiobookFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        uri?.let { folderUri -> scope.launch {
-            val results = audiobookImporter.importFolder(folderUri)
-            val imported = results.count { it.isSuccess }
-            val failed = results.size - imported
-            viewModel.showBanner("Imported $imported audiobook${if (imported == 1) "" else "s"}${if (failed > 0) "; $failed failed" else ""}", isError = imported == 0)
-        } }
+        uri?.let { folderUri ->
+            pendingAudiobookUris = null
+            pendingAudiobookFolder = folderUri
+            showAudiobookImportSettings = true
+        }
     }
     val saveOriginalLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -640,7 +640,7 @@ fun UnifiedLibraryScreen(
                     ?.takeIf { ttsPlayback.playbackSource == "AUDIOBOOK_TTS" }
                     ?.let { id -> uiState.rawLibraryFiles.firstOrNull { it.bookId == id } }
                 val activeImported = importedPlayback.bookId
-                    ?.let { id -> importedAudiobooks.firstOrNull { it.bookId == id } }
+                    ?.let { id -> importedAudiobooks.firstOrNull { it.audiobook.bookId == id } }
                 // Narration continues with no TTS service session, so it gets
                 // the first slot: the other branches are necessarily idle then.
                 val activeOverlayBook = overlayBook
@@ -821,11 +821,7 @@ fun UnifiedLibraryScreen(
                     onAdvancedFiltersClick = { showAdvancedFilters = true },
                     onListViewChange = viewModel::setUnifiedLibraryListView,
                     widthSizeClass = widthSizeClass,
-                    onBookClick = { item ->
-                        if (item.type == FileType.AUDIOBOOK) {
-                            importedAudiobooks.firstOrNull { it.bookId == item.bookId }?.let { audiobookPlayerItem = it.toUiItem() }
-                        } else viewModel.onRecentFileClicked(item)
-                    },
+                    onBookClick = { item -> viewModel.onRecentFileClicked(item) },
                     onBookLongClick = viewModel::onRecentItemLongPress,
                     onContentHitClick = { item, hit, hitQuery ->
                         viewModel.openLibrarySearchHit(item, hit, hitQuery)
@@ -1018,6 +1014,49 @@ fun UnifiedLibraryScreen(
                 showAdvancedFilters = true
             },
             onDismiss = { showLibraryControls = false }
+        )
+    }
+    if (showAudiobookImportSettings) {
+        AudiobookImportSettingsDialog(
+            role = audiobookTagRole,
+            onRoleChange = { audiobookTagRole = it },
+            onConfirm = {
+                showAudiobookImportSettings = false
+                val uris = pendingAudiobookUris
+                val folder = pendingAudiobookFolder
+                pendingAudiobookUris = null
+                pendingAudiobookFolder = null
+                saveAudiobookTagRole(context, audiobookTagRole)
+                scope.launch {
+                    val results = when {
+                        folder != null -> audiobookImporter.importFolder(
+                            folder,
+                            roleConvention = audiobookTagRole,
+                        )
+                        uris != null -> audiobookImporter.importAll(
+                            uris,
+                            roleConvention = audiobookTagRole,
+                        )
+                        else -> emptyList()
+                    }
+                    val imported = results.count { it.isSuccess }
+                    val failed = results.size - imported
+                    val firstError = results.firstNotNullOfOrNull { it.exceptionOrNull()?.message }
+                    viewModel.showBanner(
+                        if (imported > 0) {
+                            "Imported $imported audiobook${if (imported == 1) "" else "s"}${if (failed > 0) "; $failed failed" else ""}"
+                        } else {
+                            firstError ?: context.getString(R.string.audiobooks_import_failed)
+                        },
+                        isError = imported == 0,
+                    )
+                }
+            },
+            onDismiss = {
+                showAudiobookImportSettings = false
+                pendingAudiobookUris = null
+                pendingAudiobookFolder = null
+            },
         )
     }
     if (showAudiobookAddSheet) {
