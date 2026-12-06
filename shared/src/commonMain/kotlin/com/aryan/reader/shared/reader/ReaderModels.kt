@@ -28,7 +28,16 @@ data class SharedEpubBook(
      * it reuses the manifest and OPF metas the package loader already has.
      */
     val mediaOverlays: SharedMediaOverlayIndex = SharedMediaOverlayIndex.EMPTY
-)
+) {
+    /**
+     * Content versions are re-derived by the pagination cache on every load/save. Hashing every
+     * chapter's HTML, plain text and semantic blocks is linear in the whole book, so compute it
+     * once per immutable parsed book instead of once per cache interaction.
+     */
+    val contentVersions: List<Int> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        chapters.map(::sharedEpubChapterContentVersion)
+    }
+}
 
 data class SharedEpubTocEntry(
     val label: String,

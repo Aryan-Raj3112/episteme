@@ -24,7 +24,25 @@ import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
+import com.aryan.reader.FileType
 import kotlinx.coroutines.flow.Flow
+
+data class SearchIndexBookRow(
+    val bookId: String,
+    val uriString: String?,
+    val type: FileType,
+    val displayName: String,
+    val fileSize: Long,
+    val fileContentModifiedTimestamp: Long,
+)
+
+/** Startup repair only needs paths and flags, not descriptions/bookmarks/cover JSON. */
+data class LibraryRepairRow(
+    val bookId: String,
+    val uriString: String?,
+    val isDeleted: Boolean,
+    val isAvailable: Boolean,
+)
 
 @Dao
 interface RecentFileDao {
@@ -49,6 +67,9 @@ interface RecentFileDao {
 
     @Query("SELECT * FROM recent_files")
     suspend fun getAllFiles(): List<RecentFileEntity>
+
+    @Query("SELECT bookId, uriString, isDeleted, isAvailable FROM recent_files WHERE isDeleted = 0")
+    suspend fun getBooksForRepair(): List<LibraryRepairRow>
 
     /**
      * Book ids only. Maintenance tasks (cache sweeper, stale-artifact cleanup)
@@ -85,6 +106,13 @@ interface RecentFileDao {
 
     @Query("SELECT * FROM recent_files WHERE bookId = :bookId")
     suspend fun getFileByBookId(bookId: String): RecentFileEntity?
+
+    /** Minimal projection for batched search indexing; descriptions can be megabytes. */
+    @Query(
+        "SELECT bookId, uriString, type, displayName, fileSize, fileContentModifiedTimestamp " +
+            "FROM recent_files WHERE bookId IN (:bookIds)"
+    )
+    suspend fun getSearchIndexBooks(bookIds: List<String>): List<SearchIndexBookRow>
 
     /** Mark exactly the generation observed by a cloud-delete worker. */
     @Query(
@@ -133,6 +161,9 @@ interface RecentFileDao {
     @Query("SELECT * FROM recent_files WHERE uriString = :uriString")
     suspend fun getFileByUri(uriString: String): RecentFileEntity?
 
+    @Query("SELECT bookId FROM recent_files WHERE uriString = :uriString")
+    suspend fun getBookIdByUri(uriString: String): String?
+
     @Query("DELETE FROM recent_files WHERE sourceFolderUri = :sourceFolderUri")
     suspend fun deleteFilesBySourceFolder(sourceFolderUri: String)
 
@@ -151,6 +182,37 @@ interface RecentFileDao {
     // Keep the position clock separate so cloud sync can track it without touching library rows.
     @Query("UPDATE recent_files SET lastPositionCfi = :cfi, lastChapterIndex = :chapterIndex, locatorBlockIndex = :blockIndex, locatorCharOffset = :charOffset, progressPercentage = :progress, readingPositionModifiedTimestamp = :timestamp WHERE bookId = :bookId")
     suspend fun updateEpubReadingPosition(bookId: String, cfi: String?, chapterIndex: Int, blockIndex: Int, charOffset: Int, progress: Float, timestamp: Long): Int
+
+    /**
+     * Mirrors [ReadingProgressEntity] into the legacy row. Called on reader close and at process
+     * start, never on a page turn: this update invalidates every recent_files observer.
+     */
+    @Query("UPDATE recent_files SET lastPositionCfi = :cfi, lastChapterIndex = :chapterIndex, locatorBlockIndex = :blockIndex, locatorCharOffset = :charOffset, progressPercentage = :progress, readingPositionModifiedTimestamp = :timestamp WHERE bookId = :bookId")
+    suspend fun applyEpubReadingProgress(bookId: String, cfi: String?, chapterIndex: Int?, blockIndex: Int?, charOffset: Int?, progress: Float?, timestamp: Long): Int
+
+    /**
+     * Brings library rows forward only when the dedicated progress row is newer, which is the
+     * normal case after a process death. A clean close mirrors both rows, so this is a no-op on
+     * most launches instead of rewriting every read book.
+     */
+    @Query(
+        """
+        UPDATE recent_files SET
+            lastChapterIndex = (SELECT lastChapterIndex FROM reading_progress WHERE bookId = recent_files.bookId),
+            lastPositionCfi = (SELECT lastPositionCfi FROM reading_progress WHERE bookId = recent_files.bookId),
+            locatorBlockIndex = (SELECT locatorBlockIndex FROM reading_progress WHERE bookId = recent_files.bookId),
+            locatorCharOffset = (SELECT locatorCharOffset FROM reading_progress WHERE bookId = recent_files.bookId),
+            progressPercentage = (SELECT progressPercentage FROM reading_progress WHERE bookId = recent_files.bookId),
+            readingPositionModifiedTimestamp = (SELECT readingPositionModifiedTimestamp FROM reading_progress WHERE bookId = recent_files.bookId)
+        WHERE EXISTS (
+            SELECT 1 FROM reading_progress
+            WHERE reading_progress.bookId = recent_files.bookId
+              AND reading_progress.readingPositionModifiedTimestamp >
+                  recent_files.readingPositionModifiedTimestamp
+        )
+        """
+    )
+    suspend fun mirrorNewerReadingProgress(): Int
 
     /** Returns the number of updated rows; see [updateEpubReadingPosition]. */
     @Query("UPDATE recent_files SET lastPage = :page, progressPercentage = :progress, readingPositionModifiedTimestamp = :timestamp WHERE bookId = :bookId")

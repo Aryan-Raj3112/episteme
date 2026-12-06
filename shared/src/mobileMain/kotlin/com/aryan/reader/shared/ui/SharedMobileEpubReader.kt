@@ -2823,7 +2823,9 @@ fun SharedMobileEpubReaderScreen(
                                             if (!settings.hideImages) {
                                                 SharedMobileEpubNativeImage(
                                                     image = image,
-                                                    modifier = imageModifier
+                                                    modifier = imageModifier,
+                                                    decodeMaxWidthPx = paginatedContentViewport.widthPx,
+                                                    decodeMaxHeightPx = paginatedContentViewport.heightPx,
                                                 )
                                             }
                                         }
@@ -2920,7 +2922,9 @@ fun SharedMobileEpubReaderScreen(
                                         if (!settings.hideImages) {
                                             SharedMobileEpubNativeImage(
                                                 image = image,
-                                                modifier = imageModifier
+                                                modifier = imageModifier,
+                                                decodeMaxWidthPx = paginatedContentViewport.widthPx,
+                                                decodeMaxHeightPx = paginatedContentViewport.heightPx,
                                             )
                                         }
                                     }
@@ -3028,7 +3032,9 @@ fun SharedMobileEpubReaderScreen(
                                 if (!settings.hideImages) {
                                     SharedMobileEpubNativeImage(
                                         image = image,
-                                        modifier = imageModifier
+                                        modifier = imageModifier,
+                                        decodeMaxWidthPx = readerViewport.widthPx,
+                                        decodeMaxHeightPx = readerViewport.heightPx,
                                     )
                                 }
                             },

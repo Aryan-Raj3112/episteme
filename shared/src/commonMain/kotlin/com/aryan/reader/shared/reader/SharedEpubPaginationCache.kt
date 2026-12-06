@@ -375,7 +375,7 @@ class SharedEpubPaginationCache(
         density: Float = 1f,
         fontScale: Float = 1f
     ): SharedEpubPaginationCacheKey {
-        val chapterVersions = book.chapters.map(::chapterContentVersion)
+        val chapterVersions = book.contentVersions
         val bookFingerprint = bookFingerprint(book, chapterVersions)
         val configHash = stableHash(
             SharedEpubPaginationProcessingVersion,
@@ -410,7 +410,7 @@ class SharedEpubPaginationCache(
     }
 
     suspend fun clearBook(book: SharedEpubBook) {
-        val chapterVersions = book.chapters.map(::chapterContentVersion)
+        val chapterVersions = book.contentVersions
         val bookFingerprint = bookFingerprint(book, chapterVersions)
         val bookHash = sharedSha256Hex("${book.id}|${book.fileName}|$bookFingerprint").take(32)
         storage.deleteDirectory(bookHash)

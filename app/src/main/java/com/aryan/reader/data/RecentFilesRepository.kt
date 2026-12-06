@@ -111,6 +111,7 @@ class RecentFilesRepository(
     AndroidLegacyMigrationStore {
 
     private val recentFileDao = database.recentFileDao()
+    private val readingProgressDao get() = database.readingProgressDao()
     private val coverCacheDir = File(context.filesDir, COVER_CACHE_DIR)
     private val bookImporter = BookImporter(context)
 
@@ -806,6 +807,10 @@ class RecentFilesRepository(
         }
     }
 
+    override suspend fun getBookIdByUri(uriString: String): String? = withContext(Dispatchers.IO) {
+        recentFileDao.getBookIdByUri(uriString)
+    }
+
     override suspend fun updateEpubReadingPosition(
         bookId: String,
         locator: Locator,
@@ -821,36 +826,53 @@ class RecentFilesRepository(
                 "chapter=${locator.chapterIndex} block=${locator.blockIndex} char=${locator.charOffset} " +
                 "progress=$progress",
         )
-        // Address the row by its primary key: the caller already holds the Room row, so resolving it
-        // again by URI would only add a full-row read to a per-page-turn write.
-        val updatedRows = recentFileDao.updateEpubReadingPosition(
-            bookId = bookId,
-            cfi = cfiForWebView,
-            chapterIndex = locator.chapterIndex,
-            blockIndex = locator.blockIndex,
-            charOffset = locator.charOffset,
-            progress = progress,
-            timestamp = currentTime
-        )
-        // The affected-row count is the write's own report; the old read-back here existed only to
-        // log what had just been written (see CRASHLYTICS note in docs/crashlytics-triage.md #177).
-        cloudFolderLogD(
-            "event=room_position_write_end operation=$operation correlation=$correlation " +
-                "book=${cloudFolderSafeId(bookId)} kind=epub rows=$updatedRows " +
-                "afterReadTs=$currentTime afterChapter=${locator.chapterIndex} " +
-                "afterBlock=${locator.blockIndex} afterChar=${locator.charOffset} afterProgress=$progress",
-        )
-        if (updatedRows > 0) {
-            Timber.d("Updated EPUB reading position for $bookId to Locator: $locator, Progress: $progress%")
+        // A page turn writes the small progress row only. The 33-column library row is mirrored on
+        // close/process start; touching it here invalidated every recent_files observer per turn.
+        val written = try {
+            readingProgressDao.upsert(
+                ReadingProgressEntity(
+                    bookId = bookId,
+                    lastChapterIndex = locator.chapterIndex,
+                    lastPositionCfi = cfiForWebView,
+                    progressPercentage = progress,
+                    locatorBlockIndex = locator.blockIndex,
+                    locatorCharOffset = locator.charOffset,
+                    readingPositionModifiedTimestamp = currentTime,
+                )
+            )
             true
-        } else {
+        } catch (error: android.database.sqlite.SQLiteConstraintException) {
             cloudFolderLogW(
                 "event=room_position_write_end book=${cloudFolderSafeId(bookId)} kind=epub " +
                     "result=skipped reason=book_not_found",
             )
             false
         }
+        cloudFolderLogD(
+            "event=room_position_write_end operation=$operation correlation=$correlation " +
+                "book=${cloudFolderSafeId(bookId)} kind=epub written=$written " +
+                "afterReadTs=$currentTime afterChapter=${locator.chapterIndex} " +
+                "afterBlock=${locator.blockIndex} afterChar=${locator.charOffset} afterProgress=$progress",
+        )
+        if (written) {
+            Timber.d("Updated EPUB reading position for $bookId to Locator: $locator, Progress: $progress%")
+        }
+        written
     }
+
+    override suspend fun mirrorReadingProgressToRecentFiles(bookId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val progress = readingProgressDao.getByBookId(bookId) ?: return@withContext false
+            recentFileDao.applyEpubReadingProgress(
+                bookId = bookId,
+                cfi = progress.lastPositionCfi,
+                chapterIndex = progress.lastChapterIndex,
+                blockIndex = progress.locatorBlockIndex,
+                charOffset = progress.locatorCharOffset,
+                progress = progress.progressPercentage,
+                timestamp = progress.readingPositionModifiedTimestamp,
+            ) > 0
+        }
 
     override suspend fun getFolderBooksNeedingTextMetadata(
         sourceFolderUri: String?,

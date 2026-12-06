@@ -35,6 +35,7 @@ import com.aryan.reader.shared.compareNatural
 @Database(
     entities =[
         RecentFileEntity::class,
+        ReadingProgressEntity::class,
         CustomFontEntity::class,
         ShelfEntity::class,
         BookShelfCrossRef::class,
@@ -58,12 +59,13 @@ import com.aryan.reader.shared.compareNatural
         CloudFolderMetadataOutboxEntity::class,
         CloudBookDeleteIntentEntity::class,
     ],
-    version = 42,
+    version = 43,
     exportSchema = false
 )
 @TypeConverters(FileTypeConverter::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun recentFileDao(): RecentFileDao
+    abstract fun readingProgressDao(): ReadingProgressDao
     abstract fun customFontDao(): CustomFontDao
     abstract fun shelfDao(): ShelfDao
     abstract fun tagDao(): TagDao
@@ -1237,6 +1239,48 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Moves EPUB page turns out of the 33-column library row. The new table is intentionally
+         * small so a page turn cannot invalidate the library projection or reorder the shelf.
+         */
+        val MIGRATION_42_43 = object : Migration(42, 43) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reading_progress` (
+                        `bookId` TEXT NOT NULL,
+                        `lastChapterIndex` INTEGER,
+                        `lastPositionCfi` TEXT,
+                        `progressPercentage` REAL,
+                        `locatorBlockIndex` INTEGER,
+                        `locatorCharOffset` INTEGER,
+                        `readingPositionModifiedTimestamp` INTEGER NOT NULL,
+                        PRIMARY KEY(`bookId`),
+                        FOREIGN KEY(`bookId`) REFERENCES `recent_files`(`bookId`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO `reading_progress` (
+                        `bookId`, `lastChapterIndex`, `lastPositionCfi`,
+                        `progressPercentage`, `locatorBlockIndex`, `locatorCharOffset`,
+                        `readingPositionModifiedTimestamp`
+                    )
+                    SELECT `bookId`, `lastChapterIndex`, `lastPositionCfi`,
+                        `progressPercentage`, `locatorBlockIndex`, `locatorCharOffset`,
+                        `readingPositionModifiedTimestamp`
+                    FROM `recent_files`
+                    WHERE `readingPositionModifiedTimestamp` > 0
+                       OR `lastPositionCfi` IS NOT NULL
+                       OR `locatorBlockIndex` IS NOT NULL
+                       OR `lastChapterIndex` IS NOT NULL
+                    """.trimIndent()
+                )
+            }
+        }
+
         private data class LegacyAudiobookRow(
             val bookId: String,
             val filePath: String,
@@ -1284,7 +1328,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32,
                         MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36,
                         MIGRATION_36_37, MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40,
-                        MIGRATION_40_41, MIGRATION_41_42
+                        MIGRATION_40_41, MIGRATION_41_42, MIGRATION_42_43
                     )
                     .fallbackToDestructiveMigration(false)
                     .build()

@@ -1023,7 +1023,8 @@ private suspend fun measureBlockHeight(
             var textOffset = 0
             val wrappingContentWidth = (adjustedConstraints.maxWidth - imageWidthPx).toInt().coerceAtLeast(0)
 
-            // Loop until all text is measured.
+            // Lay out each width region once. Measuring the remaining suffix for every line made
+            // this O(lines^2) in shaping work, and each line also paid a main-thread dispatch.
             while (textOffset < fullText.length) {
                 coroutineContext.ensureActive()
                 val isBesideImage = currentY < imageHeightPx
@@ -1053,31 +1054,48 @@ private suspend fun measureBlockHeight(
                     )
                 }
 
-                val firstLineEndOffset = layoutResult.getLineEnd(0, visibleEnd = true)
+                var consumed = 0
+                var lineIndex = 0
+                while (lineIndex < layoutResult.lineCount) {
+                    // The image ends at this height: re-layout the rest at the full width.
+                    if (isBesideImage && currentY >= imageHeightPx) break
 
-                if (textOffset < fullText.length && firstLineEndOffset == 0) {
-                    textOffset++
-                    continue
-                }
-                if (firstLineEndOffset == 0) break
-
-                val lineHeight = layoutResult.getLineBottom(0)
-                currentY += lineHeight
-
-                val endOfLineVisibleCharIndex = textOffset + firstLineEndOffset - 1
-                val paraIndex = paragraphEndOffsetMap[endOfLineVisibleCharIndex]
-
-                if (paraIndex != null && paraIndex < block.paragraphsToWrap.lastIndex) {
-                    val currentPara = block.paragraphsToWrap[paraIndex]
-                    val nextPara = block.paragraphsToWrap[paraIndex + 1]
-                    with(density) {
-                        val marginBottom = currentPara.style.margin.bottom.toPx()
-                        val marginTop = nextPara.style.margin.top.toPx()
-                        currentY += maxOf(marginBottom, marginTop)
+                    val lineEnd = layoutResult.getLineEnd(lineIndex, visibleEnd = true)
+                    if (lineEnd == 0) {
+                        if (remainingText.isNotEmpty()) consumed = 1
+                        break
                     }
+
+                    val lineBottom = layoutResult.getLineBottom(lineIndex)
+                    val previousBottom = if (lineIndex == 0) 0f else layoutResult.getLineBottom(lineIndex - 1)
+                    currentY += lineBottom - previousBottom
+
+                    val endOfLineVisibleCharIndex = textOffset + lineEnd - 1
+                    val paraIndex = paragraphEndOffsetMap[endOfLineVisibleCharIndex]
+
+                    if (paraIndex != null && paraIndex < block.paragraphsToWrap.lastIndex) {
+                        val currentPara = block.paragraphsToWrap[paraIndex]
+                        val nextPara = block.paragraphsToWrap[paraIndex + 1]
+                        with(density) {
+                            val marginBottom = currentPara.style.margin.bottom.toPx()
+                            val marginTop = nextPara.style.margin.top.toPx()
+                            currentY += maxOf(marginBottom, marginTop)
+                        }
+                    }
+
+                    consumed = lineEnd
+                    lineIndex++
                 }
 
-                textOffset += firstLineEndOffset
+                if (consumed == 0) {
+                    if (isBesideImage) {
+                        currentY = imageHeightPx
+                        continue
+                    }
+                    break
+                }
+
+                textOffset += consumed
 
                 while (textOffset < fullText.length && fullText[textOffset].isWhitespace()) {
                     textOffset++

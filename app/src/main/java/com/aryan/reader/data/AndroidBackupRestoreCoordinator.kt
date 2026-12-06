@@ -181,8 +181,16 @@ internal object AndroidBackupRestoreCoordinator {
 
     private suspend fun reconcileDatabase(context: Context) {
         val database = AppDatabase.getDatabase(context)
-        val entities = database.recentFileDao().getAllFiles()
-            .filterNot { it.isDeleted }
+        // Positions live in their own table now. If the process died before the close-time mirror,
+        // bring the legacy library rows forward once at startup so every old read path agrees.
+        // This is one statement and normally updates zero rows: a clean close mirrored both sides.
+        val mirrored = database.withTransaction {
+            database.recentFileDao().mirrorNewerReadingProgress()
+        }
+        if (mirrored > 0) {
+            Timber.tag(TAG).i("Mirrored $mirrored newer reading-progress row(s) into the library")
+        }
+        val entities = database.recentFileDao().getBooksForRepair()
         val repairs = buildList {
             entities.forEach { entity ->
                 if (entity.bookId.endsWith("_reflow")) {
@@ -218,7 +226,7 @@ internal object AndroidBackupRestoreCoordinator {
         )
     }
 
-    private fun reflowRepair(filesDir: File, entity: RecentFileEntity): Repair.UpdateUri? {
+    private fun reflowRepair(filesDir: File, entity: LibraryRepairRow): Repair.UpdateUri? {
         val expected = AndroidBookArtifactPaths.reflowFile(filesDir, entity.bookId.removeSuffix("_reflow"))
         if (!expected.isFile) return null
         val expectedUri = Uri.fromFile(expected).toString()

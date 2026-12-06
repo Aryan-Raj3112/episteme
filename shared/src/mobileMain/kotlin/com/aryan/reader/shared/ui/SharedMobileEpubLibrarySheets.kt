@@ -740,7 +740,7 @@ private fun SharedMobileEpubImageThumbnail(
     LaunchedEffect(image.source) {
         bitmap = withContext(Dispatchers.Default) {
             val bytes = image.loadBytes() ?: return@withContext null
-            decodeSharedMobileEpubImage(bytes, image.isSvg)
+            decodeSharedMobileEpubImage(bytes, image.isSvg, targetDimensionPx = 512)
         }
     }
     Surface(

@@ -1,5 +1,6 @@
 package com.aryan.reader.shared.ui
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -13,8 +14,10 @@ import kotlinx.coroutines.withContext
 
 internal actual suspend fun decodeSharedMobileEpubImage(
     bytes: ByteArray,
-    isSvg: Boolean
+    isSvg: Boolean,
+    targetDimensionPx: Int,
 ): ImageBitmap? {
+    val target = targetDimensionPx.coerceAtLeast(1)
     if (isSvg) {
         val context = sharedAndroidMobileApplicationContext() ?: return null
         return withContext(Dispatchers.IO) {
@@ -25,6 +28,7 @@ internal actual suspend fun decodeSharedMobileEpubImage(
                 val result = loader.execute(
                     ImageRequest.Builder(context)
                         .data(bytes)
+                        .size(target, target)
                         .allowHardware(false)
                         .build(),
                 ) as? SuccessResult
@@ -35,6 +39,22 @@ internal actual suspend fun decodeSharedMobileEpubImage(
         }
     }
     return runCatching {
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sharedAndroidImageSampleSize(bounds.outWidth, bounds.outHeight, target)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
     }.getOrNull()
+}
+
+internal fun sharedAndroidImageSampleSize(width: Int, height: Int, targetDimensionPx: Int): Int {
+    if (width <= 0 || height <= 0) return 1
+    val target = targetDimensionPx.coerceAtLeast(1)
+    var sample = 1
+    while (maxOf(width, height) / sample > target) {
+        sample *= 2
+    }
+    return sample
 }

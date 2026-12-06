@@ -54,8 +54,8 @@ class RecentFileDaoReadingPositionTest {
         assertEquals(42, saved.locatorBlockIndex)
         assertEquals(33, saved.locatorCharOffset)
         assertEquals(58.5f, saved.progressPercentage)
-        assertEquals(9_000L, saved.timestamp)
-        assertEquals(9_000L, saved.lastModifiedTimestamp)
+        assertEquals(1_000L, saved.timestamp)
+        assertEquals(1_000L, saved.lastModifiedTimestamp)
         assertEquals(9_000L, saved.readingPositionModifiedTimestamp)
     }
 
@@ -104,9 +104,8 @@ class RecentFileDaoReadingPositionTest {
         assertEquals("/4/2:99", recovered.lastPositionCfi)
         assertEquals(5, recovered.lastChapterIndex)
         assertEquals(61f, recovered.progressPercentage)
-        // And it is newer than any pre-position row, which is exactly what the
-        // startup merge uses to decide an unsynced position must be uploaded.
-        assertTrue(recovered.lastModifiedTimestamp > 1_000L)
+        // The position clock moves without touching the library's modification clock.
+        assertTrue(recovered.readingPositionModifiedTimestamp > recovered.lastModifiedTimestamp)
     }
 
     @Test
