@@ -21,11 +21,23 @@ package com.aryan.reader.data
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverters
 import com.aryan.reader.FileType
 
-@Entity(tableName = "recent_files")
+@Entity(
+    tableName = "recent_files",
+    indices = [
+        Index(
+            name = "index_recent_files_isDeleted_timestamp",
+            value = ["isDeleted", "timestamp"],
+            orders = [Index.Order.ASC, Index.Order.DESC]
+        ),
+        Index(name = "index_recent_files_uriString", value = ["uriString"]),
+        Index(name = "index_recent_files_sourceFolderUri", value = ["sourceFolderUri"]),
+    ]
+)
 @TypeConverters(FileTypeConverter::class)
 data class RecentFileEntity(
     @PrimaryKey val bookId: String,

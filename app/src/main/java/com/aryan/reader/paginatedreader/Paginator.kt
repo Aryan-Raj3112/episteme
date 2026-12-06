@@ -371,7 +371,8 @@ class SuspendingAndroidBlockMeasurementProvider(
         var lastFittingTextOffset = 0
         val wrappingContentWidth = (constraints.maxWidth - imageWidthPx).toInt().coerceAtLeast(0)
 
-        while (textOffset < fullText.length) {
+        var reachedLimit = false
+        while (textOffset < fullText.length && !reachedLimit) {
             coroutineContext.ensureActive()
             val isBesideImage = currentY < imageHeightPx
             val currentMaxWidth = if (isBesideImage) wrappingContentWidth else constraints.maxWidth
@@ -396,43 +397,60 @@ class SuspendingAndroidBlockMeasurementProvider(
                 )
             }
 
-            val firstLineEndOffset = layoutResult.getLineEnd(0, visibleEnd = true)
-            val lineHeight = layoutResult.getLineBottom(0)
+            var consumed = 0
+            for (lineIndex in 0 until layoutResult.lineCount) {
+                // The float ends here: measure the remainder once at full width rather than laying
+                // out the whole suffix again for every subsequent line.
+                if (isBesideImage && currentY >= imageHeightPx) break
 
-            val endOfLineVisibleCharIndex = textOffset + firstLineEndOffset - 1
-            val paraIndex = paragraphEndOffsetMap[endOfLineVisibleCharIndex]
-
-            var gapHeight = 0f
-            if (paraIndex != null && paraIndex < block.paragraphsToWrap.lastIndex) {
-                val currentPara = block.paragraphsToWrap[paraIndex]
-                val nextPara = block.paragraphsToWrap[paraIndex + 1]
-                with(density) {
-                    val marginBottom = currentPara.style.margin.bottom.toPx()
-                    val marginTop = nextPara.style.margin.top.toPx()
-                    gapHeight = maxOf(marginBottom, marginTop)
+                val firstLineEndOffset = layoutResult.getLineEnd(lineIndex, visibleEnd = true)
+                if (firstLineEndOffset == 0) {
+                    if (remainingText.isNotEmpty()) consumed = 1
+                    break
                 }
+                val lineBottom = layoutResult.getLineBottom(lineIndex)
+                val previousBottom = if (lineIndex == 0) 0f else layoutResult.getLineBottom(lineIndex - 1)
+                val lineHeight = lineBottom - previousBottom
+
+                val endOfLineVisibleCharIndex = textOffset + firstLineEndOffset - 1
+                val paraIndex = paragraphEndOffsetMap[endOfLineVisibleCharIndex]
+
+                var gapHeight = 0f
+                if (paraIndex != null && paraIndex < block.paragraphsToWrap.lastIndex) {
+                    val currentPara = block.paragraphsToWrap[paraIndex]
+                    val nextPara = block.paragraphsToWrap[paraIndex + 1]
+                    with(density) {
+                        val marginBottom = currentPara.style.margin.bottom.toPx()
+                        val marginTop = nextPara.style.margin.top.toPx()
+                        gapHeight = maxOf(marginBottom, marginTop)
+                    }
+                }
+
+                if (currentY + lineHeight + gapHeight > availableHeight) {
+                    if (currentY + lineHeight <= availableHeight) {
+                        lastFittingTextOffset = textOffset + firstLineEndOffset
+                    }
+                    reachedLimit = true
+                    break
+                }
+
+                currentY += lineHeight + gapHeight
+                consumed = firstLineEndOffset
+                lastFittingTextOffset = textOffset + consumed
             }
 
-            if (currentY + lineHeight + gapHeight > availableHeight) {
-                if (currentY + lineHeight <= availableHeight) {
-                    lastFittingTextOffset = textOffset + firstLineEndOffset
+            if (reachedLimit) break
+            if (consumed == 0) {
+                if (isBesideImage) {
+                    currentY = imageHeightPx
+                    continue
                 }
                 break
             }
-
-            currentY += lineHeight + gapHeight
-
-            textOffset += firstLineEndOffset
-            lastFittingTextOffset = textOffset
-
+            textOffset += consumed
             while (textOffset < fullText.length && fullText[textOffset].isWhitespace()) {
                 textOffset++
             }
-
-            if (textOffset < fullText.length && firstLineEndOffset == 0) {
-                textOffset++; continue
-            }
-            if (firstLineEndOffset == 0) break
         }
 
         if (lastFittingTextOffset == 0) {

@@ -62,7 +62,11 @@ class SharedEpubPaginationCache(
 ) {
     private val proto = ProtoBuf {
         serializersModule = semanticBlockModule
-        encodeDefaults = true
+        // ProtoBuf cannot encode explicit nulls for optional fields. Semantic blocks carry
+        // nullable elementId/cfi values, so encodeDefaults = true makes every measured-page save
+        // throw "'null' is not supported for optional properties in ProtoBuf" and the cache is
+        // silently never written. SharedBookLoadCache uses the same setting for the same reason.
+        encodeDefaults = false
     }
 
     private val memoryCache = SharedLruMemoryCache<String, List<ReaderPage>>(maxEntries = 10)
@@ -286,7 +290,6 @@ class SharedEpubPaginationCache(
             memoryCacheMutex.withLock {
                 memoryCache[key.cacheId] = pages.mapIndexed { index, page -> page.copy(pageIndex = index) }
             }
-            saveChapterCaches(key, book, pages)
             cleanupOldConfigurations(key.bookHash)
             logEpubPaginationCache {
                 "cache_save result=ok book=\"${book.title.logPreview()}\" pages=${pages.size} " +
@@ -439,37 +442,6 @@ class SharedEpubPaginationCache(
 
     private fun chapterCacheFilePath(key: SharedEpubPaginationCacheKey, chapterIndex: Int): String {
         return "${chapterCacheDirPath(key)}/chapter_$chapterIndex.pages.pb"
-    }
-
-    private suspend fun saveChapterCaches(
-        key: SharedEpubPaginationCacheKey,
-        book: SharedEpubBook,
-        pages: List<ReaderPage>
-    ) {
-        pages.groupBy { it.chapterIndex }.forEach { (chapterIndex, chapterPages) ->
-            if (chapterIndex !in key.chapterVersions.indices) return@forEach
-            if (!chapterPages.carriesRequiredSemanticBlocksForChapter(book, chapterIndex)) return@forEach
-            val firstPageIndex = chapterPages.minOfOrNull { it.pageIndex } ?: return@forEach
-            val normalizedPages = chapterPages
-                .sortedBy { it.pageIndex }
-                .mapIndexed { index, page -> page.copy(pageIndex = firstPageIndex + index) }
-            val record = CachedReaderChapterPages(
-                schemaVersion = SharedEpubPaginationCacheSchemaVersion,
-                processingVersion = SharedEpubPaginationProcessingVersion,
-                pageCacheVersion = SharedEpubPaginationPageCacheVersion,
-                bookFingerprint = key.bookFingerprint,
-                configHash = key.configHash,
-                chapterVersion = key.chapterVersions[chapterIndex],
-                chapterIndex = chapterIndex,
-                firstPageIndex = firstPageIndex,
-                pageCount = normalizedPages.size,
-                pages = normalizedPages.map(CachedReaderPage::from)
-            )
-            storage.writeBytesAtomically(chapterCacheFilePath(key, chapterIndex), proto.encodeToByteArray(record))
-            chapterMemoryCacheMutex.withLock {
-                chapterMemoryCache[key.chapterCacheId(chapterIndex)] = normalizedPages
-            }
-        }
     }
 
     private fun cleanupOldConfigurations(bookHash: String) {

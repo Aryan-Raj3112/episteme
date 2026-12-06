@@ -95,7 +95,10 @@ final class LocalAccountController: NSObject, ObservableObject {
         guard let uid, !uid.isEmpty else { return "nil" }
         return String(sha256(uid).prefix(8))
     }
-    private let cloudKitTransport = CloudKitLibraryTransport()
+    // `CKContainer.default()` traps when the process has no iCloud entitlement (the
+    // simulator's ad-hoc builds do) and is otherwise unnecessary until a sync pass
+    // actually starts. Create it on first use so launch does not touch CloudKit.
+    private lazy var cloudKitTransport = CloudKitLibraryTransport()
     private var cloudKitSubscriptionEnsured = false
     /// Pro gate for CloudKit sync. Set from ContentView via StoreKit truth;
     /// Firebase entitlements remain the source (StoreKit → worker → Firestore

@@ -716,6 +716,11 @@ class SharedMeasuredEpubPaginator(
         return maxOf(currentY.roundToInt(), imageSize.second).coerceAtLeast(1)
     }
 
+    /**
+     * Measures a paragraph that wraps beside a floated image. Each width region is laid out once
+     * and its line metrics are summed; remeasuring the entire remaining suffix for every line made
+     * this O(lines^2) in shaping work (a single 45-line paragraph took ~500 ms in the audit).
+     */
     private suspend fun measureWrappedParagraphLines(
         text: AnnotatedString,
         style: TextStyle,
@@ -741,23 +746,38 @@ class SharedMeasuredEpubPaginator(
                 break
             }
             val remaining = text.subSequence(textOffset, text.length)
-            val measuredRemaining = measureTextLayout(remaining, style, currentMaxWidth)
-            val firstLineEndOffset = measuredRemaining.getLineEnd(0, visibleEnd = true)
-            if (firstLineEndOffset == 0 && remaining.length > 0) {
-                textOffset++
-                continue
+            val layout = measureTextLayout(remaining, style, currentMaxWidth)
+            var consumed = 0
+            for (lineIndex in 0 until layout.lineCount) {
+                // The image ends here: re-layout the rest at the full width instead of measuring
+                // this line at the narrow width and the next one from scratch.
+                if (isBesideImage && y >= imageHeightPx) break
+                val lineEnd = layout.getLineEnd(lineIndex, visibleEnd = true)
+                if (lineEnd == 0) {
+                    if (remaining.length > 0) consumed = 1
+                    break
+                }
+                val lineBottom = layout.getLineBottom(lineIndex)
+                val previousBottom = if (lineIndex == 0) 0f else layout.getLineBottom(lineIndex - 1)
+                y += lineBottom - previousBottom
+                consumed = lineEnd
             }
-            if (firstLineEndOffset == 0) break
-            val lineText = remaining.subSequence(0, firstLineEndOffset)
-            y += measureTextLayout(lineText, style, currentMaxWidth).size.height
-            textOffset += firstLineEndOffset
-            while (textOffset < text.length && text.text[textOffset].isWhitespace()) {
-                textOffset++
+            if (consumed == 0) {
+                if (isBesideImage) {
+                    y = imageHeightPx.toFloat()
+                    continue
+                }
+                break
+            }
+            textOffset += consumed
+            if (textOffset < text.length && text.text[textOffset].isWhitespace()) {
+                while (textOffset < text.length && text.text[textOffset].isWhitespace()) {
+                    textOffset++
+                }
             }
         }
         return y
     }
-
     private fun List<SemanticParagraph>.measuredCollapsedParagraphGapPx(
         index: Int,
         settings: ReaderSettings
