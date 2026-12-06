@@ -3,7 +3,9 @@ package com.aryan.reader.shared.ui
 import com.aryan.reader.shared.sharedHtmlToPlainText
 import com.aryan.reader.shared.reader.SharedEpubBook
 import com.aryan.reader.shared.reader.SharedXmlDocumentNode
+import com.aryan.reader.shared.reader.normalizeMobileEpubPath
 import com.aryan.reader.shared.reader.parseSharedXmlDocument
+import com.aryan.reader.shared.reader.percentDecodeMobileEpubPath
 
 /**
  * A note resolved from an EPUB `noteref`/footnote link.

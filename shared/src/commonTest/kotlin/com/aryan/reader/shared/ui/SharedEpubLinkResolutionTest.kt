@@ -106,6 +106,37 @@ class SharedEpubLinkResolutionTest {
         assertNull(book.locatorForLink("missing.xhtml", "one.xhtml", pages))
     }
 
+    @Test
+    fun `toc tap falls back to the parent row when the tapped row names a missing document`() {
+        val book = anchorBook()
+        val pages = listOf(
+            page(0, chapterIndex = 0, startOffset = 0, endOffset = 50, text = "Chapter one opening."),
+            page(1, chapterIndex = 0, startOffset = 51, endOffset = 100, text = "Second page."),
+            page(2, chapterIndex = 1, startOffset = 0, endOffset = 20, text = "Chapter two text.")
+        )
+        val entries = listOf(
+            SharedEpubTocEntry(label = "Part One", href = "one.xhtml", fragmentId = null, depth = 0),
+            SharedEpubTocEntry(label = "Missing scene", href = "missing.xhtml#scene", fragmentId = "scene", depth = 1)
+        )
+
+        val jump = assertNotNull(book.resolveTocJump(entries, 1, pages))
+
+        assertEquals(0, jump.rowIndex)
+        assertEquals(0, jump.locator.chapterIndex)
+        assertEquals(0, jump.locator.pageIndex)
+    }
+
+    @Test
+    fun `toc tap with no resolvable row or neighbour reports nothing to jump to`() {
+        val book = anchorBook()
+        val pages = listOf(page(0, chapterIndex = 0, startOffset = 0, endOffset = 50, text = "Chapter one opening."))
+        val entries = listOf(
+            SharedEpubTocEntry(label = "Ghost", href = "ghost.xhtml", fragmentId = null, depth = 0)
+        )
+
+        assertNull(book.resolveTocJump(entries, 0, pages))
+    }
+
     private fun anchorBook(): SharedEpubBook {
         val first = SemanticParagraph(
             text = "Chapter one opening.",

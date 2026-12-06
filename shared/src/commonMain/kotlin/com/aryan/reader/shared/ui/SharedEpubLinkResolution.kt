@@ -2,10 +2,15 @@ package com.aryan.reader.shared.ui
 
 import com.aryan.reader.shared.ReaderLocator
 import com.aryan.reader.shared.isReaderExternalHref
+import com.aryan.reader.shared.reader.MobileEpubTocChapterRef
 import com.aryan.reader.shared.reader.ReaderPage
 import com.aryan.reader.shared.reader.SharedEpubBook
 import com.aryan.reader.shared.reader.SharedEpubTocEntry
 import com.aryan.reader.shared.reader.findElementOffset
+import com.aryan.reader.shared.reader.mobileEpubTocFallbackRows
+import com.aryan.reader.shared.reader.normalizeMobileEpubPath
+import com.aryan.reader.shared.reader.percentDecodeMobileEpubPath
+import com.aryan.reader.shared.reader.resolveMobileEpubTocChapterIndex
 
 internal fun String.isExternalEpubLink(): Boolean {
     return isReaderExternalHref(this)
@@ -22,58 +27,51 @@ internal fun resolveMobileEpubPath(owner: String, reference: String): String {
     return (if (base.isBlank()) reference else "$base/$reference").normalizeMobileEpubPath()
 }
 
-internal fun String.percentDecodeMobileEpubPath(): String {
-    val bytes = ArrayList<Byte>(length)
-    var index = 0
-    while (index < length) {
-        if (this[index] == '%' && index + 2 < length) {
-            val decoded = substring(index + 1, index + 3).toIntOrNull(16)
-            if (decoded != null) {
-                bytes += decoded.toByte()
-                index += 3
-                continue
-            }
-        }
-        bytes += this[index].toString().encodeToByteArray().toList()
-        index++
-    }
-    return bytes.toByteArray().decodeToString()
-}
-
-internal fun String.normalizeMobileEpubPath(): String {
-    val parts = ArrayDeque<String>()
-    replace('\\', '/').split('/').forEach { part ->
-        when (part) {
-            "", "." -> Unit
-            ".." -> if (parts.isNotEmpty()) parts.removeLast()
-            else -> parts.addLast(part)
-        }
-    }
-    return parts.joinToString("/")
-}
-
 /**
  * Resolves a TOC entry to the exact page holding its fragment anchor, mirroring
  * [com.aryan.reader.shared.reader.ReaderEngine.resolveLink] on desktop. Falls back
  * to the chapter's first page when no fragment or offset is found.
  */
 internal fun SharedEpubBook.locatorForTocEntry(entry: SharedEpubTocEntry, pages: List<ReaderPage>): ReaderLocator? {
-    val entryPath = entry.href
-        .substringBefore('#')
-        .substringBefore('?')
-        .percentDecodeMobileEpubPath()
-    val chapterIndex = chapters.indexOfFirst {
-        it.baseHref?.normalizeMobileEpubPath() == entryPath.normalizeMobileEpubPath() &&
-            it.fragmentId == entry.fragmentId
-    }.takeIf { it >= 0 } ?: chapters.indexOfFirst {
-        it.baseHref?.normalizeMobileEpubPath() == entryPath.normalizeMobileEpubPath()
-    }
-        .takeIf { it >= 0 } ?: return null
-    val chapter = chapters[chapterIndex]
+    val chapterIndex = resolveMobileEpubTocChapterIndex(
+        chapters = chapters.map { MobileEpubTocChapterRef(it.baseHref.orEmpty(), it.fragmentId) },
+        entryPath = entry.href,
+        entryFragmentId = entry.fragmentId
+    )
+    if (chapterIndex < 0) return null
     val fragment = entry.fragmentId
         ?.percentDecodeMobileEpubPath()
         ?.takeIf(String::isNotBlank)
     return buildEpubAnchorLocator(chapterIndex, fragment, pages)
+}
+
+/** A TOC row resolved to a renderable locator, together with the row that actually resolved. */
+internal data class SharedEpubTocJump(
+    val rowIndex: Int,
+    val locator: ReaderLocator,
+    val fragmentId: String?
+)
+
+/**
+ * Resolves a TOC tap to a locator, falling back to the row's parent heading and neighbours when
+ * the tapped row names a document the spine does not contain. A tap must always move the reader
+ * somewhere sensible rather than closing the drawer over an unchanged page.
+ */
+internal fun SharedEpubBook.resolveTocJump(
+    entries: List<SharedEpubTocEntry>,
+    index: Int,
+    pages: List<ReaderPage>
+): SharedEpubTocJump? {
+    val candidates = buildList {
+        add(index)
+        addAll(mobileEpubTocFallbackRows(entries, index) { it.depth })
+    }
+    for (candidate in candidates) {
+        val row = entries.getOrNull(candidate) ?: continue
+        val locator = locatorForTocEntry(row, pages) ?: continue
+        return SharedEpubTocJump(candidate, locator, row.fragmentId)
+    }
+    return null
 }
 
 /**

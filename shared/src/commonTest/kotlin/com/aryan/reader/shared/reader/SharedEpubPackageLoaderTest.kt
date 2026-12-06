@@ -204,7 +204,9 @@ class SharedEpubPackageLoaderTest {
 
         assertEquals(listOf("x", "y"), chapters.map(SharedEpubChapter::fragmentId))
         assertEquals(listOf("X", "Y"), chapters.map(SharedEpubChapter::title))
-        assertFalse(chapters.first().plainText.contains("Name target"))
+        // The id still wins the boundary, but content that precedes the first anchor now opens
+        // the first section instead of disappearing from the book.
+        assertTrue(chapters.first().plainText.contains("Name target"))
         assertTrue(chapters.first().plainText.contains("Chosen X body"))
     }
 

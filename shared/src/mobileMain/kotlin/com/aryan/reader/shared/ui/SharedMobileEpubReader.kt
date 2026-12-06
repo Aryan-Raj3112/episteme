@@ -2300,29 +2300,35 @@ fun SharedMobileEpubReaderScreen(
                                 }
                             }
                         }
-                        EpubDrawerSection.CHAPTERS -> SharedMobileEpubToc(
-                            entries = loadedBook?.effectiveReaderTocEntries().orEmpty(),
-                            activeIndex = selectedTocIndex,
-                            onEntryClick = { index, entry ->
-                                selectedTocIndex = index
-                                loadedBook?.locatorForTocEntry(entry, pages)?.let { locator ->
-                                    recordJumpAndNavigate(locator, entry.fragmentId)
+                        EpubDrawerSection.CHAPTERS -> {
+                            val drawerTocEntries = loadedBook?.effectiveReaderTocEntries().orEmpty()
+                            SharedMobileEpubToc(
+                                entries = drawerTocEntries,
+                                activeIndex = selectedTocIndex,
+                                onEntryClick = { index, _ ->
+                                    loadedBook?.resolveTocJump(drawerTocEntries, index, pages)?.let { jump ->
+                                        selectedTocIndex = jump.rowIndex
+                                        recordJumpAndNavigate(jump.locator, jump.fragmentId)
+                                    }
+                                    // Android closes the drawer on every TOC tap; leaving it open
+                                    // after a tap that could not move the reader looks like a
+                                    // missed gesture.
                                     scope.launch { drawerState.close() }
-                                }
-                            },
-                            labelOf = { it.label },
-                            depthOf = { it.depth },
-                            keyOf = { index, entry -> "${entry.href}_${entry.fragmentId}_$index" },
-                            collapseDescription = readerString("content_desc_collapse", "Collapse"),
-                            expandDescription = readerString("content_desc_expand", "Expand"),
-                            scrollbar = { listState ->
-                                SharedDrawerScrollbar(
-                                    listState = listState,
-                                    modifier = Modifier.align(Alignment.CenterEnd),
-                                )
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                                },
+                                labelOf = { it.label },
+                                depthOf = { it.depth },
+                                keyOf = { index, entry -> "${entry.href}_${entry.fragmentId}_$index" },
+                                collapseDescription = readerString("content_desc_collapse", "Collapse"),
+                                expandDescription = readerString("content_desc_expand", "Expand"),
+                                scrollbar = { listState ->
+                                    SharedDrawerScrollbar(
+                                        listState = listState,
+                                        modifier = Modifier.align(Alignment.CenterEnd),
+                                    )
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         EpubDrawerSection.BOOKMARKS -> SharedEpubBookmarksList(
                             bookmarks = bookmarks.deduplicatedReaderBookmarks(),
                             rowOf = { bookmark ->

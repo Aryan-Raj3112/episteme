@@ -269,6 +269,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -292,6 +294,9 @@ import com.aryan.reader.shared.ui.sharedMobileEpubPageInfoBarContentHeight
 import com.aryan.reader.shared.ui.sharedMobileEpubPageInfoCornerClearance
 import com.aryan.reader.shared.ui.SharedMobileEpubLoading
 import com.aryan.reader.shared.reader.MobileEpubReaderBackAction
+import com.aryan.reader.shared.reader.MobileEpubTocChapterRef
+import com.aryan.reader.shared.reader.mobileEpubTocFallbackRows
+import com.aryan.reader.shared.reader.resolveMobileEpubTocChapterIndex
 import com.aryan.reader.shared.reader.selectMobileEpubReaderBackAction
 import org.json.JSONArray
 import org.json.JSONObject
@@ -326,6 +331,7 @@ private const val TTS_LOCATE_REASON_LIFECYCLE_RESUME = "lifecycle_resume"
 private const val TTS_LOCATE_REASON_OVERLAY = "overlay"
 
 private const val TAG_LINK_NAV = "LINK_NAV"
+private const val TAG_TOC_NAV = "TOC_NAV_DEBUG"
 private const val TAG_VERTICAL_JITTER = "EpubVerticalJitter"
 private const val TAG_STABLE_PAGE_NAV = "StablePageNav"
 private const val TAG_PAGINATED_HIGHLIGHT_DIAG = "PaginatedHighlightDiag"
@@ -3472,12 +3478,13 @@ fun EpubReaderHost(
         }
     }
 
+    /** Scrolls the pager to [pageIndex]; false when the paginator has no pages to land on yet. */
     suspend fun scrollPaginatedToJumpPage(
         pageIndex: Int,
         targetLocator: Locator? = null,
         fallbackToChapterStart: Boolean = false
-    ) {
-        if (totalBookPageCount() <= 0) return
+    ): Boolean {
+        if (totalBookPageCount() <= 0) return false
         val targetPageIndex = pageIndex.coerceIn(0, totalBookPageCount() - 1)
         val bookPaginator = paginator as? BookPaginator
         val resolvedLocator = targetLocator
@@ -3504,6 +3511,7 @@ fun EpubReaderHost(
         Timber.tag(TAG_STABLE_PAGE_NAV).d(
             "external_scroll_complete targetPage=$targetPageIndex currentPage=${paginatedPagerState.currentPage} anchor=$resolvedLocator epoch=$navigationEpoch"
         )
+        return true
     }
 
     fun SharedReaderLocator.epubJumpLabel(): String {
@@ -4077,6 +4085,206 @@ fun EpubReaderHost(
         }
     }
 
+    /** Paginator, waiting briefly for the paginated renderer to finish building one. */
+    suspend fun awaitBookPaginator(): BookPaginator? {
+        (paginator as? BookPaginator)?.let { return it }
+        return withTimeoutOrNull(5_000) {
+            snapshotFlow { paginator }.filterIsInstance<BookPaginator>().first()
+        }
+    }
+
+    /** Vertical WebView, waiting briefly for the chapter surface to attach. */
+    suspend fun awaitVerticalWebView(): WebView? {
+        webViewRefForTts?.let { return it }
+        return withTimeoutOrNull(2_000) {
+            snapshotFlow { webViewRefForTts }.filterNotNull().first()
+        }
+    }
+
+    /**
+     * Scrolls a vertical WebView to [fragmentId] inside the chapter already on screen. Chunked
+     * books only hold the chunks loaded so far in the DOM, so the anchor is looked up in those
+     * first and the owning chunk is injected before the scroll.
+     */
+    fun scrollVerticalWebViewToFragment(webView: WebView, fragmentId: String) {
+        val escapedFragmentId = escapeJsString(fragmentId)
+        val locateJs = """
+            (function() {
+                var targetId = '$escapedFragmentId';
+                var el = document.getElementById(targetId) || document.querySelector('[name="' + targetId + '"]');
+                if (el) {
+                    var targetScrollY = window.scrollY + el.getBoundingClientRect().top - (window.VIEWPORT_PADDING_TOP + 10);
+                    window.scrollTo({ top: targetScrollY, behavior: 'auto' });
+                    return -2;
+                }
+                if (window.virtualization && window.virtualization.chunksData) {
+                    for (var i = 0; i < window.virtualization.chunksData.length; i++) {
+                        var chunkHtml = window.virtualization.chunksData[i];
+                        if (chunkHtml && (chunkHtml.indexOf('id="' + targetId + '"') !== -1 || chunkHtml.indexOf('name="' + targetId + '"') !== -1 || chunkHtml.indexOf("id='" + targetId + "'") !== -1 || chunkHtml.indexOf("name='" + targetId + "'") !== -1)) {
+                            return i;
+                        }
+                    }
+                }
+                return -1;
+            })()
+        """.trimIndent()
+        webView.evaluateJavascript(locateJs) { result ->
+            val chunkIdx = result?.toIntOrNull() ?: -1
+            if (chunkIdx >= 0) {
+                if (chunkIdx >= loadedChunkCount) {
+                    (loadedChunkCount..chunkIdx).forEach { idx ->
+                        val content = chapterChunks.getOrNull(idx)
+                        if (content != null) {
+                            webView.evaluateJavascript(
+                                "javascript:window.virtualization.appendChunk($idx, '${escapeJsString(content)}');",
+                                null
+                            )
+                        }
+                    }
+                    loadUpToChunkIndex = chunkIdx
+                    loadedChunkCount = max(loadedChunkCount, chunkIdx + 1)
+                }
+                val scrollJs = """
+                    (function() {
+                        var chunkIndex = $chunkIdx;
+                        var fragmentId = '$escapedFragmentId';
+                        var chunkDiv = document.querySelector('.chunk-container[data-chunk-index="' + chunkIndex + '"]');
+                        if (chunkDiv) {
+                            if (chunkDiv.innerHTML === "" && window.virtualization && window.virtualization.chunksData[chunkIndex]) {
+                                chunkDiv.innerHTML = window.virtualization.chunksData[chunkIndex];
+                                chunkDiv.style.height = "";
+                            }
+                            setTimeout(function() {
+                                var el = document.getElementById(fragmentId) || document.querySelector('[name="' + fragmentId + '"]');
+                                if (el) {
+                                    var targetScrollY = window.scrollY + el.getBoundingClientRect().top - (window.VIEWPORT_PADDING_TOP + 10);
+                                    window.scrollTo({ top: targetScrollY, behavior: 'auto' });
+                                } else {
+                                    var targetScrollY = window.scrollY + chunkDiv.getBoundingClientRect().top - window.VIEWPORT_PADDING_TOP;
+                                    window.scrollTo({ top: targetScrollY, behavior: 'auto' });
+                                }
+                            }, 150);
+                        }
+                    })()
+                """.trimIndent()
+                webView.evaluateJavascript(scrollJs, null)
+            } else if (chunkIdx == -1) {
+                webView.evaluateJavascript("javascript:window.scrollTo(0,0);", null)
+            }
+        }
+    }
+
+    /**
+     * Moves the reader to [chapterIndex] and, when the row names one, to [fragmentId]. Returns
+     * false only when the active renderer cannot produce a destination at all.
+     */
+    suspend fun jumpToTocTarget(chapterIndex: Int, fragmentId: String?, targetPath: String): Boolean {
+        val origin = currentEpubJumpLocator()
+        when (currentRenderMode) {
+            RenderMode.VERTICAL_SCROLL -> {
+                if (isNativeVerticalMode) {
+                    val bookPaginator = awaitBookPaginator() ?: return false
+                    val targetLocator = bookPaginator.findStableLocatorForAnchor(chapterIndex, fragmentId)
+                    val targetPage = targetLocator?.let { bookPaginator.findStablePageForLocator(it) }
+                        ?: bookPaginator.findStablePageForAnchor(chapterIndex, fragmentId)
+                        ?: bookPaginator.findStableChapterStartPage(chapterIndex)
+                        ?: return false
+                    recordEpubJump(
+                        fragmentJumpLocator(chapterIndex, fragmentId, targetPath).copy(pageIndex = targetPage),
+                        currentLocator = origin
+                    )
+                    requestNativeVerticalLocatorScroll(
+                        locator = targetLocator ?: bookPaginator.getLocatorForPage(targetPage),
+                        fallbackPage = targetPage,
+                        fallbackChapterIndex = chapterIndex
+                    )
+                    return true
+                }
+                val webView = awaitVerticalWebView() ?: return false
+                recordEpubJump(
+                    fragmentJumpLocator(chapterIndex, fragmentId, targetPath),
+                    currentLocator = origin
+                )
+                clearPendingTtsRelocationState("toc_entry_vertical")
+                fragmentToLoad = fragmentId
+                if (chapterIndex != currentChapterIndex) {
+                    Timber.tag(TAG_LINK_NAV)
+                        .d("[CHAPTER-NAV] source=TOC_ENTRY, from=$currentChapterIndex, to=$chapterIndex, fragment='$fragmentId', path='$targetPath'")
+                    initialScrollTargetForChapter = null
+                    currentScrollYPosition = 0
+                    currentScrollHeightValue = 0
+                    currentChapterIndex = chapterIndex
+                    logTtsChapterDiag("Manual vertical chapter switch via TOC entry. targetChapter=$chapterIndex fragment=$fragmentId")
+                } else if (fragmentId != null) {
+                    scrollVerticalWebViewToFragment(webView, fragmentId)
+                } else {
+                    webView.evaluateJavascript("javascript:window.scrollTo(0,0);", null)
+                }
+                return true
+            }
+            RenderMode.PAGINATED -> {
+                val bookPaginator = awaitBookPaginator() ?: return false
+                navigation.isNavigatingByToc = true
+                try {
+                    val targetPage = bookPaginator.findStablePageForAnchor(chapterIndex, fragmentId)
+                        ?: bookPaginator.findStableChapterStartPage(chapterIndex)
+                        ?: return false
+                    val targetLocator = bookPaginator.getLocatorForPage(targetPage)
+                        ?: if (fragmentId == null) Locator(chapterIndex, 0, 0) else null
+                    val scrolled = scrollPaginatedToJumpPage(
+                        targetPage,
+                        targetLocator,
+                        fallbackToChapterStart = fragmentId == null
+                    )
+                    if (!scrolled) return false
+                    recordEpubJump(
+                        fragmentJumpLocator(chapterIndex, fragmentId, targetPath).copy(pageIndex = targetPage),
+                        currentLocator = origin
+                    )
+                    Timber.tag(TAG_LINK_NAV)
+                        .d("[CHAPTER-NAV] source=TOC_ENTRY_PAGINATED, from=$currentChapterIndex, to=$chapterIndex, page=$targetPage, anchor='$fragmentId', path='$targetPath'")
+                    return true
+                } finally {
+                    navigation.isNavigatingByToc = false
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolves a TOC row and jumps to it. A row that names a document the spine does not contain
+     * must not answer the tap with silence: the row's parent heading, then its neighbours, are
+     * tried in turn, which is what a reader expects from a broken-but-recoverable navigation file.
+     */
+    suspend fun jumpToTocRow(tocIndex: Int): Boolean {
+        val tocEntries = epubBook.tableOfContents
+        if (tocIndex !in tocEntries.indices) return false
+        val chapterRefs = chapters.map { MobileEpubTocChapterRef(it.absPath) }
+        val candidates = buildList {
+            add(tocIndex)
+            addAll(mobileEpubTocFallbackRows(tocEntries, tocIndex) { it.depth })
+        }
+        for (candidate in candidates) {
+            val row = tocEntries.getOrNull(candidate) ?: continue
+            val chapterIndex = resolveMobileEpubTocChapterIndex(chapterRefs, row.absolutePath, row.fragmentId)
+            if (chapterIndex < 0) continue
+            if (candidate != tocIndex) {
+                Timber.tag(TAG_TOC_NAV).w(
+                    "TOC row '${tocEntries[tocIndex].label}' points at an unknown document; using row '${row.label}'."
+                )
+            }
+            val jumped = jumpToTocTarget(chapterIndex, row.fragmentId, row.absolutePath)
+            if (!jumped) {
+                Timber.tag(TAG_TOC_NAV).w("TOC navigation failed: chapter $chapterIndex for row '${row.label}' has no reachable page.")
+            }
+            return jumped
+        }
+        Timber.tag(TAG_TOC_NAV).w(
+            "TOC navigation failed: no chapter resolves row '${tocEntries[tocIndex].label}' (${tocEntries[tocIndex].absolutePath})."
+        )
+        return false
+    }
+
     SharedMobileReaderDrawer(
         drawerState = drawerState,
         gesturesEnabled = drawerState.isOpen,
@@ -4162,157 +4370,10 @@ fun EpubReaderHost(
                     pendingImageDownload = image
                     imageSaveLauncher.launch(image.suggestedDownloadFileName())
                 },
-                onNavigateToTocEntry = { entry ->
+                onNavigateToTocEntry = { tocIndex, _ ->
                     scope.launch {
                         drawerState.close()
-                        val targetChapterIndex = chapters.indexOfFirst { it.absPath == entry.absolutePath }
-
-                        if (targetChapterIndex != -1) {
-                            if (currentRenderMode == RenderMode.VERTICAL_SCROLL) {
-                                if (isNativeVerticalMode) {
-                                    val bookPaginator = paginator as? BookPaginator
-                                    val targetLocator = bookPaginator?.findStableLocatorForAnchor(
-                                        targetChapterIndex,
-                                        entry.fragmentId
-                                    )
-                                    val targetPage = targetLocator?.let { bookPaginator.findStablePageForLocator(it) }
-                                        ?: bookPaginator?.findStablePageForAnchor(
-                                            targetChapterIndex,
-                                            entry.fragmentId
-                                        )
-                                        ?: bookPaginator?.findStableChapterStartPage(targetChapterIndex)
-                                    if (targetPage != null) {
-                                        recordEpubJump(
-                                            fragmentJumpLocator(targetChapterIndex, entry.fragmentId, entry.absolutePath)
-                                                .copy(pageIndex = targetPage)
-                                        )
-                                        requestNativeVerticalLocatorScroll(
-                                            locator = targetLocator ?: bookPaginator?.getLocatorForPage(targetPage),
-                                            fallbackPage = targetPage,
-                                            fallbackChapterIndex = targetChapterIndex
-                                        )
-                                    }
-                                    if (showBars) showBars = false
-                                    return@launch
-                                }
-                                recordEpubJump(fragmentJumpLocator(targetChapterIndex, entry.fragmentId, entry.absolutePath))
-                                clearPendingTtsRelocationState("toc_entry_vertical")
-                                fragmentToLoad = entry.fragmentId
-                                if (targetChapterIndex != currentChapterIndex) {
-                                    Timber.tag(TAG_LINK_NAV)
-                                        .d("[CHAPTER-NAV] source=TOC_ENTRY, from=$currentChapterIndex, to=$targetChapterIndex, fragment='${entry.fragmentId}', label='${entry.label}'")
-                                    initialScrollTargetForChapter = null
-                                    currentScrollYPosition = 0
-                                    currentScrollHeightValue = 0
-                                    currentChapterIndex = targetChapterIndex
-                                    logTtsChapterDiag("Manual vertical chapter switch via TOC entry. targetChapter=$targetChapterIndex fragment=${entry.fragmentId}")
-                                } else {
-                                    if (entry.fragmentId != null) {
-                                        val js = """
-                                            (function() {
-                                                var targetId = '${entry.fragmentId}';
-                                                var el = document.getElementById(targetId) || document.querySelector('[name="' + targetId + '"]');
-                                                if (el) {
-                                                    var targetScrollY = window.scrollY + el.getBoundingClientRect().top - (window.VIEWPORT_PADDING_TOP + 10);
-                                                    window.scrollTo({ top: targetScrollY, behavior: 'auto' });
-                                                    return -2;
-                                                }
-                                                if (window.virtualization && window.virtualization.chunksData) {
-                                                    for (var i = 0; i < window.virtualization.chunksData.length; i++) {
-                                                        var chunkHtml = window.virtualization.chunksData[i];
-                                                        if (chunkHtml && (chunkHtml.indexOf('id="' + targetId + '"') !== -1 || chunkHtml.indexOf('name="' + targetId + '"') !== -1 || chunkHtml.indexOf("id='" + targetId + "'") !== -1 || chunkHtml.indexOf("name='" + targetId + "'") !== -1)) {
-                                                            return i;
-                                                        }
-                                                    }
-                                                }
-                                                return -1;
-                                            })()
-                                        """.trimIndent()
-                                        webViewRefForTts?.evaluateJavascript(js) { result ->
-                                            val chunkIdx = result?.toIntOrNull() ?: -1
-                                            if (chunkIdx >= 0) {
-                                                if (chunkIdx >= loadedChunkCount) {
-                                                    val chunksToInject = (loadedChunkCount..chunkIdx)
-                                                    chunksToInject.forEach { idx ->
-                                                        val content = chapterChunks.getOrNull(idx)
-                                                        if (content != null) {
-                                                            val escaped = escapeJsString(content)
-                                                            webViewRefForTts?.evaluateJavascript(
-                                                                "javascript:window.virtualization.appendChunk($idx, '$escaped');",
-                                                                null
-                                                            )
-                                                        }
-                                                    }
-                                                    loadUpToChunkIndex = chunkIdx
-                                                    loadedChunkCount = max(loadedChunkCount, chunkIdx + 1)
-                                                }
-                                                val scrollJs = """
-                                                    (function() {
-                                                        var chunkIndex = $chunkIdx;
-                                                        var fragmentId = '${entry.fragmentId}';
-                                                        var chunkDiv = document.querySelector('.chunk-container[data-chunk-index="' + chunkIndex + '"]');
-                                                        if (chunkDiv) {
-                                                            if (chunkDiv.innerHTML === "" && window.virtualization && window.virtualization.chunksData[chunkIndex]) {
-                                                                chunkDiv.innerHTML = window.virtualization.chunksData[chunkIndex];
-                                                                chunkDiv.style.height = "";
-                                                            }
-                                                            setTimeout(function() {
-                                                                var el = document.getElementById(fragmentId) || document.querySelector('[name="' + fragmentId + '"]');
-                                                                if (el) {
-                                                                    var targetScrollY = window.scrollY + el.getBoundingClientRect().top - (window.VIEWPORT_PADDING_TOP + 10);
-                                                                    window.scrollTo({ top: targetScrollY, behavior: 'auto' });
-                                                                } else {
-                                                                    var targetScrollY = window.scrollY + chunkDiv.getBoundingClientRect().top - window.VIEWPORT_PADDING_TOP;
-                                                                    window.scrollTo({ top: targetScrollY, behavior: 'auto' });
-                                                                }
-                                                            }, 150);
-                                                        }
-                                                    })()
-                                                """.trimIndent()
-                                                webViewRefForTts?.evaluateJavascript(scrollJs, null)
-                                            } else if (chunkIdx == -1) {
-                                                webViewRefForTts?.evaluateJavascript("javascript:window.scrollTo(0,0);", null)
-                                            }
-                                        }
-                                    } else {
-                                        webViewRefForTts?.evaluateJavascript("javascript:window.scrollTo(0,0);", null)
-                                    }
-                                }
-                            } else {
-                                val bookPaginator = paginator as? BookPaginator
-                                if (bookPaginator != null) {
-                                    Timber.tag("TOC_NAV_DEBUG").d("TOC Entry Clicked: ${entry.label}, targetChapter: $targetChapterIndex, anchor: ${entry.fragmentId}")
-
-                                    navigation.isNavigatingByToc = true
-                                    try {
-                                        val targetPage = bookPaginator.findStablePageForAnchor(targetChapterIndex, entry.fragmentId)
-                                        if (targetPage != null) {
-                                            recordEpubJump(
-                                                fragmentJumpLocator(targetChapterIndex, entry.fragmentId, entry.absolutePath)
-                                                    .copy(pageIndex = targetPage)
-                                            )
-                                            Timber.tag(TAG_LINK_NAV)
-                                                .d("[CHAPTER-NAV] source=TOC_ENTRY_PAGINATED, from=$currentChapterIndex, to=$targetChapterIndex, page=$targetPage, anchor='${entry.fragmentId}', label='${entry.label}'")
-                                            Timber.tag("TOC_NAV_DEBUG").d("Scrolling Pager to page: $targetPage")
-                                            val targetLocator = bookPaginator.getLocatorForPage(targetPage)
-                                                ?: if (entry.fragmentId == null) Locator(targetChapterIndex, 0, 0) else null
-                                            scrollPaginatedToJumpPage(
-                                                targetPage,
-                                                targetLocator,
-                                                fallbackToChapterStart = entry.fragmentId == null
-                                            )
-                                        }
-                                    } finally {
-                                        navigation.isNavigatingByToc = false
-                                    }
-                                } else {
-                                    Timber.tag("TOC_NAV_DEBUG").w("Paginator not ready for TOC navigation.")
-                                }
-                            }
-                        } else {
-                            Timber.w("TOC navigation failed: Could not find chapter for path ${entry.absolutePath}")
-                        }
-
+                        jumpToTocRow(tocIndex)
                         if (showBars) showBars = false
                     }
                 },

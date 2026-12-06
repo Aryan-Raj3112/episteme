@@ -101,7 +101,7 @@ fun EpubReaderDrawerSheet(
     currentChapterInPaginatedMode: Int?,
     renderMode: RenderMode,
     onNavigateToChapter: (Int) -> Unit,
-    onNavigateToTocEntry: (EpubTocEntry) -> Unit,
+    onNavigateToTocEntry: (Int, EpubTocEntry) -> Unit,
     onNavigateToImage: (EpubReaderImageReference) -> Unit,
     onDownloadImage: (EpubReaderImageReference) -> Unit,
     onNavigateToBookmark: (Bookmark) -> Unit,
@@ -283,7 +283,7 @@ private fun ChaptersList(
     currentChapterInPaginatedMode: Int?,
     renderMode: RenderMode,
     activeFragmentId: String?,
-    onNavigateToTocEntry: (EpubTocEntry) -> Unit,
+    onNavigateToTocEntry: (Int, EpubTocEntry) -> Unit,
     onNavigateToChapter: (Int) -> Unit
 ) {
     val effectiveToc = remember(tocEntries, chapters) {
@@ -320,7 +320,7 @@ private fun ChaptersList(
             if (tocEntries.isEmpty()) {
                 onNavigateToChapter(originalIndex)
             } else {
-                onNavigateToTocEntry(entry)
+                onNavigateToTocEntry(originalIndex, entry)
             }
         },
         labelOf = { it.label },

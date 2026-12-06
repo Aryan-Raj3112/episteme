@@ -46,11 +46,15 @@ class MobileEpubPackageModelsTest {
 
         assertEquals(
             listOf(
-                MobileEpubLogicalSectionRange(first, 1, 3, materializationIndex = 0),
+                // The document opening belongs to the first section: it used to start at the
+                // first anchor and silently drop everything before it.
+                MobileEpubLogicalSectionRange(first, 0, 3, materializationIndex = 0),
                 MobileEpubLogicalSectionRange(last, 3, 5, materializationIndex = 2)
             ),
             ranges
         )
+        assertEquals(0, ranges.first().startChildIndex)
+        assertEquals(5, ranges.last().endChildIndexExclusive)
         assertEquals(
             emptyList(),
             mobileEpubLogicalSectionRanges(
@@ -78,7 +82,7 @@ class MobileEpubPackageModelsTest {
         )
         val childIndex = mapOf("t" to 8, "a" to 14, "b" to 16, "c" to 18, "s" to 19, "half" to 45, "ch" to 47)
         // Plain-text length of each raw range, keyed by range start child.
-        val lengthByStart = mapOf(8 to 76, 14 to 131, 16 to 25, 18 to 57, 19 to 847, 45 to 19, 47 to 3970)
+        val lengthByStart = mapOf(0 to 76, 14 to 131, 16 to 25, 18 to 57, 19 to 847, 45 to 19, 47 to 3970)
 
         val merged = mobileEpubMergedChapterSections(
             entries = entries,
@@ -92,9 +96,9 @@ class MobileEpubPackageModelsTest {
         )
 
         assertEquals(3, merged.size)
-        // Title crumbs folded into one section starting at the title entry.
+        // Title crumbs folded into one section starting at the start of the document.
         assertEquals("t", merged[0].entry.fragment)
-        assertEquals(8, merged[0].startChildIndex)
+        assertEquals(0, merged[0].startChildIndex)
         assertEquals(19, merged[0].endChildIndexExclusive)
         assertEquals(listOf("a", "b", "c"), merged[0].absorbedEntries.map { it.fragment })
         // Substantial section untouched.
@@ -121,7 +125,7 @@ class MobileEpubPackageModelsTest {
             idChildIndex = { mapOf("x" to 1, "y" to 2)[it] },
             nameChildIndex = { null },
             depthOf = Entry::depth,
-            sectionTextLength = { s, _ -> if (s == 1) 13 else 5000 },
+            sectionTextLength = { s, _ -> if (s == 0) 13 else 5000 },
             sectionHasMedia = { _, _ -> false }
         )
         assertEquals(listOf("x", "y"), single.map { it.entry.fragment })

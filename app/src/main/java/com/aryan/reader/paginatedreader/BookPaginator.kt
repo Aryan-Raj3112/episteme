@@ -1651,12 +1651,16 @@ class BookPaginator(
             return@withContext findStableChapterStartPage(chapterIndex)
         }
 
-        // 1. QUICK LOOKUP: Check the Anchor Index first
+        // 1. QUICK LOOKUP: Check the Anchor Index first. The index is keyed by book + anchor id
+        // only, so a repeated id elsewhere in the book (or a row cached before this chapter was
+        // split) must never redirect the jump away from the chapter the caller asked for: the
+        // caller's chapter is authoritative and the index supplies a block hint only.
         val indexEntry = bookCacheDao.getAnchorIndex(bookId, anchor)
+            ?.takeIf { it.chapterIndex == chapterIndex && it.chapterIndex in chapters.indices }
 
         val (targetChapter, targetBlock) = if (indexEntry != null) {
             Timber.tag("TOC_NAV_DEBUG").i("Index HIT: Anchor '$anchor' is in Chapter ${indexEntry.chapterIndex}, Block ${indexEntry.blockIndex}")
-            indexEntry.chapterIndex to indexEntry.blockIndex
+            chapterIndex to indexEntry.blockIndex
         } else {
             Timber.tag("TOC_NAV_DEBUG").w("Index MISS: Falling back to linear scan for '$anchor' in Chapter $chapterIndex")
             chapterIndex to null
@@ -1717,12 +1721,12 @@ class BookPaginator(
             return@withContext locator
         }
 
+        // Same rule as findStablePageForAnchor: only an index row that agrees with the requested
+        // chapter is a usable hint, otherwise the row is stale or belongs to a repeated id.
         val indexEntry = bookCacheDao.getAnchorIndex(bookId, anchor)
-        val targetChapter = indexEntry?.chapterIndex ?: chapterIndex
-        val chapter = chapters.getOrNull(targetChapter) ?: return@withContext null
-        val blocks = getCachedBlocksForChapter(chapter, targetChapter)
+            ?.takeIf { it.chapterIndex == chapterIndex }
 
-        findLocatorForAnchorInBlocks(targetChapter, anchor, blocks)
+        findLocatorForAnchorInBlocks(chapterIndex, anchor, requestedBlocks)
             ?: indexEntry?.let { Locator(it.chapterIndex, it.blockIndex, 0) }
     }
 

@@ -268,9 +268,17 @@ fun <T> mobileEpubLogicalSectionRanges(
             ?.let { entry to it }
     }.sortedBy { it.second }
     if (starts.size < 2 || starts.map { it.second }.distinct().size < 2) return emptyList()
-    return starts.mapIndexedNotNull { index, (entry, startIndex) ->
+    val ranges = starts.mapIndexedNotNull { index, (entry, startIndex) ->
         val endIndex = starts.getOrNull(index + 1)?.second ?: bodyChildCount
+        // An entry whose anchor shares a child with a later entry owns no children and is not a
+        // section; the collision winner that follows it opens the document instead.
         if (startIndex >= endIndex) null else MobileEpubLogicalSectionRange(entry, startIndex, endIndex, index)
+    }
+    // The document opening (title, imprint, a chapter heading that carries no id) precedes the
+    // first anchor and belongs to the first section: leaving it out silently removed the start of
+    // the book from every split file.
+    return ranges.mapIndexed { index, range ->
+        if (index == 0) range.copy(startChildIndex = 0) else range
     }
 }
 
@@ -663,7 +671,11 @@ data class MobileEpubManifestItem(
 // 4 -> 5: `EpubBook` gained `mediaOverlays`. The extracted-book cache is the whole `EpubBook`, and
 // a copy written by 4 has no overlay index field, so a narrated book would open mute until its
 // cache happened to be rewritten. Bumping the version is what makes the index appear immediately.
-const val MOBILE_EPUB_EXTRACTION_CACHE_VERSION = 6
+// 6 -> 7: split-document TOC rows are remapped to the section that holds them (a row whose
+// document was split used to keep the original path and find no chapter, so its tap did nothing)
+// and the first section now keeps the document opening. Books extracted by 6 keep the orphaned
+// rows and the dropped opening until they are re-extracted, so re-extract them once.
+const val MOBILE_EPUB_EXTRACTION_CACHE_VERSION = 7
 
 @Serializable
 data class MobileEpubExtractionCacheManifest(
