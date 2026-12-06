@@ -3201,11 +3201,23 @@ internal fun PdfPageComposable(
                     var accumulatedPan = Offset.Zero
                     var swipeAccumulatorX = 0f
                     var velocityAccumulator = Offset.Zero
+                    // Once a stylus/eraser is part of this gesture it must never
+                    // become a two-finger page turn, even if the pen is lifted
+                    // before the gesture ends.
+                    var gestureHadStylus = down.type == PointerType.Stylus ||
+                        down.type == PointerType.Eraser
 
                     do {
                         val event = awaitPointerEvent()
                         val canceled = event.changes.any { it.isConsumed }
                         val pointerCount = event.changes.size
+                        val pressedPointers = event.changes.filter { it.pressed }
+                        if (pressedPointers.any {
+                                it.type == PointerType.Stylus || it.type == PointerType.Eraser
+                            }
+                        ) {
+                            gestureHadStylus = true
+                        }
 
                         if (canceled) {
                             Timber.tag(PDF_ONE_HAND_ZOOM_TRACE_TAG).d(
@@ -3320,6 +3332,16 @@ internal fun PdfPageComposable(
                                     }
                                 }
                             } else {
+                                // Two-finger page turns are intentional, but only
+                                // for two actual touch contacts. An extra
+                                // stylus/palm pointer used to qualify too, and a
+                                // horizontal pen stroke then turned the page
+                                // under the user's pen.
+                                val pageTurnEligible =
+                                    sharedPdfPaginationTwoFingerPageTurnEligible(
+                                        pointerTypes = pressedPointers.map { it.type },
+                                        gestureHadStylus = gestureHadStylus,
+                                    )
                                 if (pointerCount > 1) {
                                     if (mode == 0) {
                                         accumulatedZoom *= zoomChange
@@ -3328,7 +3350,10 @@ internal fun PdfPageComposable(
                                         if (abs(accumulatedZoom - 1f) > 0.05f) {
                                             mode = 2
                                             isPaginationPageGestureActive = true
-                                        } else if (accumulatedPan.getDistance() > touchSlop) {
+                                        } else if (
+                                            pageTurnEligible &&
+                                            accumulatedPan.getDistance() > touchSlop
+                                        ) {
                                             if (abs(accumulatedPan.x) > abs(accumulatedPan.y) * 1.5f) {
                                                 mode = 3
                                                 isPaginationPageGestureActive = true
@@ -3374,15 +3399,22 @@ internal fun PdfPageComposable(
                                             if (it.positionChanged()) it.consume()
                                         }
                                     } else if (mode == 3) {
-                                        swipeAccumulatorX += panChange.x
-                                        if (abs(swipeAccumulatorX) > 70f) {
-                                            val direction = if (swipeAccumulatorX > 0) -1
-                                            else 1
-                                            currentOnTwoFingerSwipe(direction)
+                                        if (!pageTurnEligible) {
+                                            // A stylus arrived mid-gesture, or a
+                                            // pointer lifted/extra one touched:
+                                            // no page turn for this gesture.
                                             mode = 4
-                                        }
-                                        event.changes.forEach {
-                                            if (it.positionChanged()) it.consume()
+                                        } else {
+                                            swipeAccumulatorX += panChange.x
+                                            if (abs(swipeAccumulatorX) > 70f) {
+                                                val direction = if (swipeAccumulatorX > 0) -1
+                                                else 1
+                                                currentOnTwoFingerSwipe(direction)
+                                                mode = 4
+                                            }
+                                            event.changes.forEach {
+                                                if (it.positionChanged()) it.consume()
+                                            }
                                         }
                                     }
                                 }
