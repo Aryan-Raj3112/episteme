@@ -1220,13 +1220,9 @@ fun SharedMobileUnifiedLibraryScreen(
     }
     if (showAudiobookAddSheet) {
         SharedMobileAudiobookAddSheet(
-            onChooseFile = {
+            onChooseFiles = {
                 showAudiobookAddSheet = false
-                (onAddAudiobookFile ?: onImportBooks)()
-            },
-            onChooseMultiple = {
-                showAudiobookAddSheet = false
-                (onAddAudiobookMultiple ?: onImportBooks)()
+                (onAddAudiobookMultiple ?: onAddAudiobookFile ?: onImportBooks)()
             },
             onChooseFolder = {
                 showAudiobookAddSheet = false

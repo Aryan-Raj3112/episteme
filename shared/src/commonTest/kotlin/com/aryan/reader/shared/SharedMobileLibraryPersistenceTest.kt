@@ -156,6 +156,17 @@ class SharedMobileLibraryPersistenceTest {
             playbackSpeed = 1.5f,
             coverPath = null,
             addedAt = 42L,
+            parts = listOf(
+                SharedAudiobookPart(
+                    partId = "ab-1-p1",
+                    filePath = "/tmp/audiobooks/part-1.m4b",
+                    fileName = "part-1.m4b",
+                    title = "Part 1",
+                    durationMs = 2_500_000L,
+                    startOffsetMs = 0L,
+                    sourceUri = "content://audiobooks/part-1.m4b",
+                ),
+            ),
         )
         val state = SharedReaderScreenState(
             audiobooks = listOf(audiobook),

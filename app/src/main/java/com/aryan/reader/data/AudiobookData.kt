@@ -17,13 +17,19 @@ import androidx.room.Query
 import androidx.room.Relation
 import androidx.room.Transaction
 import androidx.room.withTransaction
+import com.aryan.reader.shared.SharedAudiobook
 import com.aryan.reader.shared.SharedAudiobookChapter
 import com.aryan.reader.shared.SharedAudiobookChapterSource
 import com.aryan.reader.shared.SharedAudiobookGroupingMode
+import com.aryan.reader.shared.SharedAudiobookPart
 import com.aryan.reader.shared.SharedAudiobookPlannedBook
 import com.aryan.reader.shared.SharedAudiobookProbe
 import com.aryan.reader.shared.SharedAudiobookTagRoleConvention
+import com.aryan.reader.shared.mergeSharedAudiobook
 import com.aryan.reader.shared.planSharedAudiobookImport
+import com.aryan.reader.shared.sharedAudiobookBaseTitleKey
+import com.aryan.reader.shared.sharedAudiobookSeriesKey
+import com.aryan.reader.shared.toSharedAudiobook as toSharedAudiobookModel
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -133,6 +139,9 @@ interface AudiobookDao {
     @Query("SELECT * FROM audiobooks WHERE album = :album COLLATE NOCASE LIMIT 1")
     suspend fun findByAlbum(album: String): AudiobookEntity?
 
+    @Query("SELECT * FROM audiobooks ORDER BY addedAt DESC")
+    suspend fun findAllOnce(): List<AudiobookEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: AudiobookEntity)
 
@@ -148,6 +157,15 @@ interface AudiobookDao {
     @Query("DELETE FROM audiobooks WHERE bookId = :bookId")
     suspend fun deleteById(bookId: String)
 
+    @Query("DELETE FROM audiobook_parts WHERE bookId = :bookId")
+    suspend fun deletePartsForBook(bookId: String)
+
+    @Query("DELETE FROM audiobook_chapters WHERE bookId = :bookId")
+    suspend fun deleteChaptersForBook(bookId: String)
+
+    @Query("SELECT sourceUri FROM audiobook_parts WHERE sourceUri IS NOT NULL")
+    suspend fun allPartSourceUris(): List<String>
+
     @Query("DELETE FROM audiobooks")
     suspend fun clearAll()
 }
@@ -156,6 +174,71 @@ data class ImportedAudiobook(
     val audio: AudiobookEntity,
     val parts: List<AudiobookPartEntity>,
     val chapters: List<AudiobookChapterEntity>,
+)
+
+internal fun AudiobookWithParts.toSharedAudiobook(): SharedAudiobook {
+    val orderedParts = parts.sortedBy { it.startOffsetMs }.map { part ->
+        SharedAudiobookPart(
+            partId = part.partId,
+            filePath = part.filePath,
+            fileName = part.fileName,
+            title = part.title,
+            durationMs = part.durationMs,
+            startOffsetMs = part.startOffsetMs,
+            trackNumber = part.trackNumber,
+            discNumber = part.discNumber,
+            format = part.format,
+            fileSize = part.fileSize,
+            sourceUri = part.sourceUri,
+        )
+    }
+    val orderedChapters = chapters.sortedBy { it.startMs }.map { chapter ->
+        SharedAudiobookChapter(
+            chapterId = chapter.chapterId,
+            title = chapter.title,
+            startMs = chapter.startMs,
+            endMs = chapter.endMs,
+            partId = chapter.partId,
+            source = runCatching {
+                SharedAudiobookChapterSource.valueOf(chapter.source)
+            }.getOrDefault(SharedAudiobookChapterSource.PART),
+        )
+    }
+    return SharedAudiobook(
+        bookId = audiobook.bookId,
+        filePath = audiobook.filePath,
+        format = audiobook.format,
+        title = audiobook.title,
+        author = audiobook.author,
+        album = audiobook.album,
+        narrator = audiobook.narrator,
+        durationMs = audiobook.durationMs,
+        positionMs = audiobook.positionMs,
+        playbackSpeed = audiobook.playbackSpeed,
+        coverPath = audiobook.coverPath,
+        addedAt = audiobook.addedAt,
+        lastListenedAt = audiobook.lastListenedAt,
+        authors = AudiobookImporter.splitNames(audiobook.authors).ifEmpty {
+            listOfNotNull(audiobook.author)
+        },
+        narrators = AudiobookImporter.splitNames(audiobook.narrators).ifEmpty {
+            listOfNotNull(audiobook.narrator)
+        },
+        seriesName = audiobook.seriesName,
+        seriesIndex = audiobook.seriesIndex,
+        importKey = audiobook.importKey,
+        sourceFolderUri = audiobook.sourceFolderUri,
+        sourceRelativePath = audiobook.sourceRelativePath,
+        parts = orderedParts,
+        chapters = orderedChapters,
+    )
+}
+
+/** One audio file discovered by folder sync, with its folder-relative identity. */
+internal data class FolderAudioFile(
+    val uri: Uri,
+    val relativePath: String,
+    val rootFolderUri: String? = null,
 )
 
 class AudiobookImporter(private val context: Context) {
@@ -310,94 +393,207 @@ class AudiobookImporter(private val context: Context) {
     }
 
     private suspend fun commit(book: SharedAudiobookPlannedBook, probed: List<Probed>): ImportedAudiobook {
-        val existing = database.audiobookDao().findByImportKey(book.importKey)
-            ?: book.album?.takeIf(String::isNotBlank)?.let { database.audiobookDao().findByAlbum(it) }
-        existing?.let {
-            throw IllegalStateException("This audiobook is already in Listen: ${it.title}")
-        }
-        val bookDir = File(context.filesDir, "audiobooks/${book.bookId}")
-        bookDir.mkdirs()
-        val bySource = probed.associateBy { it.probe.sourceUri }
-        try {
-            val partEntities = book.parts.mapIndexed { index, planned ->
-                val partId = "${book.bookId}-p${index + 1}"
-                val extension = planned.displayName.substringAfterLast('.', "").ifBlank { "audio" }
-                val fileName = "%02d - %s.%s".format(
-                    index + 1,
-                    planned.title.replace(Regex("""[^A-Za-z0-9._ -]"""), "_").take(80).ifBlank { "part" },
-                    extension,
-                )
-                val destination = File(bookDir, fileName)
-                context.contentResolver.openInputStream(Uri.parse(planned.sourceUri)).use { input ->
-                    requireNotNull(input) { "Unable to open ${planned.displayName}" }
-                    destination.outputStream().use(input::copyTo)
+        val dao = database.audiobookDao()
+        val incomingSeriesKey = sequenceOf(book.title)
+            .plus(book.parts.map { it.displayName })
+            .plus(book.parts.map { it.title })
+            .firstNotNullOfOrNull(::sharedAudiobookSeriesKey)
+        val existingEntity = dao.findByImportKey(book.importKey)
+            ?: book.album?.takeIf(String::isNotBlank)?.let { dao.findByAlbum(it) }
+            ?: incomingSeriesKey?.let { key ->
+                dao.findAllOnce().firstOrNull { existing ->
+                    sharedAudiobookBaseTitleKey(existing.title) == key
                 }
-                AudiobookPartEntity(
-                    partId = partId,
-                    bookId = book.bookId,
-                    filePath = destination.absolutePath,
-                    fileName = fileName,
-                    title = planned.title,
-                    durationMs = planned.durationMs,
-                    startOffsetMs = book.parts.take(index).sumOf { it.durationMs },
-                    trackNumber = planned.trackNumber,
-                    discNumber = planned.discNumber,
-                    format = planned.format,
-                    fileSize = destination.length(),
-                    sourceUri = planned.sourceUri,
-                )
             }
-            val cover = book.parts.firstNotNullOfOrNull { bySource[it.sourceUri]?.coverBytes }
-            val coverPath = cover?.let { bytes ->
-                File(bookDir, "cover.jpg").also { it.writeBytes(bytes) }.absolutePath
+        val existingWithParts = existingEntity?.let { dao.findById(it.bookId) }
+        val existing = existingWithParts?.toSharedAudiobook()
+        val incoming = book.toSharedAudiobookModel(addedAt = existing?.addedAt ?: System.currentTimeMillis())
+        val merge = if (existing != null) {
+            mergeSharedAudiobook(existing, incoming)
+        } else {
+            null
+        }
+        if (existing != null && merge != null && !merge.didAddParts) {
+            throw IllegalStateException("This audiobook is already in Listen: ${existing.title}")
+        }
+
+        val merged = merge?.audiobook ?: incoming
+        val bookId = existingEntity?.bookId ?: merged.bookId
+        val bookDir = File(context.filesDir, "audiobooks/$bookId")
+        if (!bookDir.isDirectory && !bookDir.mkdirs()) {
+            throw IllegalStateException("Could not create audiobook storage")
+        }
+        val bySource = probed.associateBy { it.probe.sourceUri }
+        val existingRows = existingWithParts?.parts.orEmpty().associateBy { it.partId }
+        val newFiles = mutableListOf<File>()
+        try {
+            val partEntities = merged.parts.map { part ->
+                val existingRow = existingRows[part.partId]
+                if (existingRow != null) {
+                    existingRow.copy(
+                        title = part.title.ifBlank { existingRow.title },
+                        durationMs = part.durationMs.coerceAtLeast(0L),
+                        startOffsetMs = part.startOffsetMs,
+                        trackNumber = part.trackNumber ?: existingRow.trackNumber,
+                        discNumber = part.discNumber ?: existingRow.discNumber,
+                    )
+                } else {
+                    val destination = copyNewPart(bookDir, part)
+                    newFiles += destination
+                    AudiobookPartEntity(
+                        partId = part.partId,
+                        bookId = bookId,
+                        filePath = destination.absolutePath,
+                        fileName = destination.name,
+                        title = part.title,
+                        durationMs = part.durationMs.coerceAtLeast(0L),
+                        startOffsetMs = part.startOffsetMs,
+                        trackNumber = part.trackNumber,
+                        discNumber = part.discNumber,
+                        format = part.format,
+                        fileSize = destination.length(),
+                        sourceUri = part.sourceUri ?: part.filePath,
+                    )
+                }
             }
-            val now = System.currentTimeMillis()
+            require(partEntities.isNotEmpty()) { "Audiobook has no playable parts" }
+
+            val existingCover = existingEntity?.coverPath?.takeIf { File(it).isFile }
+            val newCover = if (existingCover == null) {
+                merged.parts.firstNotNullOfOrNull { part ->
+                    part.sourceUri?.let { source -> bySource[source]?.coverBytes }
+                }?.let { bytes ->
+                    File(bookDir, "cover.jpg").also {
+                        it.writeBytes(bytes)
+                        newFiles += it
+                    }
+                }
+            } else {
+                null
+            }
+            val coverPath = existingCover ?: newCover?.absolutePath
+
             val audio = AudiobookEntity(
-                bookId = book.bookId,
-                importKey = book.importKey,
+                bookId = bookId,
+                importKey = existingEntity?.importKey ?: book.importKey,
                 filePath = partEntities.first().filePath,
-                format = book.format,
-                title = book.title,
-                author = book.authors.joinToString(", ").ifBlank { null },
-                album = book.album,
-                narrator = book.narrators.joinToString(", ").ifBlank { null },
-                durationMs = book.durationMs,
+                format = merged.format.ifBlank { book.format },
+                title = merged.title,
+                author = merged.author ?: merged.authors.joinToString(", ").ifBlank { null },
+                album = merged.album,
+                narrator = merged.narrator ?: merged.narrators.joinToString(", ").ifBlank { null },
+                durationMs = merged.durationMs,
+                positionMs = merged.positionMs.coerceIn(0L, merged.durationMs.coerceAtLeast(0L)),
+                playbackSpeed = existingEntity?.playbackSpeed ?: merged.playbackSpeed,
                 coverPath = coverPath,
-                addedAt = now,
-                lastListenedAt = 0L,
-                authors = book.authors.joinToString(NAME_SEPARATOR),
-                narrators = book.narrators.joinToString(NAME_SEPARATOR),
-                seriesName = book.seriesName,
-                seriesIndex = book.seriesIndex,
-                sourceFolderUri = book.sourceFolderUri,
-                sourceRelativePath = book.sourceRelativePath,
+                addedAt = existingEntity?.addedAt ?: merged.addedAt,
+                lastListenedAt = existingEntity?.lastListenedAt ?: merged.lastListenedAt,
+                authors = merged.authors.joinToString(NAME_SEPARATOR).ifBlank { null },
+                narrators = merged.narrators.joinToString(NAME_SEPARATOR).ifBlank { null },
+                seriesName = merged.seriesName,
+                seriesIndex = merged.seriesIndex,
+                sourceFolderUri = merged.sourceFolderUri,
+                sourceRelativePath = merged.sourceRelativePath,
             )
-            val chapterEntities = book.chapters.mapIndexed { index, chapter ->
-                val sourceIndex = chapter.partId
-                    ?.removePrefix("part-")
-                    ?.toIntOrNull()
-                    ?.takeIf { it in partEntities.indices }
-                AudiobookChapterEntity(
-                    chapterId = "${book.bookId}-c${index + 1}",
-                    bookId = book.bookId,
-                    partId = sourceIndex?.let { partEntities[it].partId },
-                    title = chapter.title,
-                    startMs = chapter.startMs,
-                    endMs = chapter.endMs,
-                    source = chapter.source.name,
-                )
-            }
+            val chapterEntities = chapterEntitiesFor(bookId, merged, partEntities)
+
             database.withTransaction {
-                database.audiobookDao().upsert(audio)
-                database.audiobookDao().upsertParts(partEntities)
-                database.audiobookDao().upsertChapters(chapterEntities)
+                dao.deleteChaptersForBook(bookId)
+                dao.deletePartsForBook(bookId)
+                dao.upsert(audio)
+                dao.upsertParts(partEntities)
+                dao.upsertChapters(chapterEntities)
             }
             return ImportedAudiobook(audio, partEntities, chapterEntities)
         } catch (error: Throwable) {
-            bookDir.deleteRecursively()
+            newFiles.forEach { runCatching { it.delete() } }
+            if (existingEntity == null) bookDir.deleteRecursively()
             throw error
         }
     }
+
+    private fun copyNewPart(bookDir: File, part: SharedAudiobookPart): File {
+        val source = part.sourceUri ?: part.filePath
+        require(source.isNotBlank()) { "Audiobook part has no source: ${part.fileName}" }
+        val extension = part.fileName.substringAfterLast('.', "").ifBlank { "audio" }
+        val safeTitle = part.title.replace(Regex("""[^A-Za-z0-9._ -]"""), "_")
+            .take(80)
+            .ifBlank { "part" }
+        var destination = File(bookDir, "$safeTitle.$extension")
+        var suffix = 2
+        while (destination.exists()) {
+            destination = File(bookDir, "$safeTitle ($suffix).$extension")
+            suffix++
+        }
+        context.contentResolver.openInputStream(Uri.parse(source)).use { input ->
+            requireNotNull(input) { "Unable to open ${part.fileName}" }
+            destination.outputStream().use(input::copyTo)
+        }
+        return destination
+    }
+
+    private fun chapterEntitiesFor(
+        bookId: String,
+        merged: SharedAudiobook,
+        parts: List<AudiobookPartEntity>,
+    ): List<AudiobookChapterEntity> {
+        val validPartIds = parts.mapTo(mutableSetOf()) { it.partId }
+        val usedIds = mutableSetOf<String>()
+        return merged.chapters.mapIndexedNotNull { index, chapter ->
+            val partId = chapter.partId?.takeIf { it in validPartIds }
+            if (chapter.partId != null && partId == null) return@mapIndexedNotNull null
+            var chapterId = chapter.chapterId.ifBlank { "$bookId-c${index + 1}" }
+            if (!usedIds.add(chapterId)) {
+                chapterId = "$bookId-c${index + 1}-${usedIds.size}"
+                usedIds += chapterId
+            }
+            AudiobookChapterEntity(
+                chapterId = chapterId,
+                bookId = bookId,
+                partId = partId,
+                title = chapter.title,
+                startMs = chapter.startMs,
+                endMs = chapter.endMs,
+                source = chapter.source.name,
+            )
+        }
+    }
+
+    /**
+     * Folder sync calls this after a complete scan. Files already owned by
+     * Listen are filtered before metadata probing, so a periodic rescan costs
+     * one database query rather than re-reading every audiobook.
+     */
+    internal suspend fun importNewFolderAudio(files: List<FolderAudioFile>): List<Result<ImportedAudiobook>> =
+        withContext(Dispatchers.IO) {
+            if (files.isEmpty()) return@withContext emptyList()
+            val known = database.audiobookDao().allPartSourceUris().toSet()
+            val fresh = files
+                .distinctBy { it.uri.toString() }
+                .filter { it.uri.toString() !in known }
+            if (fresh.isEmpty()) return@withContext emptyList()
+            // The scan already knows each file's folder-relative path. Preserve
+            // it so multi-disc folders group correctly instead of collapsing
+            // every file into one flat folder.
+            val discovered = fresh.map { item ->
+                val relative = item.relativePath.trim('/').ifBlank {
+                    item.uri.lastPathSegment ?: "Audiobook"
+                }
+                Discovered(
+                    uri = item.uri,
+                    displayName = relative.substringAfterLast('/'),
+                    relativePath = relative,
+                    folderPath = relative.substringBeforeLast('/', ""),
+                    rootFolderUri = item.rootFolderUri,
+                    sizeBytes = queryFileSize(item.uri),
+                )
+            }
+            importDiscovered(
+                discovered = discovered,
+                mode = SharedAudiobookGroupingMode.AUTO,
+                roleConvention = SharedAudiobookTagRoleConvention.STANDARD,
+            )
+        }
 
     private fun queryDisplayName(uri: Uri): String? =
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -407,7 +603,7 @@ class AudiobookImporter(private val context: Context) {
     private fun queryFileSize(uri: Uri): Long =
         context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
-        } ?: 0L
+        } ?: uri.path?.let { path -> File(path).takeIf(File::isFile)?.length() } ?: 0L
 
     private data class Discovered(
         val uri: Uri,

@@ -30,6 +30,7 @@ import com.aryan.reader.audiobook.BookTtsListeningProgressDao
 import com.aryan.reader.audiobook.BookTtsListeningProgressEntity
 import com.aryan.reader.mediaoverlay.MediaOverlayNarrationProgressDao
 import com.aryan.reader.mediaoverlay.MediaOverlayNarrationProgressEntity
+import com.aryan.reader.shared.compareNatural
 
 @Database(
     entities =[
@@ -1080,9 +1081,10 @@ abstract class AppDatabase : RoomDatabase() {
                 )
 
                 groups.values.forEach { group ->
-                    val ordered = group.sortedWith(
-                        compareBy({ it.title.lowercase() }, { it.addedAt })
-                    )
+                    val ordered = group.sortedWith { a, b ->
+                        compareNatural(a.title, b.title).takeIf { it != 0 }
+                            ?: a.addedAt.compareTo(b.addedAt)
+                    }
                     val active = group.maxByOrNull { it.addedAt } ?: ordered.first()
                     var activePosition = active.positionMs
                     var offset = 0L
@@ -1166,9 +1168,10 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_audiobook_chapters_partId` ON `audiobook_chapters` (`partId`)")
 
                 groups.values.forEach { group ->
-                    val ordered = group.sortedWith(
-                        compareBy({ it.title.lowercase() }, { it.addedAt })
-                    )
+                    val ordered = group.sortedWith { a, b ->
+                        compareNatural(a.title, b.title).takeIf { it != 0 }
+                            ?: a.addedAt.compareTo(b.addedAt)
+                    }
                     val active = group.maxByOrNull { it.addedAt } ?: ordered.first()
                     var offset = 0L
                     ordered.forEach { row ->

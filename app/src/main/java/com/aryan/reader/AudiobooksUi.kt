@@ -1,5 +1,6 @@
 package com.aryan.reader
 
+import com.aryan.reader.data.toSharedAudiobook
 import com.aryan.reader.shared.calculateSharedTtsAudiobookProgress
 import com.aryan.reader.shared.chapterAt
 import com.aryan.reader.shared.compareByNatural
@@ -306,60 +307,6 @@ internal fun listenVoicePickKey(context: android.content.Context): String =
         loadListenNativeVoice(context),
     ).joinToString("\u001F")
 
-internal fun AudiobookWithParts.toSharedAudiobook(): com.aryan.reader.shared.SharedAudiobook {
-    val book = audiobook
-    val orderedParts = parts.sortedBy { it.startOffsetMs }.map { part ->
-        com.aryan.reader.shared.SharedAudiobookPart(
-            partId = part.partId,
-            filePath = part.filePath,
-            fileName = part.fileName,
-            title = part.title,
-            durationMs = part.durationMs,
-            startOffsetMs = part.startOffsetMs,
-            trackNumber = part.trackNumber,
-            discNumber = part.discNumber,
-            format = part.format,
-            fileSize = part.fileSize,
-        )
-    }
-    val orderedChapters = chapters.sortedBy { it.startMs }.map { chapter ->
-        com.aryan.reader.shared.SharedAudiobookChapter(
-            chapterId = chapter.chapterId,
-            title = chapter.title,
-            startMs = chapter.startMs,
-            endMs = chapter.endMs,
-            partId = chapter.partId,
-            source = runCatching {
-                com.aryan.reader.shared.SharedAudiobookChapterSource.valueOf(chapter.source)
-            }.getOrDefault(com.aryan.reader.shared.SharedAudiobookChapterSource.PART),
-        )
-    }
-    return com.aryan.reader.shared.SharedAudiobook(
-        bookId = book.bookId,
-        filePath = book.filePath,
-        format = book.format,
-        title = book.title,
-        author = book.author,
-        album = book.album,
-        narrator = book.narrator,
-        durationMs = book.durationMs,
-        positionMs = book.positionMs,
-        playbackSpeed = book.playbackSpeed,
-        coverPath = book.coverPath,
-        addedAt = book.addedAt,
-        lastListenedAt = book.lastListenedAt,
-        authors = AudiobookImporter.splitNames(book.authors).ifEmpty { listOfNotNull(book.author) },
-        narrators = AudiobookImporter.splitNames(book.narrators).ifEmpty { listOfNotNull(book.narrator) },
-        seriesName = book.seriesName,
-        seriesIndex = book.seriesIndex,
-        importKey = book.importKey,
-        sourceFolderUri = book.sourceFolderUri,
-        sourceRelativePath = book.sourceRelativePath,
-        parts = orderedParts,
-        chapters = orderedChapters,
-    )
-}
-
 internal fun AudiobookWithParts.toUiItem(): AudiobookUiItem {
     val model = toSharedAudiobook()
     val progress = model.progressFraction
@@ -613,101 +560,16 @@ private fun AudiobookContinueCard(
     }
 }
 
-internal fun loadAudiobookTagRole(context: android.content.Context): com.aryan.reader.shared.SharedAudiobookTagRoleConvention {
-    val stored = context.getSharedPreferences("listen_import", android.content.Context.MODE_PRIVATE)
-        .getString("tag_role", null)
-    return runCatching {
-        com.aryan.reader.shared.SharedAudiobookTagRoleConvention.valueOf(stored.orEmpty())
-    }.getOrDefault(com.aryan.reader.shared.SharedAudiobookTagRoleConvention.STANDARD)
-}
-
-internal fun saveAudiobookTagRole(
-    context: android.content.Context,
-    role: com.aryan.reader.shared.SharedAudiobookTagRoleConvention,
-) {
-    context.getSharedPreferences("listen_import", android.content.Context.MODE_PRIVATE)
-        .edit().putString("tag_role", role.name).apply()
-}
-
-@Composable
-internal fun AudiobookImportSettingsDialog(
-    role: com.aryan.reader.shared.SharedAudiobookTagRoleConvention,
-    onRoleChange: (com.aryan.reader.shared.SharedAudiobookTagRoleConvention) -> Unit,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Audiobook tags") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Choose how this audiobook's tags map to author and narrator. " +
-                        "The choice is remembered for your next import.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                com.aryan.reader.shared.SharedAudiobookTagRoleConvention.entries.forEach { convention ->
-                    val selected = convention == role
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.primaryContainer
-                                else Color.Transparent
-                            )
-                            .clickable { onRoleChange(convention) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = selected, onClick = { onRoleChange(convention) })
-                        Column(Modifier.padding(start = 8.dp)) {
-                            Text(
-                                text = when (convention) {
-                                    com.aryan.reader.shared.SharedAudiobookTagRoleConvention.STANDARD -> "Standard"
-                                    com.aryan.reader.shared.SharedAudiobookTagRoleConvention.PERFORMER_FIRST -> "Performer-first"
-                                    com.aryan.reader.shared.SharedAudiobookTagRoleConvention.SINGLE_FIELD -> "Single author field"
-                                },
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = when (convention) {
-                                    com.aryan.reader.shared.SharedAudiobookTagRoleConvention.STANDARD ->
-                                        "Artist is the author; composer is the narrator."
-                                    com.aryan.reader.shared.SharedAudiobookTagRoleConvention.PERFORMER_FIRST ->
-                                        "Artist is the narrator; composer is the author."
-                                    com.aryan.reader.shared.SharedAudiobookTagRoleConvention.SINGLE_FIELD ->
-                                        "Use the artist field for the author and leave the narrator unknown."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text("Import") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AudiobookAddSheet(
-    onChooseFile: () -> Unit,
-    onChooseMultiple: () -> Unit,
+    onChooseFiles: () -> Unit,
     onChooseFolder: () -> Unit,
     onDismiss: () -> Unit,
     onChooseTtsBook: (() -> Unit)? = null
 ) {
     com.aryan.reader.shared.ui.SharedMobileAudiobookAddSheet(
-        onChooseFile = onChooseFile,
-        onChooseMultiple = onChooseMultiple,
+        onChooseFiles = onChooseFiles,
         onChooseFolder = onChooseFolder,
         onDismiss = onDismiss,
         onChooseTtsBook = onChooseTtsBook,

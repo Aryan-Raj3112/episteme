@@ -76,7 +76,7 @@ data class SharedLibrarySnapshot(
 )
 
 object SharedLibrarySnapshotJson {
-    private const val SCHEMA_VERSION = 32
+    private const val SCHEMA_VERSION = 33
 
     private val json = Json {
         prettyPrint = true
@@ -467,6 +467,7 @@ private fun JsonElement.asSharedAudiobookPartOrNull(): SharedAudiobookPart? {
         discNumber = obj.int("discNumber"),
         format = obj.string("format") ?: "AUDIOBOOK",
         fileSize = obj.long("fileSize"),
+        sourceUri = obj.string("sourceUri"),
     )
 }
 
@@ -697,6 +698,7 @@ private fun SharedAudiobookPart.toJsonObject(): JsonObject = JsonObject(
         "discNumber" to discNumber.asJson(),
         "format" to JsonPrimitive(format),
         "fileSize" to JsonPrimitive(fileSize),
+        "sourceUri" to sourceUri.asJson(),
     )
 )
 

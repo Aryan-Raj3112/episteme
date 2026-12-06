@@ -182,7 +182,18 @@
     <!-- Success banner after audiobook import. %1$s = the audiobook title. Example: "Imported The Hobbit". -->
     <string name="audiobooks_imported">Imported %1$s</string>
     <string name="audiobooks_import_failed">Could not import this audiobook.</string>
+    <string name="audiobooks_no_files_found">No audiobooks found in that folder.</string>
+    <plurals name="listen_audiobooks_imported">
+        <item quantity="one">%1$d audiobook added to Listen</item>
+        <item quantity="other">%1$d audiobooks added to Listen</item>
+    </plurals>
+    <plurals name="listen_audiobooks_imported_partial">
+        <item quantity="one">%1$d audiobook added to Listen; %2$d failed</item>
+        <item quantity="other">%1$d audiobooks added to Listen; %2$d failed</item>
+    </plurals>
     <string name="audiobook_notification_channel_name">Audiobook playback</string>
+    <string name="audiobooks_add_files">Choose audiobook files</string>
+    <string name="audiobooks_add_files_desc">Select one or more files; chapters from the same book are merged.</string>
     <string name="audiobooks_add_file">Choose one audio file</string>
     <string name="audiobooks_add_file_desc">For an M4B, MP3, or M4A stored as one file.</string>
     <string name="audiobooks_add_multiple">Choose multiple chapter files</string>

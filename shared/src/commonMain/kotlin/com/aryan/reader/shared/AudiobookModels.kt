@@ -12,6 +12,8 @@ data class SharedAudiobookPart(
     val discNumber: Int? = null,
     val format: String = "AUDIOBOOK",
     val fileSize: Long = 0L,
+    /** Original picker/SAF location; null for legacy rows and managed copies. */
+    val sourceUri: String? = null,
 )
 
 enum class SharedAudiobookChapterSource { EMBEDDED, PART, MANUAL }

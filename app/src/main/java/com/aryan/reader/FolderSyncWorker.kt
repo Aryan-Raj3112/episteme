@@ -29,6 +29,8 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkerParameters
+import com.aryan.reader.data.AudiobookImporter
+import com.aryan.reader.data.FolderAudioFile
 import com.aryan.reader.data.RecentFileItem
 import com.aryan.reader.data.RecentFilesRepository
 import com.aryan.reader.data.AndroidBookArtifactPaths
@@ -500,6 +502,30 @@ class FolderSyncWorker(
                 return FolderSyncOutcome(success = false, completedScan = false)
             }
 
+            if (!metadataOnly && scanResult.audiobookFiles.isNotEmpty()) {
+                ReaderPerfLog.measureSuspend(
+                    name = "FolderSync phase audiobooks",
+                    minLogMs = 25L
+                ) {
+                    runCatching {
+                        AudiobookImporter(appContext).importNewFolderAudio(
+                            scanResult.audiobookFiles
+                        )
+                    }.onSuccess { results ->
+                        val imported = results.count { it.isSuccess }
+                        if (imported > 0) {
+                            ReaderPerfLog.i(
+                                "FolderSync audiobooks imported=$imported folder=$folderUriString"
+                            )
+                        }
+                    }.onFailure { error ->
+                        // Audio is an auxiliary library: a bad file must never
+                        // fail the reader-book sync for the same folder.
+                        Timber.tag("FolderSync").w(error, "Audiobook import from folder failed")
+                    }
+                }
+            }
+
             val nowMillis = System.currentTimeMillis()
             val folder = SyncedFolder(
                 uriString = folderUriString,
@@ -851,6 +877,8 @@ class FolderSyncWorker(
 
     private data class AndroidFolderScanResult(
         val files: List<SharedFolderScannedFile> = emptyList(),
+        /** Audio files are indexed by the Listen library, never as reader books. */
+        val audiobookFiles: List<FolderAudioFile> = emptyList(),
         val dirsScanned: Int = 0,
         val filesSeen: Int = 0,
         val stoppedForUnlinkedFolder: Boolean = false,
@@ -869,6 +897,7 @@ class FolderSyncWorker(
         allowedFileTypes: Set<FileType>,
     ): AndroidFolderScanResult {
         val scannedFiles = mutableListOf<SharedFolderScannedFile>()
+        val audiobookFiles = mutableListOf<FolderAudioFile>()
         val directories = ArrayDeque<Pair<File, String>>()
         directories.add(root to "")
         var dirsScanned = 0
@@ -910,6 +939,17 @@ class FolderSyncWorker(
                         }
                     }
                     child.isFile -> {
+                        if (
+                            !name.startsWith(".") &&
+                            AudiobookImporter.isSupportedAudiobookFileName(name)
+                        ) {
+                            audiobookFiles += FolderAudioFile(
+                                uri = android.net.Uri.fromFile(child),
+                                relativePath = relativePath,
+                                rootFolderUri = folderUriString,
+                            )
+                            continue
+                        }
                         val type = getFileType(name, null)
                         if (
                             type == null ||
@@ -947,6 +987,7 @@ class FolderSyncWorker(
         if (isStopped || stoppedForUnlinkedFolder) scanStatus = LocalFolderScanStatus.PARTIAL
         return AndroidFolderScanResult(
             files = scannedFiles,
+            audiobookFiles = audiobookFiles,
             dirsScanned = dirsScanned,
             filesSeen = filesSeen,
             stoppedForUnlinkedFolder = stoppedForUnlinkedFolder,
@@ -964,6 +1005,7 @@ class FolderSyncWorker(
         val rootDocId = DocumentsContract.getTreeDocumentId(folderUri)
         val dirQueue = ArrayDeque<String>()
         val scannedFiles = mutableListOf<SharedFolderScannedFile>()
+        val audiobookFiles = mutableListOf<FolderAudioFile>()
         var dirsScanned = 0
         var filesSeen = 0
         var stoppedForUnlinkedFolder = false
@@ -1027,6 +1069,20 @@ class FolderSyncWorker(
                             continue
                         }
 
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(folderUri, docId)
+                        val relativePath = buildRelativePath(rootDocId, docId, name)
+                        if (
+                            !name.startsWith(".") &&
+                            AudiobookImporter.isSupportedAudiobookFileName(name)
+                        ) {
+                            audiobookFiles += FolderAudioFile(
+                                uri = docUri,
+                                relativePath = relativePath,
+                                rootFolderUri = folderUriString,
+                            )
+                            continue
+                        }
+
                         val type = getFileType(name, mimeType)
                         if (
                             type == null ||
@@ -1038,8 +1094,6 @@ class FolderSyncWorker(
                             continue
                         }
 
-                        val docUri = DocumentsContract.buildDocumentUriUsingTree(folderUri, docId)
-                        val relativePath = buildRelativePath(rootDocId, docId, name)
                         scannedFiles += SharedFolderScannedFile(
                             name = name,
                             path = docUri.toString(),
@@ -1068,6 +1122,7 @@ class FolderSyncWorker(
 
         return AndroidFolderScanResult(
             files = scannedFiles,
+            audiobookFiles = audiobookFiles,
             dirsScanned = dirsScanned,
             filesSeen = filesSeen,
             stoppedForUnlinkedFolder = stoppedForUnlinkedFolder,

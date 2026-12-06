@@ -113,6 +113,7 @@ fun SharedAudiobookPlannedBook.toSharedAudiobook(
                 discNumber = part.discNumber,
                 format = part.format,
                 fileSize = part.sizeBytes,
+                sourceUri = part.sourceUri,
             )
         },
         chapters = chapters,

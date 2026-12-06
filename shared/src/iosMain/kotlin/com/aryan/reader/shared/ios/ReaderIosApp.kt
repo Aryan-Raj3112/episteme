@@ -169,6 +169,7 @@ import com.aryan.reader.shared.toSharedAudiobook
 import com.aryan.reader.shared.SharedAudiobookImportRequest
 import com.aryan.reader.shared.SharedAudiobookImportStatus
 import com.aryan.reader.shared.SharedAudiobookFormats
+import com.aryan.reader.shared.effectiveParts
 import com.aryan.reader.shared.sortBooks
 import com.aryan.reader.shared.splitFilesByAudiobookDecodability
 import com.aryan.reader.shared.SharedAudiobookPlaybackRequest
@@ -3199,6 +3200,78 @@ private fun String.stableIosImportedFilePath(): String {
     }
 }
 
+/**
+ * Copies audio found by a linked-folder scan into app-owned storage.
+ *
+ * Linked folders are book roots: their audio must never become generic
+ * library rows. Staging the bytes under Imports keeps playback working when
+ * the provider scope is not held, and gives repeated scans a stable path to
+ * de-duplicate against.
+ */
+private fun stageIosFolderAudiobooks(
+    folderName: String,
+    files: List<SharedFolderScannedFile>,
+    folderRoot: String,
+    knownSources: Set<String>,
+): List<IosImportedFile> {
+    val importsRoot = iosImportsDirectoryPath() ?: return emptyList()
+    val fileManager = NSFileManager.defaultManager
+    val safeFolder = folderName
+        .replace(Regex("""[^A-Za-z0-9._ -]"""), "_")
+        .trim()
+        .take(80)
+        .ifBlank { "Folder" }
+    return files.mapNotNull { file ->
+        if (!SharedAudiobookFormats.supportsFileName(file.name)) return@mapNotNull null
+        val relative = file.relativePath
+            .split('/')
+            .filter { it.isNotBlank() && it != "." && it != ".." }
+            .joinToString("/")
+        if (relative.isBlank()) return@mapNotNull null
+        val destination = "$importsRoot/FolderAudio/$safeFolder/$relative"
+        if (destination.stableIosImportedFilePath() in knownSources) return@mapNotNull null
+        val source = "$folderRoot/$relative"
+        if (!fileManager.fileExistsAtPath(source)) return@mapNotNull null
+        val parent = destination.substringBeforeLast('/', missingDelimiterValue = "")
+        if (parent.isNotBlank()) {
+            fileManager.createDirectoryAtPath(
+                path = parent,
+                withIntermediateDirectories = true,
+                attributes = null,
+                error = null,
+            )
+        }
+        if (fileManager.fileExistsAtPath(destination)) {
+            val currentSize = (fileManager.attributesOfItemAtPath(destination, error = null)
+                ?.get(NSFileSize) as? NSNumber)?.longLongValue
+            if (file.size <= 0L || currentSize == file.size) {
+                return@mapNotNull IosImportedFile(
+                    name = file.name,
+                    path = destination,
+                    sourceFolder = folderName,
+                    contentId = "folder-audio:${folderName.normalizedId()}:$relative",
+                    relativePath = relative,
+                    fileSize = file.size,
+                    lastModifiedTimestamp = file.lastModified,
+                )
+            }
+            fileManager.removeItemAtPath(destination, error = null)
+        }
+        if (!fileManager.copyItemAtPath(source, toPath = destination, error = null)) {
+            return@mapNotNull null
+        }
+        IosImportedFile(
+            name = file.name,
+            path = destination,
+            sourceFolder = folderName,
+            contentId = "folder-audio:${folderName.normalizedId()}:$relative",
+            relativePath = relative,
+            fileSize = file.size,
+            lastModifiedTimestamp = file.lastModified,
+        )
+    }
+}
+
 private fun String.canonicalIosFilePath(): String =
     when {
         startsWith("/private/var/") -> removePrefix("/private")
@@ -5131,7 +5204,7 @@ private fun ReaderIosApp(
         }
     }
 
-    fun importIosAudiobooks(files: List<IosImportedFile>) {
+    fun importIosAudiobooks(files: List<IosImportedFile>, announce: Boolean = true) {
         val split = splitFilesByAudiobookDecodability(
             files.filter { SharedAudiobookFormats.supportsFileName(it.name) },
             IosImportedFile::name,
@@ -5172,19 +5245,25 @@ private fun ReaderIosApp(
                     SharedAudiobookImportStatus.FAILED -> Unit
                 }
             }
-            selectMainPage(SharedMobileMainDestination.LIBRARY)
-            showMessage(
-                when {
-                    addedCount > 0 -> if (addedCount == 1) "Added 1 audiobook" else "Added $addedCount audiobooks"
-                    duplicateCount > 0 -> if (duplicateCount == 1) {
-                        "This audiobook is already in the library"
-                    } else {
-                        "$duplicateCount audiobooks are already in the library"
+            if (announce) {
+                selectMainPage(SharedMobileMainDestination.LIBRARY)
+                showMessage(
+                    when {
+                        addedCount > 0 -> if (addedCount == 1) {
+                            "Added 1 audiobook to Listen"
+                        } else {
+                            "Added $addedCount audiobooks to Listen"
+                        }
+                        duplicateCount > 0 -> if (duplicateCount == 1) {
+                            "This audiobook is already in Listen"
+                        } else {
+                            "$duplicateCount audiobooks are already in Listen"
+                        }
+                        total == 1 -> "Could not import the selected audiobook"
+                        else -> "Could not import the selected audiobooks"
                     }
-                    total == 1 -> "Could not import the selected audiobook"
-                    else -> "Could not import the selected audiobooks"
-                }
-            )
+                )
+            }
         }
         candidates.forEach { file ->
             val stablePath = file.path.stableIosImportedFilePath()
@@ -6132,6 +6211,28 @@ private fun ReaderIosApp(
                 bridge.consumeFolderScan()
                 state = state.copy(isRefreshing = bridge.pendingFolderScans.isNotEmpty())
                 return@LaunchedEffect
+            }
+            // A linked folder may be a book root that also contains audio.
+            // Stage those bytes in app-owned storage and add them to Listen,
+            // never to rawLibraryBooks. Android's FolderSyncWorker takes the
+            // same branch before its generic book sync.
+            val knownAudiobookSources = state.audiobooks
+                .asSequence()
+                .flatMap { it.effectiveParts.asSequence() }
+                .mapNotNull { it.sourceUri }
+                .toSet()
+            val folderAudiobooks = withContext(Dispatchers.Default) {
+                withIosFolderScope(scan.folderName) { root ->
+                    stageIosFolderAudiobooks(
+                        folderName = scan.folderName,
+                        files = scan.files,
+                        folderRoot = root,
+                        knownSources = knownAudiobookSources,
+                    )
+                }.orEmpty()
+            }
+            if (folderAudiobooks.isNotEmpty()) {
+                importIosAudiobooks(folderAudiobooks, announce = false)
             }
             // Books indexed before in-place reads still point at the managed
             // copy. Re-point them at a provider ref so the next reconciliation
