@@ -7,12 +7,15 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aryan.reader.R
+import com.aryan.reader.shared.ui.SharedMobileAutoScrollChapterAdvance
 import com.google.common.truth.Truth.assertThat
 import org.junit.Rule
 import org.junit.Test
@@ -41,10 +44,12 @@ class AutoScrollControlsTest {
     private val playing = mutableStateOf(false)
     private val speed = mutableFloatStateOf(2f)
     private val localMode = mutableStateOf(false)
+    private val chapterAdvance = mutableStateOf(true)
 
     private val playPauseToggles = mutableListOf<Boolean>()
     private val reportedSpeeds = mutableListOf<Float>()
     private val localModeChoices = mutableListOf<Boolean>()
+    private val chapterAdvanceChanges = mutableListOf<Boolean>()
     private val collapseChanges = mutableListOf<Boolean>()
     private var closeClicks = 0
     private var musicianModeClicks = 0
@@ -125,12 +130,78 @@ class AutoScrollControlsTest {
         }
     }
 
-    private fun showControls(withScrollToTop: Boolean = false) {
+    @Test
+    fun helpButtonOpensTheLegendAndGotItDismissesIt() {
+        collapsed.value = false
+        showControls(withChapterAdvance = true)
+
+        composeTestRule.onNodeWithContentDescription(text(R.string.auto_scroll_help)).performClick()
+        composeTestRule.onNodeWithText(text(R.string.auto_scroll_help_title)).assertIsDisplayed()
+        composeTestRule.onNodeWithText(text(R.string.auto_scroll_help_auto_advance_desc)).assertIsDisplayed()
+
+        composeTestRule.onNodeWithText(text(R.string.action_got_it)).performScrollTo().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithText(text(R.string.auto_scroll_help_title))
+                .fetchSemanticsNodes()
+                .isEmpty()
+        }
+    }
+
+    @Test
+    fun helpPausesPlaybackAndResumesOnDismiss() {
+        playing.value = true
+        collapsed.value = false
+        showControls()
+
+        composeTestRule.onNodeWithContentDescription(text(R.string.auto_scroll_help)).performClick()
+        composeTestRule.runOnIdle {
+            assertThat(playPauseToggles).containsExactly(false)
+        }
+
+        composeTestRule.onNodeWithText(text(R.string.action_got_it)).performScrollTo().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithText(text(R.string.auto_scroll_help_title))
+                .fetchSemanticsNodes()
+                .isEmpty()
+        }
+        composeTestRule.runOnIdle {
+            assertThat(playPauseToggles).containsExactly(false, true)
+        }
+    }
+
+    @Test
+    fun chapterAdvanceSwitchRoutesTheNewValueThroughTheHost() {
+        collapsed.value = false
+        showControls(withChapterAdvance = true)
+
+        composeTestRule.onNodeWithText(text(R.string.auto_scroll_advance_chapters)).performClick()
+
+        composeTestRule.runOnIdle {
+            assertThat(chapterAdvanceChanges).containsExactly(false)
+        }
+    }
+
+    @Test
+    fun chapterAdvanceSwitchIsHiddenWhenTheHostHasNoWebViewChapters() {
+        collapsed.value = false
+        showControls()
+
+        composeTestRule.onNodeWithText(text(R.string.auto_scroll_advance_chapters)).assertDoesNotExist()
+    }
+
+    private fun showControls(
+        withScrollToTop: Boolean = false,
+        withChapterAdvance: Boolean = false,
+    ) {
         composeTestRule.setContent {
             MaterialTheme {
                 AutoScrollControls(
                     isPlaying = playing.value,
-                    onPlayPauseToggle = { playPauseToggles += !playing.value },
+                    onPlayPauseToggle = {
+                        val next = !playing.value
+                        playPauseToggles += next
+                        playing.value = next
+                    },
                     speed = speed.floatValue,
                     minSpeed = 0.5f,
                     maxSpeed = 5f,
@@ -146,6 +217,17 @@ class AutoScrollControlsTest {
                     onInputModeToggle = { inputModeClicks += 1 },
                     isLocalMode = localMode.value,
                     onLocalModeToggle = { localModeChoices += it },
+                    chapterAdvance = if (withChapterAdvance) {
+                        SharedMobileAutoScrollChapterAdvance(
+                            enabled = chapterAdvance.value,
+                            onEnabledChange = {
+                                chapterAdvanceChanges += it
+                                chapterAdvance.value = it
+                            }
+                        )
+                    } else {
+                        null
+                    },
                     onScrollToTop = ({ scrollToTopClicks += 1 }).takeIf { withScrollToTop },
                 )
             }

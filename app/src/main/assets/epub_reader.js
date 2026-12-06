@@ -1756,16 +1756,33 @@
     };
 
     window.scrollToChapterStart = function () {
+        // Cancel a running auto-scroll first: its transform is what makes the WebView
+        // visually stay put even after window.scrollTo(0, 0).
+        if (window.autoScroll && typeof window.autoScroll.stop === "function") {
+            window.autoScroll.stop();
+        }
+
+        var container = document.getElementById("content-container");
+        if (container) {
+            container.style.transform = "none";
+        }
+
         requestAnimationFrame(function () {
             window.scrollTo(0, 0);
 
-            setTimeout(
-                function () {
-                    window.reportScrollState();
-                },
+            // Re-apply once the layout/transform reset has settled. Large chapters
+            // can otherwise clamp the first scroll against a stale scroll height.
+            requestAnimationFrame(function () {
+                window.scrollTo(0, 0);
 
-                100,
-            );
+                setTimeout(
+                    function () {
+                        window.reportScrollState();
+                    },
+
+                    100,
+                );
+            });
         });
     };
 

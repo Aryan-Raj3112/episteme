@@ -208,6 +208,40 @@ internal val SharedMobileEpubAutoScrollStopScript = """
     })();
 """.trimIndent()
 
+/**
+ * Stops the frame loop and jumps to the top of the current WebView document (one EPUB chapter).
+ *
+ * The jump is re-applied on the next frame and again after the document settles: iOS WebView can
+ * clamp the first scroll against a stale scroll height while the chapter is still laying out.
+ */
+internal fun sharedMobileEpubScrollToTopScript(): String = """
+    (function () {
+      if (window.readerIosAutoScrollFrame) window.cancelAnimationFrame(window.readerIosAutoScrollFrame);
+      window.readerIosAutoScrollFrame = null;
+      window.scrollTo(0, 0);
+      window.requestAnimationFrame(function () { window.scrollTo(0, 0); });
+      window.setTimeout(function () { window.scrollTo(0, 0); }, 120);
+    })();
+""".trimIndent()
+
+/**
+ * Composes the navigation payload for one WebView evaluation.
+ *
+ * A direct command (scroll-to-top, musician jump) owns the channel: the locator restore must not
+ * run after it, because that restore retries for up to several seconds and a late retry would undo
+ * the jump. Auto-scroll start/stop commands are different — they must still travel with the
+ * restore, otherwise the stop written on first composition would suppress reopening at the saved
+ * position.
+ */
+internal fun sharedMobileEpubCompositeNavigationScript(
+    directCommandScript: String?,
+    autoScrollCommandScript: String?,
+    restoreScript: String?,
+): String {
+    if (directCommandScript != null) return directCommandScript
+    return listOfNotNull(autoScrollCommandScript, restoreScript).joinToString(separator = "\n")
+}
+
 internal fun sharedMobileEpubScrollToEndScript(chunkIndex: Int, chunkHtml: String?): String {
     val chunkInjection = when {
         chunkIndex < 0 || chunkHtml == null -> ""

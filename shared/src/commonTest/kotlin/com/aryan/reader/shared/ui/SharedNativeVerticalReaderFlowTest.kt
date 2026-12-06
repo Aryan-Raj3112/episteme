@@ -393,4 +393,40 @@ class SharedNativeVerticalReaderFlowTest {
         assertEquals(SharedNativeVerticalFlowItemKind.TEXT_PAGE, items.single().kind)
         assertEquals(page, items.single().page)
     }
+
+    @Test
+    fun `chapter start skips the chapter gap`() {
+        val firstPage = ReaderPage(
+            pageIndex = 0,
+            chapterIndex = 0,
+            chapterTitle = "First",
+            text = "First chapter",
+            startOffset = 0,
+            endOffset = 13
+        )
+        val secondPage = ReaderPage(
+            pageIndex = 1,
+            chapterIndex = 1,
+            chapterTitle = "Second",
+            text = "Second chapter",
+            startOffset = 0,
+            endOffset = 14
+        )
+        val book = SharedEpubBook(
+            id = "book",
+            fileName = "book.txt",
+            title = "Book",
+            chapters = listOf(
+                SharedEpubChapter(id = "chapter_0", title = "First", plainText = "First chapter"),
+                SharedEpubChapter(id = "chapter_1", title = "Second", plainText = "Second chapter")
+            )
+        )
+
+        val items = buildSharedNativeVerticalFlowItems(book, pages = listOf(firstPage, secondPage))
+        val secondChapterStart = assertNotNull(items.sharedNativeVerticalItemIndexForChapterStart(1))
+
+        assertEquals(SharedNativeVerticalFlowItemKind.CHAPTER_GAP, items[secondChapterStart - 1].kind)
+        assertEquals(SharedNativeVerticalFlowItemKind.TEXT_PAGE, items[secondChapterStart].kind)
+        assertEquals(1, items[secondChapterStart].page.chapterIndex)
+    }
 }

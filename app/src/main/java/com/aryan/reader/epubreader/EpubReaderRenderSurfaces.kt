@@ -83,6 +83,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -211,8 +212,10 @@ import com.aryan.reader.saveTtsReplacementPreferences
 import com.aryan.reader.shared.AiDefinitionResult
 import com.aryan.reader.shared.EpubBlockPosition
 import com.aryan.reader.shared.EpubVisibleTextRange
+import com.aryan.reader.shared.ReaderAutoScrollBoundaryAction
 import com.aryan.reader.shared.ReaderBookReplacementPreferences
 import com.aryan.reader.shared.ReaderLocator as SharedReaderLocator
+import com.aryan.reader.shared.readerAutoScrollBoundaryAction
 import com.aryan.reader.shared.ReaderMotionPolicy
 import com.aryan.reader.shared.hasSpendableBalance
 import com.aryan.reader.shared.ReaderSearchState as SearchState
@@ -294,6 +297,7 @@ internal fun EpubReaderRenderSurfaces(
     initialScrollTargetForChapterState: MutableState<ChapterScrollPosition?>,
     isAutoScrollModeActiveState: MutableState<Boolean>,
     isAutoScrollPlayingState: MutableState<Boolean>,
+    autoScrollAdvanceChaptersState: State<Boolean>,
     isChapterParsingState: MutableState<Boolean>,
     isChapterReadyForBookmarkCheckState: MutableState<Boolean>,
     // Bumped whenever the rendered chapter's WebView finished loading and scrolled. TTS
@@ -1139,7 +1143,13 @@ internal fun EpubReaderRenderSurfaces(
                                                 Timber.d("Screen: onAutoScrollChapterEnd triggered. Current Index: $currentChapterIndex")
 
                                                 scope.launch {
-                                                    if (currentChapterIndex < chapters.size - 1) {
+                                                    val shouldAdvance =
+                                                        readerAutoScrollBoundaryAction(
+                                                            currentChapterIndex = currentChapterIndex,
+                                                            chapterCount = chapters.size,
+                                                            autoAdvanceChapters = autoScrollAdvanceChaptersState.value,
+                                                        ) == ReaderAutoScrollBoundaryAction.NEXT_CHAPTER
+                                                    if (shouldAdvance) {
                                                         clearPendingTtsRelocationState("auto_scroll_chapter_end")
                                                         Timber.tag(TAG_LINK_NAV)
                                                             .d("[CHAPTER-NAV] source=AUTO_SCROLL_END, from=$currentChapterIndex, to=${currentChapterIndex + 1}")
@@ -1151,7 +1161,7 @@ internal fun EpubReaderRenderSurfaces(
                                                         logTtsChapterDiag("Auto-scroll moved vertical reader to next chapter. newChapter=$currentChapterIndex")
                                                         isAutoScrollPlaying = true
                                                     } else {
-                                                        Timber.d("Screen: Reached end of book. Stopping auto-scroll.")
+                                                        Timber.d("Screen: Stopping auto-scroll at chapter end (advance disabled or last chapter).")
                                                         isAutoScrollPlaying = false
                                                     }
                                                 }

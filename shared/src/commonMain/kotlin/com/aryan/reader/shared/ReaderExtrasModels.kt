@@ -723,8 +723,9 @@ enum class ReaderAutoScrollBoundaryAction { NEXT_CHAPTER, STOP }
 fun readerAutoScrollBoundaryAction(
     currentChapterIndex: Int,
     chapterCount: Int,
+    autoAdvanceChapters: Boolean = true,
 ): ReaderAutoScrollBoundaryAction =
-    if (currentChapterIndex in 0 until (chapterCount - 1)) {
+    if (autoAdvanceChapters && currentChapterIndex in 0 until (chapterCount - 1)) {
         ReaderAutoScrollBoundaryAction.NEXT_CHAPTER
     } else {
         ReaderAutoScrollBoundaryAction.STOP

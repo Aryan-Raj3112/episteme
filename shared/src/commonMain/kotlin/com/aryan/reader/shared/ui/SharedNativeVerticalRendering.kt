@@ -248,6 +248,24 @@ internal fun List<SharedNativeVerticalFlowItem>.sharedNativeVerticalItemIndexFor
     return nearestPage?.let { indexOf(it) }
 }
 
+/**
+ * The first content item of [chapterIndex], used by the chapter-top jump.
+ *
+ * A chapter is always prefixed by a `CHAPTER_GAP`; scrolling to that gap would leave a blank band
+ * above the first line, so prefer the first real block. Fall back to any item of the chapter when
+ * the chapter has no content (empty/unloaded placeholder).
+ */
+internal fun List<SharedNativeVerticalFlowItem>.sharedNativeVerticalItemIndexForChapterStart(
+    chapterIndex: Int
+): Int? {
+    val firstContent = indexOfFirst { item ->
+        item.page.chapterIndex == chapterIndex &&
+            item.kind != SharedNativeVerticalFlowItemKind.CHAPTER_GAP
+    }
+    if (firstContent >= 0) return firstContent
+    return indexOfFirst { item -> item.page.chapterIndex == chapterIndex }.takeIf { it >= 0 }
+}
+
 internal fun SharedNativeVerticalFlowItem.toNativeVerticalLocator(): ReaderLocator {
     return page.toNativeReaderLocator().withFallbacks(
         blockIndex = block?.blockIndex,

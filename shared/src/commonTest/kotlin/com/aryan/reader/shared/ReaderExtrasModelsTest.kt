@@ -83,6 +83,18 @@ class ReaderExtrasModelsTest {
     }
 
     @Test
+    fun `epub auto scroll stays in the current chapter when advance is disabled`() {
+        assertEquals(
+            ReaderAutoScrollBoundaryAction.STOP,
+            readerAutoScrollBoundaryAction(0, 3, autoAdvanceChapters = false),
+        )
+        assertEquals(
+            ReaderAutoScrollBoundaryAction.STOP,
+            readerAutoScrollBoundaryAction(2, 3, autoAdvanceChapters = false),
+        )
+    }
+
+    @Test
     fun `selection lookup ids map to android external actions`() {
         assertEquals(ReaderExternalLookupAction.DICTIONARY, readerExternalLookupActionForSelectionId("dictionary"))
         assertEquals(ReaderExternalLookupAction.TRANSLATE, readerExternalLookupActionForSelectionId("translate"))

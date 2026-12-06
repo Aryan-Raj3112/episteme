@@ -323,6 +323,8 @@ fun SharedMobileEpubReaderScreen(
     onAutoScrollUseSliderPreferenceChange: (Boolean) -> Unit = {},
     initialAutoScrollMusicianMode: Boolean = false,
     onAutoScrollMusicianModePreferenceChange: (Boolean) -> Unit = {},
+    initialAutoScrollAdvanceChapters: Boolean = true,
+    onAutoScrollAdvanceChaptersPreferenceChange: (Boolean) -> Unit = {},
     initialPageSliderVisible: Boolean = false,
     onPageSliderVisibilityPreferenceChange: (Boolean) -> Unit = {},
     initialPerceptionLines: ReaderPerceptionLinesSettings = ReaderPerceptionLinesSettings(),
@@ -765,6 +767,7 @@ fun SharedMobileEpubReaderScreen(
     var autoScroll by remember(book.id) { mutableStateOf(false) }
     var autoScrollUseSlider by remember { mutableStateOf(initialAutoScrollUseSlider) }
     var autoScrollMusicianMode by remember { mutableStateOf(initialAutoScrollMusicianMode) }
+    var autoScrollAdvanceChapters by remember { mutableStateOf(initialAutoScrollAdvanceChapters) }
     var autoScrollCollapsed by remember(book.id) { mutableStateOf(false) }
     var autoScrollTemporarilyPaused by remember(book.id) { mutableStateOf(false) }
     var autoScrollPauseRequestId by remember(book.id) { mutableLongStateOf(0L) }
@@ -817,6 +820,10 @@ fun SharedMobileEpubReaderScreen(
     var explicitNavigationChunkHtml by remember(book.id) { mutableStateOf<String?>(null) }
     var navigationRequestId by remember(book.id) { mutableLongStateOf(0L) }
     var commandScript by remember(book.id) { mutableStateOf<String?>(null) }
+    // One-shot user gesture (scroll-to-top / musician jump). Kept apart from the auto-scroll
+    // start/stop command so only the former suppresses the retrying locator restore.
+    var directNavigationCommandScript by remember(book.id) { mutableStateOf<String?>(null) }
+    var directNavigationRequestId by remember(book.id) { mutableLongStateOf(Long.MIN_VALUE) }
     var readerViewport by remember(book.id) { mutableStateOf(ReaderViewportSpec(0, 0)) }
     val readerDensity = LocalDensity.current
     val readerTextMeasurer = rememberTextMeasurer()
@@ -1098,12 +1105,21 @@ fun SharedMobileEpubReaderScreen(
     }
     LaunchedEffect(autoScroll, autoScrollProfile.speed, autoScrollTemporarilyPaused, useNativeVerticalRenderer) {
         if (useNativeVerticalRenderer) return@LaunchedEffect
-        commandScript = if (autoScroll && !autoScrollTemporarilyPaused) {
-            sharedMobileEpubAutoScrollStartScript(autoScrollProfile.speed)
-        } else {
-            SharedMobileEpubAutoScrollStopScript
+        when {
+            !autoScroll -> {
+                commandScript = SharedMobileEpubAutoScrollStopScript
+                navigationRequestId++
+            }
+            autoScrollTemporarilyPaused -> {
+                // The pause path and direct gestures own the command channel while paused. Writing a
+                // stop here would overwrite an up-arrow or musician jump that was requested in the same
+                // click that started the pause.
+            }
+            else -> {
+                commandScript = sharedMobileEpubAutoScrollStartScript(autoScrollProfile.speed)
+                navigationRequestId++
+            }
         }
-        navigationRequestId++
     }
     LaunchedEffect(localTts.isSessionActive) {
         if (!localTts.isSessionActive) detachedTtsChunkIndex = null
@@ -1351,6 +1367,13 @@ fun SharedMobileEpubReaderScreen(
     fun temporarilyPauseAutoScroll(durationMillis: Long) {
         if (!autoScrollModeActive || !autoScroll) return
         val requestId = ++autoScrollPauseRequestId
+        // Stop the running JS loop immediately. Direct gestures overwrite this with their own
+        // stop+scroll command; the auto-scroll effect deliberately leaves the channel alone while
+        // temporarily paused.
+        if (!useNativeVerticalRenderer) {
+            commandScript = SharedMobileEpubAutoScrollStopScript
+            navigationRequestId++
+        }
         autoScrollTemporarilyPaused = true
         scope.launch {
             delay(durationMillis)
@@ -1360,27 +1383,44 @@ fun SharedMobileEpubReaderScreen(
         }
     }
 
+    fun requestDirectNavigation(script: String) {
+        directNavigationCommandScript = script
+        navigationRequestId++
+        directNavigationRequestId = navigationRequestId
+    }
+
     fun performMusicianGesture(plan: ReaderMusicianGesturePlan) {
         temporarilyPauseAutoScroll(plan.pauseMillis)
         if (useNativeVerticalRenderer && settings.readingMode == ReaderReadingMode.VERTICAL) {
             when (plan.target) {
-                ReaderMusicianNavigationTarget.START -> scope.launch { nativeVerticalScrollController.scrollToStart() }
+                ReaderMusicianNavigationTarget.START -> scope.launch {
+                    // Android parity: the musician hold-left gesture is a chapter jump, not a
+                    // whole-book jump. Shared native vertical renders the whole book in one list.
+                    nativeVerticalScrollController.scrollToChapterStart(currentChapterIndex)
+                }
                 ReaderMusicianNavigationTarget.END -> scope.launch { nativeVerticalScrollController.scrollToEnd() }
                 ReaderMusicianNavigationTarget.RELATIVE -> scope.launch {
                     nativeVerticalScrollController.scrollByViewportFraction(plan.relativeViewportDelta)
                 }
             }
         } else {
-            commandScript = when (plan.target) {
-                ReaderMusicianNavigationTarget.START ->
-                    "window.scrollTo({ top: 0, behavior: 'auto' });"
-                ReaderMusicianNavigationTarget.END ->
-                    "window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' });"
-                ReaderMusicianNavigationTarget.RELATIVE ->
-                    "window.scrollBy({ top: window.innerHeight * ${plan.relativeViewportDelta}, behavior: '${motionPolicy.webViewScrollBehavior()}' });"
-            }
+            val stopScript = "if (window.autoScroll) window.autoScroll.stop();"
+            requestDirectNavigation(
+                stopScript + "\n" + when (plan.target) {
+                    ReaderMusicianNavigationTarget.START ->
+                        "window.scrollTo({ top: 0, behavior: 'auto' });"
+                    ReaderMusicianNavigationTarget.END ->
+                        "window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' });"
+                    ReaderMusicianNavigationTarget.RELATIVE ->
+                        "window.scrollBy({ top: window.innerHeight * ${plan.relativeViewportDelta}, behavior: '${motionPolicy.webViewScrollBehavior()}' });"
+                }
+            )
         }
-        navigationRequestId++
+    }
+
+    fun scrollWebViewToTop() {
+        temporarilyPauseAutoScroll(1_000L)
+        requestDirectNavigation(sharedMobileEpubScrollToTopScript())
     }
 
     fun navigate(
@@ -1417,6 +1457,7 @@ fun SharedMobileEpubReaderScreen(
         explicitNavigationChunkIndex = targetChunkIndex
         explicitNavigationChunkHtml = targetChunkIndex?.let(targetChunks::getOrNull)
         commandScript = null
+        directNavigationCommandScript = null
         navigationRequestId++
         currentLocator = locator
         locator.pageIndex?.let { currentPageIndex = it.coerceIn(0, pageCount - 1) }
@@ -1555,6 +1596,7 @@ fun SharedMobileEpubReaderScreen(
         explicitNavigationFragment = null
         explicitNavigationChunkIndex = null
         explicitNavigationChunkHtml = null
+        directNavigationCommandScript = null
         commandScript = if (useNativeVerticalRenderer) {
             null
         } else {
@@ -3078,30 +3120,31 @@ fun SharedMobileEpubReaderScreen(
                                 ttsLocator = (activeTtsChunk ?: activeCloudTtsChunk)?.toLocator()
                             )
                         }
-                        val navigationScript = buildList {
-                            commandScript?.let(::add)
-                            (explicitNavigationLocator ?: currentLocator)?.let { locator ->
-                                add(
-                                    sharedMobileEpubNavigationScript(
-                                        locator = locator,
-                                        fragment = explicitNavigationFragment,
-                                        targetChunkIndex = navigationChunkIndex,
-                                        targetChunkHtml = navigationChunkHtml,
-                                        // No explicit target and no command means this
-                                        // script carries the reopen restore: land it
-                                        // exact only (never ratio/host_top against a
-                                        // still-settling document). Every user-initiated
-                                        // navigation keeps its approximate feedback.
-                                        preferExact = explicitNavigationLocator == null && commandScript == null
-                                    )
-                                )
-                            }
-                            // Narration and read-aloud do **not** go here. A band moves several times a
-                            // second and none of those moves are navigations, so riding
-                            // `navigationScript` meant the paint was requested once per chapter load —
-                            // when the projection was still null — and never again. It is its own
-                            // channel below, applied whenever it changes.
-                        }.joinToString(separator = "\n")
+                        val restoreScript = (explicitNavigationLocator ?: currentLocator)?.let { locator ->
+                            sharedMobileEpubNavigationScript(
+                                locator = locator,
+                                fragment = explicitNavigationFragment,
+                                targetChunkIndex = navigationChunkIndex,
+                                targetChunkHtml = navigationChunkHtml,
+                                // No explicit target and no direct command means this
+                                // script carries the reopen restore: land it
+                                // exact only (never ratio/host_top against a
+                                // still-settling document). Every user-initiated
+                                // navigation keeps its approximate feedback.
+                                preferExact = explicitNavigationLocator == null &&
+                                    directNavigationCommandScript == null
+                            )
+                        }
+                        val navigationScript = sharedMobileEpubCompositeNavigationScript(
+                            directCommandScript = directNavigationCommandScript,
+                            autoScrollCommandScript = commandScript,
+                            restoreScript = restoreScript,
+                        )
+                        // Narration and read-aloud do **not** go here. A band moves several times a
+                        // second and none of those moves are navigations, so riding
+                        // `navigationScript` meant the paint was requested once per chapter load —
+                        // when the projection was still null — and never again. It is its own
+                        // channel below, applied whenever it changes.
                         // Android parity (EpubReaderRenderSurfaces): shrink the WebView
                         // by the full PageInfo bar height instead of overlaying it, so the
                         // chapter end lands above the bar and window.innerHeight
@@ -3166,6 +3209,11 @@ fun SharedMobileEpubReaderScreen(
                             streamPageLoader = streamPageLoader,
                             streamPageUnavailableLabel = streamPageUnavailableLabel,
                             contentBackgroundArgb = webViewContentBackgroundArgb,
+                            onNavigationApplied = { appliedRequestId ->
+                                if (appliedRequestId == directNavigationRequestId) {
+                                    directNavigationCommandScript = null
+                                }
+                            },
                             onBridgeMessage = { method, payload ->
                                 when (method) {
                                     "readerPointerActivity" -> {
@@ -3279,7 +3327,13 @@ fun SharedMobileEpubReaderScreen(
                                         "next" -> navigateChapter(1)
                                     }
                                     "readerAutoScrollChapterEnd" -> {
-                                        when (readerAutoScrollBoundaryAction(currentChapterIndex, loadedBook.chapters.size)) {
+                                        when (
+                                            readerAutoScrollBoundaryAction(
+                                                currentChapterIndex = currentChapterIndex,
+                                                chapterCount = loadedBook.chapters.size,
+                                                autoAdvanceChapters = autoScrollAdvanceChapters,
+                                            )
+                                        ) {
                                             ReaderAutoScrollBoundaryAction.NEXT_CHAPTER -> {
                                                 navigateChapter(1)
                                                 temporarilyPauseAutoScroll(1_000L)
@@ -3888,13 +3942,26 @@ fun SharedMobileEpubReaderScreen(
                             if (autoScrollMusicianMode) showChrome = false
                         },
                         onCollapseChange = { autoScrollCollapsed = it },
-                        onScrollToTop = {
-                            performMusicianGesture(
-                                planReaderMusicianGesture(
-                                    isRightRegion = false,
-                                    isLongPress = true,
-                                )
+                        chapterAdvance = if (useNativeVerticalRenderer) {
+                            null
+                        } else {
+                            SharedMobileAutoScrollChapterAdvance(
+                                enabled = autoScrollAdvanceChapters,
+                                onEnabledChange = { enabled ->
+                                    autoScrollAdvanceChapters = enabled
+                                    onAutoScrollAdvanceChaptersPreferenceChange(enabled)
+                                }
                             )
+                        },
+                        onScrollToTop = {
+                            if (useNativeVerticalRenderer && settings.readingMode == ReaderReadingMode.VERTICAL) {
+                                temporarilyPauseAutoScroll(1_000L)
+                                scope.launch {
+                                    nativeVerticalScrollController.scrollToChapterStart(currentChapterIndex)
+                                }
+                            } else {
+                                scrollWebViewToTop()
+                            }
                         },
                         onLocalModeChange = { useLocal ->
                             if (useLocal != autoScrollIsLocal) {

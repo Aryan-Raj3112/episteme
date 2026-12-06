@@ -953,6 +953,22 @@
     <string name="content_desc_select_mode">Select Mode</string>
     <string name="auto_scroll_applies_all_files">Applies to all files</string>
     <string name="auto_scroll_saved_for_file">Saved for this file only</string>
+    <string name="auto_scroll_advance_chapters">Auto-advance chapters</string>
+    <string name="auto_scroll_help">Auto-scroll help</string>
+    <string name="auto_scroll_help_title">Auto-scroll controls</string>
+    <string name="auto_scroll_help_intro">Auto-scroll moves the page for you. Here is what each control does.</string>
+    <string name="auto_scroll_help_input_mode_title">Slider / Step buttons</string>
+    <string name="auto_scroll_help_musician_title">Musician mode</string>
+    <string name="auto_scroll_help_expand_desc">Folds the panel into a compact pill, or opens the full controls.</string>
+    <string name="auto_scroll_help_play_desc">Starts or pauses automatic scrolling. The spinner means a short automatic pause after a chapter change.</string>
+    <string name="auto_scroll_help_speed_scope_desc">Global applies to every book. Local is saved for this book only. The check mark shows the active choice.</string>
+    <string name="auto_scroll_help_min_max_desc">Sets the slowest and fastest speeds available to the slider and step buttons.</string>
+    <string name="auto_scroll_help_input_mode_desc">Switches between dragging a speed slider and tapping − and +.</string>
+    <string name="auto_scroll_help_speed_step_desc">Changes the speed by 0.1× per tap.</string>
+    <string name="auto_scroll_help_scroll_top_desc">Jumps to the top of the current chapter.</string>
+    <string name="auto_scroll_help_musician_desc">Turns the page into large tap zones. Hold the left side for chapter start, the right side for chapter end.</string>
+    <string name="auto_scroll_help_close_desc">Stops auto-scroll and hides these controls.</string>
+    <string name="auto_scroll_help_auto_advance_desc">When on, auto-scroll continues into the next chapter at the chapter end. When off, it stops at the end of the current chapter.</string>
     <!-- Musician Mode locks the reading position to allow hands-free page-reading while playing an instrument. -->
     <string name="content_desc_disable_musician_mode">Disable Musician Mode</string>
     <!-- Musician Mode locks the reading position to allow hands-free page-reading while playing an instrument. -->

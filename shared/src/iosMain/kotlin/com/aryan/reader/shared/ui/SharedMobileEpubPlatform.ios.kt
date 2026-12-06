@@ -181,6 +181,7 @@ internal actual fun SharedMobileEpubWebView(
     navigationRequestId: Long,
     highlightsApplyScript: String,
     playbackBandScript: String?,
+    onNavigationApplied: (requestId: Long) -> Unit,
     onBridgeMessage: (method: String, payload: String) -> Unit,
     positionController: SharedMobileEpubWebViewController?,
     streamPageLoader: SharedMobileEpubStreamPageLoader?,
@@ -216,7 +217,8 @@ internal actual fun SharedMobileEpubWebView(
                 navigationRequestId = navigationRequestId,
                 highlightsApplyScript = highlightsApplyScript,
                 playbackBandScript = playbackBandScript,
-                contentBackgroundArgb = contentBackgroundArgb
+                contentBackgroundArgb = contentBackgroundArgb,
+                onNavigationApplied = onNavigationApplied
             )
         },
         onRelease = coordinator::release,
@@ -1229,7 +1231,8 @@ private class IosEpubWebViewCoordinator(
         navigationRequestId: Long,
         highlightsApplyScript: String,
         playbackBandScript: String?,
-        contentBackgroundArgb: Long
+        contentBackgroundArgb: Long,
+        onNavigationApplied: (requestId: Long) -> Unit
     ) {
         activeWebView = webView
         this.contentChunks = contentChunks
@@ -1285,6 +1288,7 @@ private class IosEpubWebViewCoordinator(
         ) {
             appliedNavigationRequestId = navigationRequestId
             evaluateReaderScript(webView, navigationScript, "navigation")
+            onNavigationApplied(navigationRequestId)
         }
         // Last, and after navigation: a band resolved against a landing position that has not been
         // established yet lands on the previous one and needs a second pass to correct.

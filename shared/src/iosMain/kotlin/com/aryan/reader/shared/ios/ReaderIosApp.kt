@@ -2568,6 +2568,7 @@ private const val IosReaderAutoScrollMinDefaultsKey = "reader_ios_auto_scroll_mi
 private const val IosReaderAutoScrollMaxDefaultsKey = "reader_ios_auto_scroll_max_v1"
 private const val IosReaderAutoScrollSliderDefaultsKey = "reader_ios_auto_scroll_slider_v1"
 private const val IosReaderAutoScrollMusicianDefaultsKey = "reader_ios_auto_scroll_musician_v1"
+private const val IosReaderAutoScrollAdvanceChaptersDefaultsKey = "reader_ios_auto_scroll_advance_chapters_v1"
 private const val IosReaderTtsOverlaySizeDefaultsKey = "reader_ios_tts_overlay_size_v1"
 private const val IosPdfAutoScrollSpeedDefaultsKey = "reader_ios_pdf_auto_scroll_speed_v1"
 private const val IosPdfAutoScrollMinDefaultsKey = "reader_ios_pdf_auto_scroll_min_v1"
@@ -2944,6 +2945,21 @@ private fun loadIosReaderAutoScrollMusicianMode(): Boolean =
 
 private fun persistIosReaderAutoScrollMusicianMode(enabled: Boolean) {
     NSUserDefaults.standardUserDefaults.setBool(enabled, forKey = IosReaderAutoScrollMusicianDefaultsKey)
+}
+
+private fun loadIosReaderAutoScrollAdvanceChapters(): Boolean {
+    val defaults = NSUserDefaults.standardUserDefaults
+    // boolForKey returns false for a missing key, so an explicit nil check is required to keep
+    // the Android default (advance chapters) for existing installs.
+    if (defaults.objectForKey(IosReaderAutoScrollAdvanceChaptersDefaultsKey) == null) return true
+    return defaults.boolForKey(IosReaderAutoScrollAdvanceChaptersDefaultsKey)
+}
+
+private fun persistIosReaderAutoScrollAdvanceChapters(enabled: Boolean) {
+    NSUserDefaults.standardUserDefaults.setBool(
+        enabled,
+        forKey = IosReaderAutoScrollAdvanceChaptersDefaultsKey,
+    )
 }
 
 private fun loadIosReaderTtsOverlaySize(): ReaderTtsOverlaySize =
@@ -4254,6 +4270,7 @@ private fun ReaderIosApp(
     var readerAutoScrollProfile by remember { mutableStateOf(loadIosReaderAutoScrollProfile()) }
     var readerAutoScrollUseSlider by remember { mutableStateOf(loadIosReaderAutoScrollUseSlider()) }
     var readerAutoScrollMusicianMode by remember { mutableStateOf(loadIosReaderAutoScrollMusicianMode()) }
+    var readerAutoScrollAdvanceChapters by remember { mutableStateOf(loadIosReaderAutoScrollAdvanceChapters()) }
     var pdfAutoScrollProfile by remember { mutableStateOf(loadIosPdfAutoScrollProfile()) }
     var pdfAutoScrollMusicianMode by remember {
         mutableStateOf(NSUserDefaults.standardUserDefaults.boolForKey(IosPdfAutoScrollMusicianDefaultsKey))
@@ -7254,6 +7271,11 @@ private fun ReaderIosApp(
                             onAutoScrollMusicianModePreferenceChange = { enabled ->
                                 readerAutoScrollMusicianMode = enabled
                                 persistIosReaderAutoScrollMusicianMode(enabled)
+                            },
+                            initialAutoScrollAdvanceChapters = readerAutoScrollAdvanceChapters,
+                            onAutoScrollAdvanceChaptersPreferenceChange = { enabled ->
+                                readerAutoScrollAdvanceChapters = enabled
+                                persistIosReaderAutoScrollAdvanceChapters(enabled)
                             },
                             initialPageSliderVisible = loadIosEpubPageSliderVisible(book.id),
                             onPageSliderVisibilityPreferenceChange = { visible ->

@@ -23,10 +23,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,9 +39,11 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -53,6 +57,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,10 +68,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.ReaderMotionPolicy
 import kotlin.math.roundToInt
@@ -99,6 +107,32 @@ data class SharedMobileAutoScrollLabels(
     val max: String,
     val slower: String,
     val faster: String,
+    val advanceChapters: String,
+)
+
+/**
+ * Prose for the auto-scroll help sheet.
+ *
+ * Separate from [SharedMobileAutoScrollLabels] so the compact control surface keeps its small
+ * title table, while the longer explanations live in one place shared by Android, iOS and PDF.
+ */
+data class SharedMobileAutoScrollHelpLabels(
+    val open: String,
+    val title: String,
+    val intro: String,
+    val gotIt: String,
+    val inputModeTitle: String,
+    val musicianModeTitle: String,
+    val expandCollapseDescription: String,
+    val playPauseDescription: String,
+    val speedScopeDescription: String,
+    val minMaxDescription: String,
+    val inputModeDescription: String,
+    val speedStepDescription: String,
+    val scrollToTopDescription: String,
+    val musicianDescription: String,
+    val closeDescription: String,
+    val autoAdvanceDescription: String,
 )
 
 /** Resolver-backed labels, for hosts that provide one. */
@@ -123,8 +157,74 @@ fun sharedMobileAutoScrollLabels(): SharedMobileAutoScrollLabels {
         max = readerString("label_max", "Max"),
         slower = readerString("content_desc_slower", "Slower"),
         faster = readerString("content_desc_faster", "Faster"),
+        advanceChapters = readerString("auto_scroll_advance_chapters", "Auto-advance chapters"),
     )
 }
+
+/** Resolver-backed help text, for hosts that provide one. */
+@Composable
+fun sharedMobileAutoScrollHelpLabels(): SharedMobileAutoScrollHelpLabels {
+    return SharedMobileAutoScrollHelpLabels(
+        open = readerString("auto_scroll_help", "Auto-scroll help"),
+        title = readerString("auto_scroll_help_title", "Auto-scroll controls"),
+        intro = readerString(
+            "auto_scroll_help_intro",
+            "Auto-scroll moves the page for you. Here is what each control does.",
+        ),
+        gotIt = readerString("action_got_it", "Got It!"),
+        inputModeTitle = readerString("auto_scroll_help_input_mode_title", "Slider / Step buttons"),
+        musicianModeTitle = readerString("auto_scroll_help_musician_title", "Musician mode"),
+        expandCollapseDescription = readerString(
+            "auto_scroll_help_expand_desc",
+            "Folds the panel into a compact pill, or opens the full controls.",
+        ),
+        playPauseDescription = readerString(
+            "auto_scroll_help_play_desc",
+            "Starts or pauses automatic scrolling. The spinner means a short automatic pause after a chapter change.",
+        ),
+        speedScopeDescription = readerString(
+            "auto_scroll_help_speed_scope_desc",
+            "Global applies to every book. Local is saved for this book only. The check mark shows the active choice.",
+        ),
+        minMaxDescription = readerString(
+            "auto_scroll_help_min_max_desc",
+            "Sets the slowest and fastest speeds available to the slider and step buttons.",
+        ),
+        inputModeDescription = readerString(
+            "auto_scroll_help_input_mode_desc",
+            "Switches between dragging a speed slider and tapping − and +.",
+        ),
+        speedStepDescription = readerString(
+            "auto_scroll_help_speed_step_desc",
+            "Changes the speed by 0.1× per tap.",
+        ),
+        scrollToTopDescription = readerString(
+            "auto_scroll_help_scroll_top_desc",
+            "Jumps to the top of the current chapter.",
+        ),
+        musicianDescription = readerString(
+            "auto_scroll_help_musician_desc",
+            "Turns the page into large tap zones. Hold the left side for chapter start, the right side for chapter end.",
+        ),
+        closeDescription = readerString(
+            "auto_scroll_help_close_desc",
+            "Stops auto-scroll and hides these controls.",
+        ),
+        autoAdvanceDescription = readerString(
+            "auto_scroll_help_auto_advance_desc",
+            "When on, auto-scroll continues into the next chapter at the chapter end. When off, it stops at the end of the current chapter.",
+        ),
+    )
+}
+
+/**
+ * EPUB WebView-only chapter-advance switch. Null hides the row entirely, which is
+ * what PDF and native vertical need: their scrolling has no chapter handoff.
+ */
+data class SharedMobileAutoScrollChapterAdvance(
+    val enabled: Boolean,
+    val onEnabledChange: (Boolean) -> Unit,
+)
 
 /**
  * One auto-scroll control surface for every vertical reader (EPUB WebView,
@@ -150,6 +250,7 @@ fun sharedMobileAutoScrollLabels(): SharedMobileAutoScrollLabels {
 @Composable
 fun SharedMobileAutoScrollControls(
     labels: SharedMobileAutoScrollLabels = sharedMobileAutoScrollLabels(),
+    helpLabels: SharedMobileAutoScrollHelpLabels = sharedMobileAutoScrollHelpLabels(),
     readerMotionPolicy: ReaderMotionPolicy = ReaderMotionPolicy(),
     isPlaying: Boolean,
     isTempPaused: Boolean,
@@ -171,9 +272,12 @@ fun SharedMobileAutoScrollControls(
     onCollapseChange: (Boolean) -> Unit,
     onLocalModeChange: (Boolean) -> Unit,
     onClose: () -> Unit,
+    chapterAdvance: SharedMobileAutoScrollChapterAdvance? = null,
     modifier: Modifier = Modifier,
 ) {
     var showModeMenu by remember { mutableStateOf(false) }
+    var showHelp by remember { mutableStateOf(false) }
+    var resumeAfterHelp by remember { mutableStateOf(false) }
     val safeSpeed = speed.coerceIn(minSpeed, maxSpeed.coerceAtLeast(minSpeed))
     val playPauseDescription = if (isPlaying) labels.pause else labels.play
     Surface(
@@ -238,13 +342,13 @@ fun SharedMobileAutoScrollControls(
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box {
+                        Box(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { showModeMenu = true }
                                     .padding(4.dp)
@@ -252,7 +356,10 @@ fun SharedMobileAutoScrollControls(
                                 Text(
                                     text = if (isLocalMode) labels.localSpeed else labels.globalSpeed,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 Icon(
                                     Icons.Default.ArrowDropDown,
@@ -281,41 +388,21 @@ fun SharedMobileAutoScrollControls(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (onScrollToTop != null) {
-                                IconButton(onClick = onScrollToTop, modifier = Modifier.size(48.dp)) {
-                                    Icon(
-                                        Icons.Default.ArrowUpward,
-                                        contentDescription = labels.scrollToTop,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            IconButton(onClick = onMusicianModeToggle, modifier = Modifier.size(48.dp)) {
+                            IconButton(
+                                onClick = {
+                                    // The sheet is modal and covers the page; scrolling on behind it is
+                                    // wasted work and can advance chapters the reader cannot see. Pause even
+                                    // during the post-chapter spinner: its timer would otherwise resume the
+                                    // scroll behind the sheet.
+                                    resumeAfterHelp = isPlaying
+                                    if (resumeAfterHelp) onPlayPause()
+                                    showHelp = true
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
                                 Icon(
-                                    SharedReaderIcons.MusicNote,
-                                    contentDescription =
-                                        if (isMusicianMode) labels.disableMusicianMode else labels.enableMusicianMode,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = if (isMusicianMode) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                            IconButton(onClick = onInputModeToggle, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    Icons.Default.SwapHoriz,
-                                    contentDescription = labels.swapControls,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(onClick = { onCollapseChange(true) }, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    Icons.Default.ChevronRight,
-                                    contentDescription = labels.collapse,
+                                    Icons.Default.Info,
+                                    contentDescription = helpLabels.open,
                                     modifier = Modifier.size(18.dp),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -328,6 +415,54 @@ fun SharedMobileAutoScrollControls(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onScrollToTop != null) {
+                            IconButton(onClick = onScrollToTop, modifier = Modifier.size(48.dp)) {
+                                Icon(
+                                    Icons.Default.ArrowUpward,
+                                    contentDescription = labels.scrollToTop,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(onClick = onMusicianModeToggle, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                SharedReaderIcons.MusicNote,
+                                contentDescription =
+                                    if (isMusicianMode) labels.disableMusicianMode else labels.enableMusicianMode,
+                                modifier = Modifier.size(18.dp),
+                                tint = if (isMusicianMode) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        IconButton(onClick = onInputModeToggle, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                Icons.Default.SwapHoriz,
+                                contentDescription = labels.swapControls,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { onCollapseChange(true) }, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                Icons.Default.ChevronRight,
+                                contentDescription = labels.collapse,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -484,9 +619,62 @@ fun SharedMobileAutoScrollControls(
                             }
                         }
                     }
+
+                    if (chapterAdvance != null) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .toggleable(
+                                    value = chapterAdvance.enabled,
+                                    role = Role.Switch,
+                                    onValueChange = chapterAdvance.onEnabledChange,
+                                )
+                                .semantics(mergeDescendants = true) {}
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.SkipNext,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = labels.advanceChapters,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = chapterAdvance.enabled,
+                                onCheckedChange = null,
+                                modifier = Modifier.clearAndSetSemantics {}
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if (showHelp) {
+        SharedMobileAutoScrollHelpSheet(
+            labels = labels,
+            helpLabels = helpLabels,
+            showAutoAdvance = chapterAdvance != null,
+            onDismiss = {
+                showHelp = false
+                val shouldResume = resumeAfterHelp
+                resumeAfterHelp = false
+                if (shouldResume) onPlayPause()
+            }
+        )
     }
 }
 

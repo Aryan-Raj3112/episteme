@@ -34,6 +34,7 @@ import kotlin.math.min
 private const val AUTO_SCROLL_USE_SLIDER_KEY = "auto_scroll_use_slider"
 private const val AUTO_SCROLL_MIN_SPEED_KEY = "auto_scroll_min_speed"
 private const val AUTO_SCROLL_MAX_SPEED_KEY = "auto_scroll_max_speed"
+private const val AUTO_SCROLL_ADVANCE_CHAPTERS_KEY = "auto_scroll_advance_chapters"
 private const val PAGE_TURN_ANIMATION_KEY = "page_turn_animation_enabled"
 private const val TTS_MODE_KEY = "tts_mode"
 
@@ -273,6 +274,16 @@ internal fun saveAutoScrollUseSlider(context: Context, useSlider: Boolean) {
 internal fun loadAutoScrollUseSlider(context: Context): Boolean {
     val prefs = context.getSharedPreferences("reader_prefs", Context.MODE_PRIVATE)
     return prefs.getBoolean(AUTO_SCROLL_USE_SLIDER_KEY, false)
+}
+
+internal fun saveAutoScrollAdvanceChapters(context: Context, enabled: Boolean) {
+    val prefs = context.getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+    prefs.edit { putBoolean(AUTO_SCROLL_ADVANCE_CHAPTERS_KEY, enabled) }
+}
+
+internal fun loadAutoScrollAdvanceChapters(context: Context): Boolean {
+    val prefs = context.getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getBoolean(AUTO_SCROLL_ADVANCE_CHAPTERS_KEY, true)
 }
 
 internal fun saveTtsMode(context: Context, modeName: String) {

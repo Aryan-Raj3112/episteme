@@ -258,6 +258,7 @@ import com.aryan.reader.tts.splitTextIntoChunks
 import com.aryan.reader.withTtsReplacements
 import com.aryan.reader.shared.reader.ReaderJumpHistory
 import com.aryan.reader.shared.reader.SharedMediaOverlayProjection
+import com.aryan.reader.shared.ui.SharedMobileAutoScrollChapterAdvance
 import com.aryan.reader.shared.ui.SharedMobileEpubMediaOverlayBar
 import com.aryan.reader.shared.reader.mobileEpubChapterScrollFraction
 import com.aryan.reader.shared.reader.mobileEpubCharacterProgress
@@ -1216,6 +1217,7 @@ fun EpubReaderHost(
     val isMusicianModeState = remember { mutableStateOf(loadMusicianMode(context)) }
     var isMusicianMode by isMusicianModeState
     var autoScrollUseSlider by remember { mutableStateOf(loadAutoScrollUseSlider(context)) }
+    var autoScrollAdvanceChapters by remember { mutableStateOf(loadAutoScrollAdvanceChapters(context)) }
 
     var isKeepScreenOn by remember { mutableStateOf(loadKeepScreenOn(context)) }
 
@@ -5167,6 +5169,7 @@ fun EpubReaderHost(
                     initialScrollTargetForChapterState = initialScrollTargetForChapterState,
                     isAutoScrollModeActiveState = isAutoScrollModeActiveState,
                     isAutoScrollPlayingState = isAutoScrollPlayingState,
+                    autoScrollAdvanceChaptersState = rememberUpdatedState(autoScrollAdvanceChapters),
                     isChapterParsingState = isChapterParsingState,
                     isChapterReadyForBookmarkCheckState = isChapterReadyForBookmarkCheckState,
                     webViewContentRevisionState = webViewContentRevisionState,
@@ -6313,6 +6316,17 @@ fun EpubReaderHost(
                         },
                         isLocalMode = autoScroll.isAutoScrollLocal,
                         onLocalModeToggle = autoScroll::onToggleAutoScrollMode,
+                        chapterAdvance = if (isNativeVerticalMode) {
+                            null
+                        } else {
+                            SharedMobileAutoScrollChapterAdvance(
+                                enabled = autoScrollAdvanceChapters,
+                                onEnabledChange = { enabled ->
+                                    autoScrollAdvanceChapters = enabled
+                                    saveAutoScrollAdvanceChapters(context, enabled)
+                                }
+                            )
+                        },
                         onScrollToTop = {
                             if (isAutoScrollPlaying) {
                                 triggerAutoScrollTempPause(1000L)
@@ -6320,13 +6334,31 @@ fun EpubReaderHost(
                             scope.launch {
                                 if (isNativeVerticalMode) {
                                     val chapterIndex = currentNativeVerticalLocator()?.chapterIndex ?: currentChapterIndex
-                                    requestNativeVerticalLocatorScroll(
-                                        locator = Locator(chapterIndex, 0, 0),
-                                        fallbackPage = (paginator as? BookPaginator)?.findStableChapterStartPage(chapterIndex),
-                                        fallbackChapterIndex = chapterIndex
-                                    )
+                                    val chapterStartPage =
+                                        (paginator as? BookPaginator)?.findStableChapterStartPage(chapterIndex)
+                                    if (chapterStartPage != null) {
+                                        // A page request is the reliable path: the native reader resolves it
+                                        // against the rendered flow, while a locator request silently fails
+                                        // when the exact block has not been materialised yet.
+                                        verticalScrollRequests.nativeVerticalLocatorScrollRequest = null
+                                        verticalScrollRequests.nativeVerticalScrollRequest = chapterStartPage
+                                        currentChapterIndex = chapterIndex
+                                    } else {
+                                        requestNativeVerticalLocatorScroll(
+                                            locator = Locator(chapterIndex, 0, 0),
+                                            fallbackChapterIndex = chapterIndex
+                                        )
+                                    }
                                 } else {
-                                    webViewRefForTts?.evaluateJavascript("window.scrollTo({ top: 0, behavior: '${motionPolicy.webViewScrollBehavior()}' });", null)
+                                    val webView = webViewRefForTts
+                                    if (webView != null) {
+                                        webView.evaluateJavascript(
+                                            "javascript:window.scrollToChapterStart();",
+                                            null
+                                        )
+                                    } else {
+                                        Timber.w("Auto-scroll scroll-to-top ignored: WebView is not ready")
+                                    }
                                 }
                             }
                         },
