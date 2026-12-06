@@ -804,8 +804,8 @@ fun SharedMobileEpubReaderScreen(
     // Android parity (EpubReaderDrawer): the drawer's pager state is hoisted so the
     // last-viewed tab survives open/close cycles for this reading session; nothing
     // forces a tab when the drawer opens (the TOC tool just opens it).
-    // Sections mirror the Android drawer exactly: the text-tab list only appears when this reader
-    // actually owns tabs, and it always leads so switching tabs never means scrolling the tab row.
+    // Sections mirror the Android drawer exactly: chapters always lead and the text-tab list only
+    // appears when this reader actually owns tabs.
     val drawerSections = remember(textTabsEnabled, textTabs.isNotEmpty()) {
         epubDrawerSections(
             EpubDrawerCapabilities(

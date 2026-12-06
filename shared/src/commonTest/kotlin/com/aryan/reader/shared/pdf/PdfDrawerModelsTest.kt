@@ -8,8 +8,8 @@ class PdfDrawerModelsTest {
     fun `drawer follows Android benchmark order when tabs are available`() {
         assertEquals(
             listOf(
-                PdfDrawerSection.TABS,
                 PdfDrawerSection.CHAPTERS,
+                PdfDrawerSection.TABS,
                 PdfDrawerSection.BOOKMARKS,
                 PdfDrawerSection.HIGHLIGHTS,
                 PdfDrawerSection.PAGES,
