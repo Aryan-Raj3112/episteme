@@ -159,6 +159,7 @@ import com.aryan.reader.countWords
 import com.aryan.reader.data.CustomFontEntity
 import com.aryan.reader.epub.EpubBook
 import com.aryan.reader.epub.EpubChapter
+import com.aryan.reader.epub.EpubFragmentLookup
 import com.aryan.reader.epub.hasReadableExtractedContent
 import com.aryan.reader.epub.plainTextCharacterCount
 import com.aryan.reader.fetchAiDefinition
@@ -1360,23 +1361,41 @@ internal fun EpubReaderRenderSurfaces(
                                                         }
                                                     }
 
+                                                    // A Word TOC entry can sit in its own imported page while the
+                                                    // heading it names was split into another one, and an office
+                                                    // import gives no chapter a baseHref — so the link's path may
+                                                    // resolve to a page that does not define the anchor. The anchor
+                                                    // itself is the reliable identity there.
+                                                    val anchorTargetChapterIndex = fragmentPart?.let { fragment ->
+                                                        // Chapter HTML lives in files here; scanning them is disk work.
+                                                        withContext(Dispatchers.IO) {
+                                                            EpubFragmentLookup.findChapterIndexContainingAnchor(
+                                                                chapters = chapters,
+                                                                extractionBasePath = epubBook.extractionBasePath,
+                                                                anchor = fragment,
+                                                                preferredIndex = resolvedTargetChapterIndex.takeIf { it >= 0 } ?: targetChapterIndex,
+                                                            )
+                                                        }
+                                                    }
+                                                    val targetChapterForLink = anchorTargetChapterIndex ?: resolvedTargetChapterIndex
+
                                                     Timber.tag(TAG_LINK_NAV).d("InternalLinkClick -> url: $url")
                                                     Timber.tag(TAG_LINK_NAV).d("InternalLinkClick -> basePath: $basePath")
                                                     Timber.tag(TAG_LINK_NAV).d("InternalLinkClick -> relativeUrl: $relativeUrl")
                                                     Timber.tag(TAG_LINK_NAV).d("InternalLinkClick -> pathPart: $pathPart")
                                                     Timber.tag(TAG_LINK_NAV).d("InternalLinkClick -> decodedPath: $decodedPath")
                                                     Timber.tag(TAG_LINK_NAV).d("InternalLinkClick -> fragmentPart: $fragmentPart")
-                                                    Timber.tag(TAG_LINK_NAV).d("InternalLinkClick -> targetChapterIndex: $resolvedTargetChapterIndex (current is $currentChapterIndex)")
+                                                    Timber.tag(TAG_LINK_NAV).d("InternalLinkClick -> targetChapterIndex: $resolvedTargetChapterIndex (anchor is in $anchorTargetChapterIndex, current is $currentChapterIndex)")
 
-                                                    if (resolvedTargetChapterIndex != -1) {
-                                                        recordEpubJump(fragmentJumpLocator(resolvedTargetChapterIndex, fragmentPart, chapters.getOrNull(resolvedTargetChapterIndex)?.absPath ?: decodedPath))
-                                                        if (resolvedTargetChapterIndex != currentChapterIndex) {
-                                                            Timber.tag(TAG_LINK_NAV).d("[CHAPTER-NAV] source=INTERNAL_LINK, from=$currentChapterIndex, to=$resolvedTargetChapterIndex, fragment='$fragmentPart'")
+                                                    if (targetChapterForLink != -1) {
+                                                        recordEpubJump(fragmentJumpLocator(targetChapterForLink, fragmentPart, chapters.getOrNull(targetChapterForLink)?.absPath ?: decodedPath))
+                                                        if (targetChapterForLink != currentChapterIndex) {
+                                                            Timber.tag(TAG_LINK_NAV).d("[CHAPTER-NAV] source=INTERNAL_LINK, from=$currentChapterIndex, to=$targetChapterForLink, fragment='$fragmentPart'")
                                                             initialScrollTargetForChapter = null
                                                             fragmentToLoad = fragmentPart
                                                             currentScrollYPosition = 0
                                                             currentScrollHeightValue = 0
-                                                            currentChapterIndex = resolvedTargetChapterIndex
+                                                            currentChapterIndex = targetChapterForLink
                                                         } else {
                                                             Timber.tag(TAG_LINK_NAV).d("InternalLinkClick -> Target is current chapter. Evaluating JS for fragment.")
                                                             if (fragmentPart != null) {

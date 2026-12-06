@@ -330,6 +330,39 @@ class ContentStylerTest {
 
 
     @Test
+    fun `word toc link and bookmark survive styling as matching url and id annotations`() {
+        // The Word TOC shape: the entry is a plain fragment link in the contents page, and
+        // the destination is a zero-length anchor at the start of the heading it names.
+        val semanticBlocks = htmlToSemanticBlocks(
+            html = """<html><body>""" +
+                """<p><a href="#_Toc1001">1. Getting Started</a></p>""" +
+                """<h1><a id="_Toc1001"></a>1. Getting Started</h1>""" +
+                """</body></html>""",
+            cssRules = OptimizedCssRules(),
+            textStyle = TextStyle(fontSize = 16.sp, color = Color.Black),
+            chapterAbsPath = "page_1.html",
+            extractionBasePath = "",
+            density = Density(1f),
+            fontFamilyMap = emptyMap(),
+            constraints = androidx.compose.ui.unit.Constraints(maxWidth = 400, maxHeight = 800)
+        )
+
+        val blocks = styler().style(semanticBlocks).filterIsInstance<TextContentBlock>()
+        val link = blocks.single { block ->
+            block.content.getStringAnnotations("URL", 0, block.content.length)
+                .any { it.item.endsWith("#_Toc1001") }
+        }
+        assertEquals("1. Getting Started", link.content.text)
+
+        val heading = blocks.single { block ->
+            block.content.getStringAnnotations("ID", 0, block.content.length)
+                .any { it.item == "_Toc1001" }
+        }
+        assertTrue(heading is HeaderBlock)
+        assertEquals("1. Getting Started", heading.content.text)
+    }
+
+    @Test
     fun `html parser skips executable body nodes`() {
         val semanticBlocks = htmlToSemanticBlocks(
             html = """

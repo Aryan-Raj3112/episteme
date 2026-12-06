@@ -105,4 +105,28 @@ class SharedDocxDocumentParserTest {
         )
         assertTrue("""<img src="data:image/png;base64,QUJD" />""" in result.chapters.single().html)
     }
+
+    @Test
+    fun emitsAnchorsForWordBookmarksSoTocLinksResolve() {
+        // A Word TOC is `w:hyperlink w:anchor` pointing at `w:bookmarkStart`;
+        // without the anchor the rendered link has nowhere to go.
+        val documentXml = """
+            <w:document xmlns:w="urn:schemas">
+              <w:body>
+                <w:p><w:hyperlink w:anchor="_Toc1001"><w:r><w:t>Chapter One</w:t></w:r></w:hyperlink></w:p>
+                <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+                  <w:bookmarkStart w:id="0" w:name="_Toc1001"/>
+                  <w:r><w:t>Chapter One</w:t></w:r>
+                  <w:bookmarkEnd w:id="0"/>
+                </w:p>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+
+        val result = assertNotNull(SharedDocxDocumentParser.parse(documentXml))
+
+        assertTrue("""<a href="#_Toc1001">Chapter One</a>""" in result.chapters.first().html)
+        val heading = result.chapters.single { it.title == "Chapter One" }
+        assertTrue("""<a id="_Toc1001"></a>""" in heading.html)
+    }
 }

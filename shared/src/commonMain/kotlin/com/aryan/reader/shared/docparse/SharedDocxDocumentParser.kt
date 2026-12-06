@@ -236,6 +236,15 @@ internal object SharedDocxDocumentParser {
                     }
                     if (href != null) html.append("</a>")
                 }
+                // A Word bookmark is the destination of every `w:hyperlink w:anchor` — the
+                // shape a table of contents is made of. Emitting it as an anchor is what
+                // makes those links resolvable at all; mammoth does the same.
+                "bookmarkstart" -> {
+                    val name = node.attributeByLocalName("name")
+                    if (!name.isNullOrBlank()) {
+                        html.append("<a id=\"${name.escapeHtmlAttribute()}\"></a>")
+                    }
+                }
                 "drawing" -> {
                     val blip = node.firstDescendant("blip")
                     val relationshipId = blip?.attributeByLocalName("embed")
@@ -284,10 +293,12 @@ internal object SharedDocxDocumentParser {
         fun hasContent(): Boolean = html.isNotBlank()
 
         fun htmlText(): String {
-            // Heading sections are generated as exactly one element; strip tags for the TOC title.
+            // Heading sections are generated as exactly one element; strip inline markup
+            // (bookmark anchors, bold/italic runs) so a TOC title is the heading's text.
             return html.toString()
                 .substringAfter('>', "")
                 .substringBeforeLast('<', "")
+                .replace(Regex("<[^>]+>"), "")
                 .decodeEpubEntities()
                 .replace(Regex("\\s+"), " ")
                 .trim()

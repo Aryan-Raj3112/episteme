@@ -43,6 +43,22 @@ class SingleFileImporterSanitizeTest {
     }
 
     @Test
+    fun `sanitising keeps word toc link targets so taps can follow them`() {
+        // office_oxide and mammoth both render a Word TOC as a plain fragment link plus
+        // the bookmark as a zero-length anchor. The safelist must keep both, or a tap
+        // has nothing to resolve no matter what the readers do.
+        val html = """
+            <p><a href="#_Toc1001">1. Getting Started</a></p>
+            <h1><a id="_Toc1001"></a>1. Getting Started</h1>
+        """.trimIndent()
+
+        val cleaned = importer.sanitizeHtmlFragment(html)
+
+        assertTrue("toc link must survive", cleaned.contains("href=\"#_Toc1001\""))
+        assertTrue("bookmark target must survive", cleaned.contains("id=\"_Toc1001\""))
+    }
+
+    @Test
     fun `sanitising does not serialise and re-parse the body`() {
         val source = sourceFile("com/aryan/reader/epub/SingleFileImporter.kt").readText()
         val body = source.substringAfter("internal fun sanitizeHtmlFragment")

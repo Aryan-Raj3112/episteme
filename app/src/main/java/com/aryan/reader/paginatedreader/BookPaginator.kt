@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.isSpecified
 import com.aryan.reader.shared.SearchResult
 import com.aryan.reader.applyBookReplacementsToHtmlDocument
 import com.aryan.reader.epub.EpubChapter
+import com.aryan.reader.epub.EpubFragmentLookup
 import com.aryan.reader.epub.contentFilePath
 import com.aryan.reader.epub.plainTextCharacterCount
 import com.aryan.reader.paginatedreader.data.BookCacheDao
@@ -1801,15 +1802,8 @@ class BookPaginator(
     suspend fun findStablePageForHref(currentChapterAbsPath: String, href: String): Int? = withContext(Dispatchers.IO) {
         Timber.i("Navigating to href: '$href' from chapter: '$currentChapterAbsPath'")
 
-        val (targetChapterPath, anchor) = resolveHref(currentChapterAbsPath, href)
-        if (targetChapterPath == null) {
+        val (targetChapterIndex, anchor) = resolveChapterAndAnchorForHref(currentChapterAbsPath, href) ?: run {
             Timber.w("Could not resolve href '$href' to a valid chapter path.")
-            return@withContext null
-        }
-
-        val targetChapterIndex = chapters.indexOfFirst { it.absPath == targetChapterPath }
-        if (targetChapterIndex == -1) {
-            Timber.w("Could not find chapter for path: $targetChapterPath")
             return@withContext null
         }
 
@@ -1817,19 +1811,40 @@ class BookPaginator(
     }
 
     suspend fun findStableLocatorForHref(currentChapterAbsPath: String, href: String): Locator? = withContext(Dispatchers.IO) {
-        val (targetChapterPath, anchor) = resolveHref(currentChapterAbsPath, href)
-        if (targetChapterPath == null) {
+        val (targetChapterIndex, anchor) = resolveChapterAndAnchorForHref(currentChapterAbsPath, href) ?: run {
             Timber.w("Could not resolve href '$href' to a valid chapter path.")
             return@withContext null
         }
 
-        val targetChapterIndex = chapters.indexOfFirst { it.absPath == targetChapterPath }
-        if (targetChapterIndex == -1) {
-            Timber.w("Could not find chapter for path: $targetChapterPath")
-            return@withContext null
-        }
-
         findStableLocatorForAnchor(targetChapterIndex, anchor)
+    }
+
+    /**
+     * The chapter an href lands in, plus its anchor.
+     *
+     * The path is a hint, not the destination: a Word TOC page and the headings it points
+     * at become separate chapters, and office imports give no page a `baseHref` at all. When
+     * the path's chapter does not define the anchor (or the path matches no chapter), the
+     * anchor identifies the right chapter by itself.
+     */
+    private fun resolveChapterAndAnchorForHref(
+        currentChapterAbsPath: String,
+        href: String,
+    ): Pair<Int, String?>? {
+        val (targetChapterPath, anchor) = resolveHref(currentChapterAbsPath, href)
+        val pathChapterIndex = targetChapterPath
+            ?.let { path -> chapters.indexOfFirst { it.absPath == path } }
+            ?.takeIf { it >= 0 }
+        val anchorChapterIndex = anchor?.let { value ->
+            EpubFragmentLookup.findChapterIndexContainingAnchor(
+                chapters = chapters,
+                extractionBasePath = extractionBasePath,
+                anchor = value,
+                preferredIndex = pathChapterIndex,
+            )
+        }
+        val chapterIndex = anchorChapterIndex ?: pathChapterIndex ?: return null
+        return chapterIndex to anchor
     }
 
     /**

@@ -2882,7 +2882,7 @@ fun SharedMobileEpubReaderScreen(
                                         } else if (link.href.isExternalEpubLink()) {
                                             pendingExternalLink = link.href
                                         } else {
-                                            loadedBook.locatorForLink(link.href, sourceHref, pages)?.let { (locator, fragment) ->
+                                            loadedBook.locatorForLink(link.href, sourceHref, pages, ownerChapterIndex = sourceChapter)?.let { (locator, fragment) ->
                                                 recordJumpAndNavigate(locator, fragment)
                                             }
                                         }
@@ -3012,7 +3012,7 @@ fun SharedMobileEpubReaderScreen(
                                 } else if (link.href.isExternalEpubLink()) {
                                     pendingExternalLink = link.href
                                 } else {
-                                    loadedBook.locatorForLink(link.href, sourceHref, pages)?.let { (locator, fragment) ->
+                                    loadedBook.locatorForLink(link.href, sourceHref, pages, ownerChapterIndex = sourceChapter)?.let { (locator, fragment) ->
                                         recordJumpAndNavigate(locator, fragment)
                                     }
                                 }
@@ -3380,7 +3380,12 @@ fun SharedMobileEpubReaderScreen(
                                         } else if (link.href.isExternalEpubLink()) {
                                             pendingExternalLink = link.href
                                         } else {
-                                            loadedBook.locatorForLink(link.href, link.chapterHref, pages)?.let { (locator, fragment) ->
+                                            loadedBook.locatorForLink(
+                                                link.href,
+                                                link.chapterHref,
+                                                pages,
+                                                ownerChapterIndex = currentChapterIndex,
+                                            )?.let { (locator, fragment) ->
                                                 recordJumpAndNavigate(locator, fragment)
                                             }
                                         }

@@ -13,6 +13,7 @@ import com.aryan.reader.shared.docparse.SharedFb2DocumentParser
 import com.aryan.reader.shared.docparse.SharedMarkdownConverter
 import com.aryan.reader.shared.docparse.SharedOdtDocumentParser
 import com.aryan.reader.shared.docparse.SharedOfficeHtmlChapters
+import com.aryan.reader.shared.docparse.SharedOfficeHtmlLinks
 import com.aryan.reader.shared.office.SharedOfficeOxide
 import com.aryan.reader.shared.sharedDocumentMetadataArchivePath
 import com.aryan.reader.shared.mobi.MOBI_ENCRYPTION_NONE
@@ -1346,6 +1347,13 @@ private fun loadIosDocxChaptersViaOxide(
     // below resolves them through document.xml.rels — so a render without
     // <img> for a package that holds raster art defers to the parser.
     if (!html.contains("<img") && archive.hasIosDocxRasterMedia()) {
+        return null
+    }
+    // Second gate, same reason: office_oxide renders a Word TOC's w:hyperlink
+    // w:anchor as href="#bookmark" but never parses w:bookmarkStart, so the links
+    // have no destination. The parser below emits `<a id>` for bookmarks, which
+    // keeps every TOC tap working.
+    if (SharedOfficeHtmlLinks.unresolvedFragmentTargets(html).isNotEmpty()) {
         return null
     }
     val chapters = SharedOfficeHtmlChapters.split(html)
