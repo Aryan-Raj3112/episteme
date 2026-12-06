@@ -611,18 +611,29 @@ internal fun PdfPageComposable(
     val latestInputScale by rememberUpdatedState(inputScale)
 
     val screenToContentCoordinates: (Offset) -> Offset = { screenOffset ->
-        val screenCenter = Offset(canvasWidthPx.floatValue / 2f, canvasHeightPx.floatValue / 2f)
-        val pCanvas = ((screenOffset - inputOffset - screenCenter) / inputScale) + screenCenter
-        val contentOffset = pCanvas - Offset(centeringOffsetX, centeringOffsetY)
-        contentOffset
+        pdfPageScreenToContentPoint(
+            screen = screenOffset,
+            canvasWidth = canvasWidthPx.floatValue,
+            canvasHeight = canvasHeightPx.floatValue,
+            pageCentering = Offset(centeringOffsetX, centeringOffsetY),
+            cameraScale = inputScale,
+            cameraOffset = inputOffset,
+        )
     }
 
     val contentToScreenCoordinates: (Offset) -> Offset = { contentOffset ->
-        val pCanvas = contentOffset + Offset(centeringOffsetX, centeringOffsetY)
-        val screenCenter = Offset(canvasWidthPx.floatValue / 2f, canvasHeightPx.floatValue / 2f)
-        val screenOffset = (pCanvas - screenCenter) * inputScale + screenCenter + inputOffset
-        screenOffset
+        pdfPageContentToScreenPoint(
+            content = contentOffset,
+            canvasWidth = canvasWidthPx.floatValue,
+            canvasHeight = canvasHeightPx.floatValue,
+            pageCentering = Offset(centeringOffsetX, centeringOffsetY),
+            cameraScale = inputScale,
+            cameraOffset = inputOffset,
+        )
     }
+    // Call the delegate inside the gesture loop. Copying it into a local first
+    // freezes the camera at detector start and makes zoomed pagination ink land
+    // under an old scale/offset.
     val latestScreenToContentCoordinates by rememberUpdatedState(screenToContentCoordinates)
     // Live mirrors for the ink gesture detector. It must not be keyed on these:
     // a restart mid-stroke (the page bitmap settling on a large document, the
@@ -3465,7 +3476,6 @@ internal fun PdfPageComposable(
                 // else a stroke can race with is read live (see
                 // latestBitmapWidthPx / latestIsScrolling), because a restart
                 // here would drop the tail of the stroke that was in flight.
-                val latestToContent = latestScreenToContentCoordinates
 
                 val ownsDrawingTool = isEditMode &&
                     selectedTool != InkType.TEXT &&
@@ -3480,7 +3490,12 @@ internal fun PdfPageComposable(
                     val widthPx = latestBitmapWidthPx
                     val heightPx = latestBitmapHeightPx
                     if (widthPx <= 0 || heightPx <= 0) return null
-                    val contentPos = latestToContent(screenOffset)
+                    // Read the up-to-date state per sample, not when this
+                    // pointerInput block starts: after a zoom/pan the page is
+                    // drawn with the new camera while a captured lambda would
+                    // still map through the old one. The detector must not be
+                    // restarted here, or a stroke in flight loses its tail.
+                    val contentPos = latestScreenToContentCoordinates(screenOffset)
                     return PdfPoint(
                         x = (contentPos.x / widthPx).coerceIn(0f, 1f),
                         y = (contentPos.y / heightPx).coerceIn(0f, 1f),
