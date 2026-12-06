@@ -240,9 +240,6 @@ fun UnifiedLibraryScreen(
     var pendingAnnotationExportText by remember { mutableStateOf<String?>(null) }
     var showAnnotationExportFormatDialogFor by remember { mutableStateOf<RecentFileItem?>(null) }
     var showAudiobookAddSheet by rememberSaveable { mutableStateOf(false) }
-    var showTtsBookPicker by rememberSaveable {
-        mutableStateOf(false)
-    }
     var audiobookPlayerItem by remember { mutableStateOf<AudiobookUiItem?>(null) }
     // Shelf CRUD moved here from the retired Library screen: rename, delete, add books,
     // and remove-from-shelf are driven off the ViewModel's shelf dialogs so both the
@@ -1084,42 +1081,8 @@ fun UnifiedLibraryScreen(
                 showAudiobookAddSheet = false
                 launchDocumentPicker { audiobookFolderPicker.launch(null) }
             },
-            onChooseTtsBook = {
-                showAudiobookAddSheet = false
-                showTtsBookPicker = true
-            },
             onDismiss = {
                 showAudiobookAddSheet = false
-            }
-        )
-    }
-    if (showTtsBookPicker) {
-        TtsBookPickerSheet(
-            books = uiState.rawLibraryFiles,
-            onBookSelected = { book ->
-                showTtsBookPicker = false
-
-                val shouldStart =
-                    shouldAutoStartTtsAudiobook(
-                        book.bookId,
-                        ttsPlayback
-                    )
-
-                if (shouldStart) {
-                    viewModel.ttsController.connect()
-                }
-
-                audiobookPlayerItem =
-                    book.toTtsAudiobookUiItem(
-                        bookTtsProgress.firstOrNull {
-                            it.bookId == book.bookId
-                        }
-                    ).copy(
-                        autoStart = shouldStart
-                    )
-            },
-            onDismiss = {
-                showTtsBookPicker = false
             }
         )
     }

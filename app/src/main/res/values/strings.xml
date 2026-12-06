@@ -177,7 +177,7 @@
     <string name="audiobooks_no_ebooks">Add a book to listen with TTS</string>
     <string name="audiobooks_no_ebooks_desc">Supported ebooks will appear here automatically.</string>
     <string name="audiobooks_add">Add audiobook</string>
-    <string name="audiobooks_add_preview_desc">Choose an audiobook file. Multi-file books and folders will be added next.</string>
+    <string name="audiobooks_add_preview_desc">Choose audiobook files or import a folder.</string>
     <string name="audiobooks_coming_later">Multi-file grouping is coming in the next step.</string>
     <!-- Success banner after audiobook import. %1$s = the audiobook title. Example: "Imported The Hobbit". -->
     <string name="audiobooks_imported">Imported %1$s</string>

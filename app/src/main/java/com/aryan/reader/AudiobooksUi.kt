@@ -565,34 +565,12 @@ private fun AudiobookContinueCard(
 internal fun AudiobookAddSheet(
     onChooseFiles: () -> Unit,
     onChooseFolder: () -> Unit,
-    onDismiss: () -> Unit,
-    onChooseTtsBook: (() -> Unit)? = null
+    onDismiss: () -> Unit
 ) {
     com.aryan.reader.shared.ui.SharedMobileAudiobookAddSheet(
         onChooseFiles = onChooseFiles,
         onChooseFolder = onChooseFolder,
         onDismiss = onDismiss,
-        onChooseTtsBook = onChooseTtsBook,
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun TtsBookPickerSheet(
-    books: List<RecentFileItem>,
-    onBookSelected: (RecentFileItem) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val booksById = remember(books) { books.associateBy(RecentFileItem::bookId) }
-    com.aryan.reader.shared.ui.SharedMobileTtsBookPickerSheet(
-        books = remember(books) { books.map(RecentFileItem::toSharedBookItem) },
-        onBookSelected = { sharedBook -> booksById[sharedBook.id]?.let(onBookSelected) },
-        onDismiss = onDismiss,
-        coverContent = { sharedBook, modifier ->
-            booksById[sharedBook.id]?.let { book ->
-                ThemedBookCover(item = book, modifier = modifier, contentDescription = book.cardTitle())
-            }
-        },
     )
 }
 

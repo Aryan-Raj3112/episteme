@@ -138,7 +138,6 @@ fun SharedMobileAudiobookAddSheet(
     onChooseFiles: () -> Unit,
     onChooseFolder: () -> Unit,
     onDismiss: () -> Unit,
-    onChooseTtsBook: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -149,18 +148,10 @@ fun SharedMobileAudiobookAddSheet(
         ) {
             Text(readerString("listen_add", "Add"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
-                readerString("audiobooks_add_preview_desc", "Add an audiobook or listen to a library book with text-to-speech"),
+                readerString("audiobooks_add_preview_desc", "Choose audiobook files or import a folder"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 16.dp),
             )
-            onChooseTtsBook?.let { chooseTtsBook ->
-                SharedMobileAudiobookAddChoice(
-                    icon = Icons.Default.Book,
-                    title = readerString("listen_choose_tts_book", "Choose a book for TTS"),
-                    description = readerString("listen_choose_tts_book_desc", "Pick a supported book from your library and start listening"),
-                    onClick = chooseTtsBook,
-                )
-            }
             SharedMobileAudiobookAddChoice(
                 icon = Icons.AutoMirrored.Filled.VolumeUp,
                 title = readerString("audiobooks_add_files", "Choose audiobook files"),

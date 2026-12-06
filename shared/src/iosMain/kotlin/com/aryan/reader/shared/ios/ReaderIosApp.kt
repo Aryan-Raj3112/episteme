@@ -352,7 +352,6 @@ import com.aryan.reader.shared.ui.SharedMobileLibraryScreen
 import com.aryan.reader.shared.ui.SharedMobileTagSheet
 import com.aryan.reader.shared.ui.SharedMobileUnifiedLibraryScreen
 import com.aryan.reader.shared.ui.SharedMobileUnifiedLibraryActions
-import com.aryan.reader.shared.ui.SharedMobileTtsBookPickerSheet
 import com.aryan.reader.shared.ui.SharedMobileBookCover
 import com.aryan.reader.shared.ui.BookCoverImageCache
 import com.aryan.reader.shared.ui.MobileAppDrawerCapabilities
@@ -4274,7 +4273,6 @@ private fun ReaderIosApp(
     // Android benchmark (AudiobooksUi): the audiobook player sheet exposes "TTS Voice Settings",
     // which opens the same voice settings as the reader but with Listen's own voice choice.
     var showListenTtsVoiceSettings by remember { mutableStateOf(false) }
-    var showIosTtsBookPicker by remember { mutableStateOf(false) }
     val settingsTts = rememberSharedMobileEpubLocalTts()
     val listenTtsAdapter = remember(ttsListenController) { IosListenLocalTtsAdapter(ttsListenController) }
     var showDictionarySettingsSheet by remember { mutableStateOf(false) }
@@ -7019,32 +7017,6 @@ private fun ReaderIosApp(
                     trace = { iosTtsListenLog("ttsSettings. $it") },
                 )
             }
-            if (showIosTtsBookPicker) {
-                SharedMobileTtsBookPickerSheet(
-                    books = state.rawLibraryBooks,
-                    onBookSelected = { book ->
-                        showIosTtsBookPicker = false
-                        listeningArbiter.onListenSessionStarting()
-                        ttsListenController.start(
-                            book = book,
-                            policy = SharedTtsListenStartPolicy.RESUME,
-                            chapterIndex = null,
-                            replacements = state.readerTtsReplacementPreferences,
-                        )
-                    },
-                    onDismiss = { showIosTtsBookPicker = false },
-                    coverContent = { book, coverModifier ->
-                        SharedMobileBookCover(
-                            book = book,
-                            selected = false,
-                            pinned = false,
-                            onTogglePinned = {},
-                            modifier = coverModifier,
-                            compact = true,
-                        )
-                    },
-                )
-            }
             activeReaderBook?.let { book ->
                 // Touch-deadness correlation (auto-open after app restart vs
                 // manual open): launchedWith is the book the app restored at
@@ -8180,7 +8152,6 @@ private fun ReaderIosApp(
                                     // sheet still exposes the dedicated action;
                                     // the host can specialize its scan later.
                                     onAddAudiobookFolder = onImportAudiobookFolder,
-                                    onChooseTtsBook = { showIosTtsBookPicker = true },
                                     onAddFolder = onImportFolder,
                                     onScanFolders = ::refreshFolders,
                                     onSyncFolderMetadata = ::refreshFolders,

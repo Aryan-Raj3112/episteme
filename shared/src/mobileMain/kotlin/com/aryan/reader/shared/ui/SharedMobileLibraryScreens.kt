@@ -256,7 +256,6 @@ fun SharedMobileUnifiedLibraryScreen(
     onAddAudiobookFile: (() -> Unit)? = null,
     onAddAudiobookMultiple: (() -> Unit)? = null,
     onAddAudiobookFolder: (() -> Unit)? = null,
-    onChooseTtsBook: (() -> Unit)? = null,
     selectionCapabilities: SharedMobileUnifiedLibrarySelectionCapabilities =
         SharedMobileUnifiedLibrarySelectionCapabilities(),
     selectionActions: SharedMobileUnifiedLibraryActions? = null,
@@ -1227,12 +1226,6 @@ fun SharedMobileUnifiedLibraryScreen(
             onChooseFolder = {
                 showAudiobookAddSheet = false
                 (onAddAudiobookFolder ?: onImportBooks)()
-            },
-            onChooseTtsBook = onChooseTtsBook?.let { choose ->
-                {
-                    showAudiobookAddSheet = false
-                    choose()
-                }
             },
             onDismiss = { showAudiobookAddSheet = false },
         )
