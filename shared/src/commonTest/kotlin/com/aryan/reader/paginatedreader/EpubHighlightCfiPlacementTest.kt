@@ -79,7 +79,7 @@ class EpubHighlightCfiPlacementTest {
     }
 
     @Test
-    fun `a cfi that names only the block searches that block, not the chapter`() {
+    fun `a cfi that names only the block searches that block not the chapter`() {
         val index = index(
             paragraph(0, "without one"),
             paragraph(1, "without two"),
@@ -119,7 +119,7 @@ class EpubHighlightCfiPlacementTest {
     }
 
     @Test
-    fun `a selection reports offsets the page can hold, the stored ones belong to the block`() {
+    fun `a selection reports offsets the page can hold and the stored ones belong to the block`() {
         val text = "0123456789".repeat(6)
         val index = index(paragraph(0, text))
 
