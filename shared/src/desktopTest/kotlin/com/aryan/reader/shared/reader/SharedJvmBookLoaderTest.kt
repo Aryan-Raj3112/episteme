@@ -105,8 +105,8 @@ class SharedJvmBookLoaderTest {
 
         val book = SharedJvmBookLoader.load(file, FileType.DOCX)
 
-        // Headings split chapters exactly like the iOS parser fallback.
-        assertEquals(listOf("Part One", "Chapter 2"), book.chapters.map { it.title })
+        // The shared outline chapters at the top-level heading and keeps the body with it.
+        assertEquals(listOf("Part One"), book.chapters.map { it.title })
         val html = book.chapters.joinToString("\n") { it.htmlContent }
         assertTrue("<li>first</li>" in html)
         assertTrue("CellA" in html)
