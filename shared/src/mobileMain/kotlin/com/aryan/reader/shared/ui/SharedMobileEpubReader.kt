@@ -129,6 +129,7 @@ import com.aryan.reader.shared.withoutMatchingReaderBookmarks
 import com.aryan.reader.shared.readerLifecycleAction
 import com.aryan.reader.shared.readerAutoScrollPixelsPerSecond
 import com.aryan.reader.shared.readerAutoScrollBoundaryAction
+import com.aryan.reader.shared.readerAutoScrollManualStartAdvancesChapter
 import com.aryan.reader.shared.migrateLegacyIosReaderAutoScrollSpeed
 import com.aryan.reader.shared.migrateAndroidEpubFormatSettings
 import com.aryan.reader.shared.shouldFollowReaderTtsChunk
@@ -771,6 +772,7 @@ fun SharedMobileEpubReaderScreen(
     var autoScrollCollapsed by remember(book.id) { mutableStateOf(false) }
     var autoScrollTemporarilyPaused by remember(book.id) { mutableStateOf(false) }
     var autoScrollPauseRequestId by remember(book.id) { mutableLongStateOf(0L) }
+    var autoScrollStoppedAtChapterEnd by remember(book.id) { mutableStateOf(false) }
     var autoScrollIsLocal by remember(book.id) { mutableStateOf(book.readerAutoScrollIsLocal) }
     var useNativeVerticalRenderer by remember(book.id) { mutableStateOf(initialUseNativeVerticalRenderer) }
     val nativeVerticalScrollController = remember(book.id) { SharedNativeVerticalScrollController() }
@@ -1428,6 +1430,7 @@ fun SharedMobileEpubReaderScreen(
         fragment: String? = null,
         detachFromTts: Boolean = true,
     ) {
+        autoScrollStoppedAtChapterEnd = false
         clearRestoreAnchor("explicit_navigate")
         if (detachFromTts) detachVerticalReaderFromTts()
         val epub = loadedBook
@@ -1570,6 +1573,7 @@ fun SharedMobileEpubReaderScreen(
 
     fun navigateChapter(direction: Int) {
         val epub = loadedBook ?: return
+        autoScrollStoppedAtChapterEnd = false
         clearRestoreAnchor("chapter_turn")
         val targetChapterIndex = (currentChapterIndex + direction).coerceIn(0, epub.chapters.lastIndex)
         if (targetChapterIndex == currentChapterIndex) return
@@ -3224,6 +3228,7 @@ fun SharedMobileEpubReaderScreen(
                                         // is the user's now, so stop dropping reports
                                         // below the restore anchor. Autoscroll is
                                         // JS-driven and never posts this.
+                                        autoScrollStoppedAtChapterEnd = false
                                         clearRestoreAnchor("user_drag")
                                         temporarilyPauseAutoScroll(300L)
                                     }
@@ -3342,6 +3347,13 @@ fun SharedMobileEpubReaderScreen(
                                                 autoScroll = false
                                                 autoScrollTemporarilyPaused = false
                                                 autoScrollPauseRequestId++
+                                                autoScrollStoppedAtChapterEnd =
+                                                    !autoScrollAdvanceChapters &&
+                                                    readerAutoScrollManualStartAdvancesChapter(
+                                                        atChapterEnd = true,
+                                                        currentChapterIndex = currentChapterIndex,
+                                                        chapterCount = loadedBook.chapters.size,
+                                                    )
                                             }
                                         }
                                     }
@@ -3906,7 +3918,15 @@ fun SharedMobileEpubReaderScreen(
                                 autoScroll = false
                                 autoScrollTemporarilyPaused = false
                                 autoScrollPauseRequestId++
+                                autoScrollStoppedAtChapterEnd = false
                             } else {
+                                val shouldAdvance = readerAutoScrollManualStartAdvancesChapter(
+                                    atChapterEnd = autoScrollStoppedAtChapterEnd,
+                                    currentChapterIndex = currentChapterIndex,
+                                    chapterCount = loadedBook?.chapters?.size ?: 0,
+                                )
+                                autoScrollStoppedAtChapterEnd = false
+                                if (shouldAdvance) navigateChapter(1)
                                 autoScroll = true
                                 autoScrollTemporarilyPaused = false
                             }
@@ -3980,6 +4000,7 @@ fun SharedMobileEpubReaderScreen(
                             autoScroll = false
                             autoScrollModeActive = false
                             autoScrollTemporarilyPaused = false
+                            autoScrollStoppedAtChapterEnd = false
                             // Android parity (AutoScrollControls onClose):
                             // closing the overlay restores the chrome.
                             showChrome = true

@@ -246,6 +246,7 @@ import com.aryan.reader.shared.ReaderTtsReplacementPreferences
 import com.aryan.reader.shared.ReaderLocator as SharedReaderLocator
 import com.aryan.reader.shared.EpubBlockPosition
 import com.aryan.reader.shared.EpubVisibleTextRange
+import com.aryan.reader.shared.readerAutoScrollManualStartAdvancesChapter
 import com.aryan.reader.shared.findEpubBookmarkForLocation
 import com.aryan.reader.tts.SpeakerSamplePlayer
 import com.aryan.reader.tts.TtsPlaybackManager
@@ -1255,6 +1256,24 @@ fun EpubReaderHost(
                 @Suppress("KotlinConstantConditions") updateAutoScrollState(isAutoScrollPlaying, autoScroll.autoScrollSpeed)
             }
         }
+    }
+
+    fun advanceToNextChapterForManualAutoScrollStart() {
+        // Only the explicit off state creates the dead end this recovers from;
+        // leaving automatic advance on keeps the existing JS boundary path.
+        if (isNativeVerticalMode || autoScrollAdvanceChapters) return
+        val atChapterEnd = currentClientHeightValue > 0 &&
+            currentScrollHeightValue > 0 &&
+            currentScrollYPosition + currentClientHeightValue >= currentScrollHeightValue - 2
+        if (!readerAutoScrollManualStartAdvancesChapter(atChapterEnd, currentChapterIndex, chapters.size)) {
+            return
+        }
+        Timber.d("Screen: Manual auto-scroll start at chapter end; moving to next chapter.")
+        initialScrollTargetForChapter = ChapterScrollPosition.START
+        currentScrollYPosition = 0
+        currentScrollHeightValue = 0
+        currentChapterIndex++
+        isAutoScrollTempPaused = false
     }
 
     LaunchedEffect(isAutoScrollModeActive, isAutoScrollPlaying, autoScroll.autoScrollSpeed, isAutoScrollTempPaused, isNativeVerticalMode) {
@@ -6008,6 +6027,7 @@ fun EpubReaderHost(
                         saveVolumeScrollSetting(context, enabled)
                     },
                     onStartAutoScroll = {
+                        advanceToNextChapterForManualAutoScrollStart()
                         isAutoScrollModeActive = true
                         isAutoScrollPlaying = true
                         showBars = !isMusicianMode
@@ -6251,6 +6271,7 @@ fun EpubReaderHost(
                                 isAutoScrollTempPaused = false
                                 autoScrollResumeJob.value?.cancel()
                             } else {
+                                advanceToNextChapterForManualAutoScrollStart()
                                 isAutoScrollPlaying = true
                                 isAutoScrollTempPaused = false
                             }
