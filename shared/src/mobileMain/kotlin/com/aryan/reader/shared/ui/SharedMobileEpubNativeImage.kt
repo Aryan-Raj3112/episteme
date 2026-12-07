@@ -17,7 +17,9 @@ import com.aryan.reader.shared.reader.parseSharedEpubResourceUrl
 import com.aryan.reader.shared.reader.resolveSharedEpubResourceBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -28,25 +30,52 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  * hundreds of megabytes.
  */
 private object SharedMobileEpubNativeImageLoader {
+    private const val MaxConcurrentDecodes = 2
+
     private val cache = SharedReaderImageBitmapCache()
+    private val decodePermits = Semaphore(MaxConcurrentDecodes)
+
+    /**
+     * Serializes work for the same path. A reader page can be recomposed (and
+     * re-launched) while its first decode is still running; without this, both
+     * callers read and decode the same bytes and only one result survives.
+     *
+     * Entries are kept for the process lifetime. There is one small mutex per
+     * image path, which is bounded by the number of images a session opens.
+     */
+    private val locksMutex = Mutex()
+    private val pathLocks = mutableMapOf<Int, Mutex>()
 
     fun peek(path: String, targetDimensionPx: Int): ImageBitmap? =
         cache.peek(path, targetDimensionPx)
 
     suspend fun load(path: String, targetDimensionPx: Int): ImageBitmap? {
         cache.peek(path, targetDimensionPx)?.let { return it }
-        val source = SharedMobileEpubNativeImageSource.from(path) ?: return null
-        val bytes = withContext(Dispatchers.Default) { source.readBytes() } ?: return null
-        val bitmap = withContext(Dispatchers.Default) {
-            decodeSharedMobileEpubImage(
-                bytes = bytes,
-                isSvg = source.isSvg,
-                targetDimensionPx = targetDimensionPx,
-            )
-        } ?: return null
-        cache.put(path, bitmap, targetDimensionPx)
-        return bitmap
+        // Hash collisions only serialize unrelated decodes; they can never return
+        // the wrong bitmap because the cache itself is keyed by the full path.
+        val pathLock = pathLocks.forPath(path.hashCode())
+        return pathLock.withLock {
+            // Another caller may have completed the decode while this one waited.
+            cache.peek(path, targetDimensionPx)?.let { return@withLock it }
+            val source = SharedMobileEpubNativeImageSource.from(path) ?: return@withLock null
+            val bitmap = decodePermits.withPermit {
+                val bytes = withContext(Dispatchers.Default) { source.readBytes() }
+                    ?: return@withPermit null
+                withContext(Dispatchers.Default) {
+                    decodeSharedMobileEpubImage(
+                        bytes = bytes,
+                        isSvg = source.isSvg,
+                        targetDimensionPx = targetDimensionPx,
+                    )
+                }
+            } ?: return@withLock null
+            cache.put(path, bitmap, targetDimensionPx)
+            bitmap
+        }
     }
+
+    private suspend fun MutableMap<Int, Mutex>.forPath(pathHash: Int): Mutex =
+        locksMutex.withLock { getOrPut(pathHash) { Mutex() } }
 }
 
 internal expect suspend fun decodeSharedMobileEpubImage(
