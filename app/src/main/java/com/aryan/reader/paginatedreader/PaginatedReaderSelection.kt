@@ -86,6 +86,7 @@ import com.aryan.reader.shared.normalizeReaderHref
 import com.aryan.reader.shared.reader.SharedPlaybackFragment
 import com.aryan.reader.shared.reader.paintOnlyColorOverlayText
 import com.aryan.reader.shared.reader.sharedHeadingFontScale
+import com.aryan.reader.shared.reader.sharedNativeImageBaseWidthPx
 import com.aryan.reader.shared.reader.withPlaybackFragmentBackground
 import com.aryan.reader.shared.reader.withoutForegroundColorSpans
 import kotlinx.coroutines.flow.filter
@@ -1681,13 +1682,11 @@ internal fun computeImageRenderSizePx(
     }
 
     val aspectRatio = intrinsicHeight / intrinsicWidth
-    val baseWidth = with(density) {
-        if (block.style.width.isSpecified && block.style.width > 0.dp) {
-            block.style.width.toPx()
-        } else {
-            intrinsicImageWidthPx(intrinsicWidth, density, maxWidthPx)
-        }
-    }
+    // Same base width the paginator measures with (`sharedNativeImageBaseWidthPx`):
+    // a width the book declared for this image is its size, otherwise the image's
+    // own size capped at the measure. Keep the two in lockstep or an image is
+    // measured into one box and drawn into another.
+    val baseWidth = sharedNativeImageBaseWidthPx(intrinsicWidth, block.style, density, maxWidthPx)
 
     var scaledWidth = baseWidth * imageSizeMultiplier
     if (block.style.maxWidth.isSpecified && block.style.maxWidth > 0.dp) {

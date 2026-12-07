@@ -21,20 +21,47 @@ private val blockTagsWithAlign = listOf(
 )
 
 /**
- * The sanitizer for HTML imports. `align` is allowlisted only on block elements:
- * `style` stays forbidden, so document fonts and colours can never leak into the
- * reader's own typography — only the alignment survives.
- */
+ * The safelist every HTML import is cleaned with (HTML, DOCX, Markdown, Text).
+ * colours can never leak into the reader's own typography. `role` survives on the note
 internal fun buildHtmlImportSafelist(): Safelist {
     val safelist = Safelist.relaxed()
         .addTags("article", "aside", "details", "div", "figcaption", "figure", "footer", "header", "main", "section", "summary")
         .addAttributes(":all", "class", "dir", "id", "lang", "title")
         .addAttributes("a", "name", "target")
-        .addProtocols("a", "href", "http", "https", "mailto", "tel", "#")
         .addProtocols("img", "src", "http", "https", "data", "file", "content")
-    blockTagsWithAlign.forEach { tag -> safelist.addAttributes(tag, "align") }
-    return safelist
+    blockTagsWithAlign.forEach { tag -> safelist.addAttributes(tag, "align", htmlImportNoIndentAttribute) }
 }
+
+/**
+ * Spelling of `text-indent: 0` in common book CSS. The reader honors an author's "no
+ * indentation" rule over its own indent setting, so it must survive sanitization.
+ */
+private val htmlImportNoIndentValues = setOf(
+    "0", "0em", "0rem", "0px", "0pt", "0%", "0pc", "0ex", "0ch", "0vw",
+)
+
+/**
+ * Carries `text-indent` from inline `style` into the `data-reader-text-indent` attribute
+ * before sanitization strips all styles, mirroring [retainTextAlignAttributes]. Only the
+ * "no indent" value is carried: any other length is already rejected by the reader's
+ * cascade rules, so there is nothing else to preserve.
+ */
+internal fun retainTextIndentAttributes(root: Element) {
+    for (element in root.select(blockTagsWithAlign.joinToString(", "))) {
+        val indent = Regex("""text-indent\s*:\s*([^;!]+)""", RegexOption.IGNORE_CASE)
+            .find(element.attr("style").replace("!important", ""))
+            ?.groupValues?.get(1)
+            ?.trim()
+            ?.lowercase()
+            ?: continue
+        if (indent in htmlImportNoIndentValues) {
+            element.attr(htmlImportNoIndentAttribute, "0")
+        }
+    }
+}
+
+/** Attribute [retainTextIndentAttributes] stores the author's "no indent" rule in. */
+internal const val htmlImportNoIndentAttribute = "data-reader-text-indent"
 
 private val retainedTextAlignValues = setOf("left", "right", "center", "justify")
 

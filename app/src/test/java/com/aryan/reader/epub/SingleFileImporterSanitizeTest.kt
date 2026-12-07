@@ -43,6 +43,33 @@ class SingleFileImporterSanitizeTest {
     }
 
     @Test
+    fun `sanitising keeps footnote markers and the authors no indent rule`() {
+        // Imported chapters are sanitized before they reach the readers, so the two things the
+        // cascade needs from the book must come through the safelist: which links open a note,
+        // and an author's explicit "no indentation" paragraph style.
+        val html = """
+            <p epub:type="noteref"><a epub:type="noteref" href="notes.xhtml#fn1">1</a></p>
+            <p class="noindent" style="text-indent: 0 !important">Flush left.</p>
+            <p style="text-indent: 2em">Indented as written.</p>
+            <section class="footnotes"><ol><li id="fn1" role="doc-noteref"><p>Note</p></li></ol></section>
+        """.trimIndent()
+
+        val cleaned = importer.sanitizeHtmlFragment(html)
+
+        assertTrue(
+            "noteref role must survive on the reference",
+            cleaned.contains("""<a epub:type="noteref" href="notes.xhtml#fn1" role="doc-noteref">"""),
+        )
+        assertTrue(
+            "the author's no-indent rule must survive",
+            cleaned.contains("""data-reader-text-indent="0""""),
+        )
+        assertFalse("other indents are not carried", cleaned.contains("2em"))
+        assertTrue("note targets keep their role", cleaned.contains("""role="doc-noteref""""))
+        assertFalse("inline style must not survive", cleaned.contains("style=", ignoreCase = true))
+    }
+
+    @Test
     fun `sanitising keeps word toc link targets so taps can follow them`() {
         // office_oxide and mammoth both render a Word TOC as a plain fragment link plus
         // the bookmark as a zero-length anchor. The safelist must keep both, or a tap

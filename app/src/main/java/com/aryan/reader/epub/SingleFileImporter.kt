@@ -1288,6 +1288,7 @@ class SingleFileImporter(private val context: Context) {
         )
         blockedNodes.remove()
         retainTextAlignAttributes(body)
+        retainTextIndentAttributes(body)
         val leakedScriptTextNodesRemoved = removeLeakedScriptTextNodes(body)
         // `Jsoup.clean(body.html(), …)` would parse the body a second time; the Cleaner copies from
         // the document's body, so running it here is the same safelist pass on one DOM.
