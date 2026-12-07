@@ -277,9 +277,8 @@ cost per book is unchanged, so the win is scheduler/DB overhead, not parsing.
 
 ## 9. Second audit pass (desktop + shared)
 
-Re-ran the parse and image paths after the wins above landed. The four low-risk items (9.2, 9.3,
-9.5, 9.6) and the prepared-OPF half of 9.1 landed after this audit; chapter-scoped parsing and the
-image-header/streaming reads are still open. See [section 11](#11-second-pass-implementation-status).
+Re-ran the parse and image paths after the wins above landed. The five low-risk items (9.2–9.6) and the prepared-OPF half of 9.1 landed after this audit;
+chapter-scoped parsing and the image-header/streaming reads are still open. See [section 11](#11-second-pass-implementation-status).
 
 ### 9.1 The EPUB parse still prepares all 52 chapters, and the split is measurable
 
@@ -434,7 +433,7 @@ re-parses; that is already the fallback.
 6. **Move the startup directory walk into the existing IO scope (9.4).** Low impact, but it is disk
    I/O on `Application.onCreate` for a one-time migration.
 
-Items 2–5 landed; see section 11 for the implementation status. Everything from the first list still
+Items 2–6 landed; see section 11 for the implementation status. Everything from the first list still
 applies. The bigger open items, unchanged by this pass:
 
 - **Windowed first-page loading (iOS/shared).** Still the largest "open feels stuck" cost: **34×**
@@ -460,6 +459,7 @@ applies. The bigger open items, unchanged by this pass:
 | 9.3 Library list projection | **Landed** | List queries select `NULL AS description` / `NULL AS originalDescription`; the **5.12 MB** per 10k-book emission is no longer read or allocated. Row mapping moved to `Dispatchers.Default`, removing the measured **824 µs** median from Main. Detail lookups still return the full descriptions. |
 | 9.5 Image decode concurrency | **Landed** | `Semaphore(2)` around read+decode and a per-path `Mutex` with a cache re-check. The computed 8-image transient peak drops from **~100.7 MB to ~25.2 MB** (4× lower), and same-source composables join one decode instead of racing. Hash collisions on the lock key only serialize unrelated work; the bitmap cache is still keyed by the full path. |
 | 9.6 iOS book-cache write | **Landed** | The 2.55 MB ProtoBuf encode + disk write now runs on a serialized background scope; the memory hit is populated before returning. A generation check under the same lock prevents a clear/delete from being repopulated by a queued write. Cleanup now enforces the shared **128 MiB** byte budget as well as 80 entries. At 2.55 MB/book the old 80-entry worst case was **~204 MB**; the byte cap is **1.6× lower**. |
+| 9.4 Startup legacy migration | **Landed** | The `filesDir` walk moved from `Application.onCreate` into the existing IO scope, ahead of database reconciliation. No new latency number was measured; this removes disk I/O from the startup thread rather than changing its total work. |
 | 9.1 prepared OPF | **Partial** | iOS parses container/OPF once via `prepare()` and calls `loadPrepared()`; the duplicate 1.1 ms `containerParsedAndOpfParsed` pass is gone. The **201.9 ms / 94%** chapter loop and its 67 ms semantic-block stage still prepare every chapter on open. |
 
 Verification for this pass:
@@ -477,8 +477,8 @@ Verification for this pass:
   as the previously measured stage costs removed from the critical path, not as new phone numbers.
 
 Still open from this pass: chapter-scoped parsing and lazy semantic blocks (9.1), bounded
-image-header reads, the iOS streaming ZIP prefix path, the startup `filesDir` walk (9.4), and the
-import-time duplicate extraction/cover-resize items (9.7).
+image-header reads, the iOS streaming ZIP prefix path, and the import-time duplicate
+extraction/cover-resize items (9.7).
 
 ## What did **not** show up as a win
 
