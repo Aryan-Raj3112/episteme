@@ -64,36 +64,6 @@ class ReaderAppearanceModelsTest {
     }
 
     @Test
-    fun `paginated top reserve includes the tab strip independently of chrome`() {
-        // Toolbar 55 + strip 48 - page margin 16 + 4dp clearance = 91dp.
-        assertEquals(
-            91.dp,
-            epubPaginatedTopReserve(
-                pageInfoReserveTop = 0.dp,
-                verticalMargin = 16.dp,
-                tabStripVisible = true
-            )
-        )
-        assertEquals(
-            132.dp,
-            epubPaginatedTopReserve(
-                pageInfoReserveTop = 25.dp,
-                verticalMargin = 0.dp,
-                tabStripVisible = true
-            )
-        )
-        // Without tabs only the toolbar overlays the page.
-        assertEquals(
-            68.dp,
-            epubPaginatedTopReserve(
-                pageInfoReserveTop = 25.dp,
-                verticalMargin = 16.dp,
-                tabStripVisible = false
-            )
-        )
-    }
-
-    @Test
     fun `epub format stepping and font weights match Android`() {
         assertEquals(0.5f, stepEpubFormatValue(0.49f, 0.01f, -0.1f, 0.5f, 100f))
         assertEquals(-0.1f, stepEpubFormatValue(-0.1f, -0.01f, -0.1f, 0.5f, 100f))

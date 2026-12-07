@@ -40,6 +40,16 @@ Android device; the Android results below come from the arm64 emulator and are l
 7. **Chapter cache keys are hashed once per parsed book.** `SharedEpubBook.contentVersions` is a
    lazy list; load/save/clear no longer re-hash every chapter's HTML, plain text, and semantic
    blocks on every cache interaction.
+8. **Lazy Android chapters no longer estimate as one page.** The paginator's extraction cache
+   clears chapter HTML, so the old estimator read `htmlContent.length == 0` for every unloaded
+   chapter. It now estimates from the stored plain-text length instead. On *Pride and Prejudice*
+   the first estimate rose from a **221-page** lazy total that corrected to **252** into a
+   **642-page** estimate against **571** measured pages, with no one-page chapters. See 12.4.
+9. **Permanent paginated top reserve removed.** The old **91dp** reserve stopped the toolbar from
+   clipping the first line but left a blank band above every page, including with chrome hidden.
+   The pager now keeps the full-height page and chrome draws on top without moving it. On a
+   1080×2340 phone the first line moved from **y≈380 px to y≈150 px**, and toggling chrome produced
+   **zero changed pixels** in the page body. See 12.2.
 
 Still open from the priority list: windowed first-page loading, chapter-scoped cache reads, and
 release-device Macrobenchmark coverage.
@@ -488,11 +498,13 @@ The estimate used a `ReaderEngine()` whose paginator received the viewport in pi
 
 The fix converts dp/sp to pixels once in `SimplePaginator(density, fontScale)`, passes a real `ReaderViewportSpec` through `ReaderEngine.createSession`, and runs the mobile estimate only after the pager reports a specified viewport. The pagination cache key now includes the viewport. The same fixture estimates **649 pages** (was 1,846) and measures **600**; the remaining difference is the estimate doing its intended job, not a layout change.
 
-### 12.2 The top bar and tab strip painted over the first line
+### 12.2 The top bar and tab strip painted over the first line, then reserved a permanent gap
 
-Both readers paint the reader toolbar and tab strip as overlays. The paginated page box reserved the page-info bar but not the overlay stack, so a chapter's heading and first line could sit under the strip.
+Both readers paint the toolbar and tab strip as overlays. The first fix reserved `topBar + strip - pageMargin + 4dp` in the page box, **91dp** at the default 16dp margin and visible tabs (55 + 48 - 16 + 4). That cleared the strip but paid for it on every page: the blank band existed even with chrome hidden, because chrome visibility was deliberately excluded from the reserve to avoid repagination on each toggle. On the physical 1080×2340 Android phone the pager reported `contentTopPx=380` and the first text line started around **y=380 px**, leaving roughly **230 px (~88 dp)** of dead space below the status bar.
 
-The shared `epubPaginatedTopReserve` now reserves `topBar + strip - pageMargin + 4dp` in both the measured box and the render box. With the default 16dp vertical margin and visible tabs that is **91dp** (55 + 48 - 16 + 4). Chrome visibility is deliberately excluded from the calculation; including it would repaginate on every chrome toggle and move the page again. Android passes the real tab-strip visibility, and iOS reserves it in every chrome state. On the iPhone 18 Pro simulator with *Pride and Prejudice*, Chapter IV and V headings and first lines clear the strip, chapter V stayed at page 1/5 across 1s and 4s after the change, and hiding/showing chrome kept identical content. The fixture measured **600 pages** in **3,044.5 ms** in the debug simulator; these are not release phone numbers.
+The reserve is gone and the page does not move when chrome appears. The pager is measured at full page height for both chrome states; the toolbar and tab strip are overlays that draw on top of the page. While chrome is visible it covers the first line or two, and hiding it reveals exactly the same pixels in the same place — this is the normal overlay-chrome behavior (the same trade-off as vertical-scroll mode and the iOS WebView reader), not a layout shift. The PageInfo bar still has its own measured reserve, because that bar is part of the page layout rather than transient chrome.
+
+Verification on the Android emulator, *Pride and Prejudice* chapter III page 1/6: a pixel diff of the page body between chrome-hidden and chrome-visible screenshots reported **0 changed pixels** (1,512,000 pixels compared) and the page number stayed `1/6` at `1.4%`. On the physical 1080×2340 phone, the first line now starts at **y≈150 px** with chrome hidden, versus **y≈380 px** before the reserve was removed; page breaks and page count did not change. On the iPhone 18 Pro simulator, *Pride and Prejudice* chapter IV stays `1/5` at `2.8%` in both states; a pixel diff below the chrome again reported **0 changed pixels** (1,447,200 pixels compared), so the page is fixed while chrome covers its top. The fixture measured **600 pages** in **3,044.5 ms** in the debug simulator; these are not release phone numbers.
 
 ### 12.3 Standard Ebooks returned an HTML page instead of the EPUB
 
@@ -505,6 +517,22 @@ iOS had one additional failure mode: CFNetwork transparently decoded the gzip re
 Verification: `SharedOpdsAcquisitionTest` and the Android meta-refresh/cookie HTTP test pass. On the Android emulator the same Standard Ebooks acquisition now saved a valid **831,931-byte** EPUB and `unzip -t` reported no errors; the file imported and opened successfully.
 
 On iOS the same flow now saves a valid **831,931-byte** *Pride and Prejudice* EPUB. That exposed a second, independent failure: saving failed with "Could not save downloaded file" when a lowercase `pride_and_prejudice.epub` already existed. APFS treats names case-insensitively, but `fileExistsAtPath` missed the differently-cased file, so the unique-name check chose `Pride_and_Prejudice.epub` and `moveItemAtPath` then failed. `uniqueFileName` now compares directory entries without case; the seeded collision correctly produced `Pride_and_Prejudice_1.epub` and the download completed. A fresh **535,522-byte** *The Time Machine* acquisition also opened in the reader at its title page, confirming the full Standard Ebooks HTML→token→EPUB→open path. `IosOpdsDownloadResumeTest` covers the meta-refresh follow, Referer, identity encoding, range restarts, and the case-only collision.
+
+### 12.4 Lazy chapters were one-page estimates, so measured totals moved the reader
+
+Android's lazy `BookPaginator` estimates unmeasured chapters first and replaces those estimates with measured counts in the background. The extraction cache that feeds the lazy list deliberately clears `htmlContent` (`toMobileEpubExtractionCacheChapter`), but `PageCountEstimator` still derived length from `chapter.htmlContent.length`. Every unloaded chapter therefore looked empty and estimated as **1 page**.
+
+Opening *Pride and Prejudice* at chapter XXXVII exposed the cascade in logcat: background measurements corrected chapters 36–39 from **1 → 11, 1 → 4, 1 → 14 and 1 → 6 pages**, while the estimated book total grew **221 → 226 → 239 → 242 → 252**. The shift logic tried to preserve the reader's locator but moved the current page **118 → 123 → 136** across successive corrections, which is the chapter jump users saw.
+
+The shared estimator now takes `plainTextLength` and prefers it whenever it is positive, falling back to the old HTML-derived length only for cold/freshly imported chapters that have not been indexed. Android passes `chapter.plainTextCharacterCount()`. On *Pride and Prejudice* the first estimate is now **642 pages** against **571** measured (the old lazy total started at 221 and only reached 252); no chapter estimates as one page. On *The Hobbit*, the first estimate is **532** against **473** measured. Individual chapters can still be wrong in either direction (chapter 9 estimated 39, measured 26; chapters 2 and 3 estimated 1, measured 2), but the corrections are local rather than a whole-book cascade.
+
+Android verification: jumping from *The Hobbit* chapter I to chapter XIII produced page-count updates for chapters 20, 18 and 19 (32→21, 18→13, 14→10) after the jump. The current chapter stayed on **chapter XIII page 1/11** at 1.5 s and again at 3.0 s instead of sliding back into an earlier chapter. The same jump on *Pride and Prejudice* to chapter XLII landed on **chapter XLII page 1/7** with no page-count update at all.
+
+### 12.5 The shift scroll now waits for the pager to adopt the new count
+
+The shift event is delivered synchronously from the paginator's count update, while Compose may still be adopting the new `PagerState.pageCount` on the next composition. If the resolved target page is at or beyond that stale count, `scrollToPage` clamps it and leaves the reader on an earlier page. `PagerState.scrollToPageWhenReady` now waits up to **500 ms** for `pageCount` to cover the target, then scrolls clamped to the adopted count. The shift log records `pageCountBefore` and `pageCountAfter` so a future reproduction can distinguish a stale-count clamp from a locator resolution error. This is defense-in-depth: the reproduced jump above was removed by the estimate fix, and the chapter-XIII run logs `pageCountBefore=487 pageCountAfter=487` for each shift.
+
+Tests: `:app:testOssDebugUnitTest --tests com.aryan.reader.paginatedreader.PageCountEstimatorTest` and `:shared:desktopTest` for `SharedPageCountEstimatorTest` and `ReaderAppearanceModelsTest` pass. The Android test includes a lazy chapter with no HTML but a non-zero plain-text count, and asserts the estimate is greater than one page and greater than the HTML-discounted estimate.
 
 ## What did **not** show up as a win
 

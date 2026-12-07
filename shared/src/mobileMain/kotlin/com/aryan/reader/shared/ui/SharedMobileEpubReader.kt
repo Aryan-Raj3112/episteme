@@ -80,7 +80,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.BookItem
 import com.aryan.reader.shared.SystemUiMode
-import com.aryan.reader.shared.epubPaginatedTopReserve
 import com.aryan.reader.shared.isReaderOwnedTtsSession
 import com.aryan.reader.shared.Tag
 import com.aryan.reader.shared.CustomFontItem
@@ -883,11 +882,9 @@ fun SharedMobileEpubReaderScreen(
     // the maximum bottom safe pad, like Android's exact bar height) and stays
     // stable across chrome toggles: the live chrome-dependent pad would
     // repaginate on every tap, so the paginator uses the chrome-independent
-    // maximum and the render box shares it.
-    // The tab strip is a document-stack row, not transient chrome: it stays
-    // visible while reading and paints over the page. Reserve its height in the
-    // page box on every chrome state so measured pagination and rendering agree
-    // and a chapter's first line is never clipped by the strip.
+    // maximum and the render box shares it. Chrome and the tab strip themselves
+    // paint over the page; reserving their height on every page left a blank
+    // band at the top while reading.
     val readerTabStripVisible = textTabsEnabled && textTabs.isNotEmpty() && !tabStripHidden
     val pageInfoBarContentHeight = sharedMobileEpubPageInfoBarContentHeight()
     val nativePaginatedPageInfoReserveTop = if (
@@ -915,11 +912,11 @@ fun SharedMobileEpubReaderScreen(
         contentHeight = pageInfoBarContentHeight,
         bottomPad = nativePaginatedPageInfoMaxBottomPad
     )
-    val nativePaginatedTopReserve = epubPaginatedTopReserve(
-        pageInfoReserveTop = nativePaginatedPageInfoReserveTop,
-        verticalMargin = paginatedSettings.resolvedVerticalMargin.dp,
-        tabStripVisible = readerTabStripVisible
-    )
+    // Chrome and the tab strip paint over the page. Reserving their height
+    // permanently left a blank band above every page, so the pager keeps the
+    // full page height and the transient chrome draws on top. Page position and
+    // page breaks stay fixed when chrome toggles.
+    val nativePaginatedTopReserve = nativePaginatedPageInfoReserveTop
 
     fun refreshSelectedTocIndex(
         locator: ReaderLocator? = currentLocator,
@@ -2865,10 +2862,10 @@ fun SharedMobileEpubReaderScreen(
                             // Android parity (EpubReaderRenderSurfaces paginated):
                             // shrink the pager by the PageInfo reserve instead of
                             // overlaying the bar, so the chapter end lands above it.
-                            // The tab strip reserve is part of the same page box; it
-                            // is independent of chrome visibility so toggling chrome
-                            // never moves or repaginates the page. Matches
-                            // paginatedContentViewport above.
+                            // Chrome and the tab strip paint over the page, as on
+                            // Android; reserving them here would leave a blank top
+                            // band on every page. Matches paginatedContentViewport
+                            // above.
                             Box(
                                 Modifier.fillMaxSize()
                                     .padding(
