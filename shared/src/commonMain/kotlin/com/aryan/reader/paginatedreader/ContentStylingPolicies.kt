@@ -16,19 +16,67 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.isUnspecified
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.isSpecified
 import com.aryan.reader.shared.reader.resolvePaginatedReaderTextAlign
+import com.aryan.reader.shared.ui.sharedNativeBaselineShift
 
+/**
+ * The paragraph style a block is laid out with.
+ *
+ * The publication is the baseline: [cssStyle] carries its alignment, leading and indent,
+ * and [typography] holds the reader's choices, which arrive unspecified when it has not
+ * made one. See [ReaderTypographicOverrides].
+ */
+/** The reader's choices for a paragraph, already resolved to their "chosen or nothing" form. */
+data class ReaderParagraphTypography(
+    val textAlign: TextAlign? = null,
+    val forcesLineHeight: Boolean = false,
+    /**
+     * The leading the reader chose, when [forcesLineHeight]; the style measured and
+     * laid out with. Null leaves the publication's own `line-height` standing.
+     */
+    val lineHeight: TextUnit? = null,
+    /**
+     * How much larger this block is than the body text, when it is a heading. A body
+     * `line-height` that a heading *inherits* scales with the heading, exactly as the
+     * fallback leading does, so wrapping header lines never collide.
+     */
+    val headingScale: Float = 1f
+)
+
+/**
+ * The leading a paragraph is finally set in: the reader's when it chose one, else the
+ * publication's, else the reader's base leading as the fallback for a book that declares
+ * none.
+ *
+ * Measurement and rendering both call this, which is what keeps a page measured with one
+ * leading from being drawn with another.
+ */
+fun resolveReaderLineHeight(
+    publicationLineHeight: TextUnit,
+    readerLineHeight: TextUnit?,
+    fallbackLineHeight: TextUnit
+): TextUnit = readerLineHeight.orPublication(publicationLineHeight, fallbackLineHeight)
+
+private fun TextUnit?.orPublication(publication: TextUnit, fallback: TextUnit): TextUnit = when {
+    this?.isSpecified == true -> this
+    publication.isSpecified -> publication
+    else -> fallback
+}
+
+/** [resolveReaderParagraphStyle] over the reader's choices as one layer. */
 fun resolveReaderParagraphStyle(
     baseTextStyle: TextStyle,
     cssStyle: CssStyle,
     isParagraph: Boolean,
-    userTextAlign: TextAlign?,
-    honorUserLineHeight: Boolean = false
+    typography: ReaderParagraphTypography
 ): ParagraphStyle {
+    val userTextAlign = typography.textAlign
+    val honorUserLineHeight = typography.forcesLineHeight
     val merged = baseTextStyle.toParagraphStyle().merge(cssStyle.paragraphStyle)
     return ParagraphStyle(
         textAlign = resolvePaginatedReaderTextAlign(
@@ -37,14 +85,32 @@ fun resolveReaderParagraphStyle(
         ),
         textDirection = merged.textDirection.takeUnless { it == TextDirection.Unspecified }
             ?: TextDirection.ContentOrLtr,
-        // Mirror the WebView engine: publication line-height wins unless the reader
-        // explicitly moved away from the default line-height multiplier.
-        lineHeight = if (isParagraph && honorUserLineHeight && baseTextStyle.lineHeight.isSpecified) {
-            baseTextStyle.lineHeight
-        } else {
-            merged.lineHeight
-        },
-        textIndent = merged.textIndent,
+        // The publication's own `line-height` is the leading it was typeset with and
+        // wins, even after the reader changed the font size — it is recorded on the
+        // block for exactly this. A reader who moved the leading slider replaces it.
+        //
+        // The base style's leading is Episteme's fallback for a book that declares none,
+        // and it belongs in the same place as the book's. Resolving it here rather than
+        // letting the CSS merge supply it is what keeps a book that declares no
+        // `line-height` from collapsing onto the smallest leading Compose allows.
+        lineHeight = resolveReaderLineHeight(
+            // A book's `line-height` is a ratio to the element that declared it, so it
+            // resolves against this block's own size: a 48.6sp heading with
+            // `line-height: 1.2` is set on 58.3sp lines, not on 1.2 of the body size.
+            publicationLineHeight = cssStyle.sharedPublicationLineHeight(
+                cssStyle.fontSize.takeIf { it.isSpecified } ?: baseTextStyle.fontSize
+            ),
+            readerLineHeight = if (isParagraph && honorUserLineHeight) typography.lineHeight else null,
+            fallbackLineHeight = baseTextStyle.lineHeight.takeIf { it.isSpecified }
+                ?.let { (it.value * typography.headingScale).sp }
+                ?: TextUnit.Unspecified
+        ),
+        // The reader's paragraph indent is expressed as first-line indent, so a
+        // publication that says "no indent" (`text-indent: 0` on the paragraph or
+        // `!important` on any ancestor) must win outright: re-applying the reader's
+        // indent on top drew indented openings in books that print flush ones.
+        textIndent = merged.textIndent.takeUnless { it?.firstLine?.value == 0f }
+            ?: cssStyle.paragraphStyle.textIndent,
         platformStyle = merged.platformStyle,
         lineHeightStyle = merged.lineHeightStyle,
         lineBreak = LineBreak.Simple,
@@ -92,11 +158,9 @@ fun resolveReaderSpanFontFamily(
     else -> resolvedCssFamily
 }
 
-fun readerBaselineShift(tag: String): BaselineShift? = when (tag) {
-    "sub" -> BaselineShift.Subscript
-    "sup" -> BaselineShift.Superscript
-    else -> null
-}
+/** Raise/lower for an inline run; see [sharedNativeBaselineShift] for the rules. */
+fun readerBaselineShift(tag: String, verticalAlign: String? = null): BaselineShift? =
+    sharedNativeBaselineShift(tag, verticalAlign)
 
 data class ReaderCustomUnderlinePolicy(
     val spanStyle: SpanStyle,

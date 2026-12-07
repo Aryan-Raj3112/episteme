@@ -5,6 +5,7 @@ import com.aryan.reader.shared.PageInfoMode
 import com.aryan.reader.shared.PageInfoPosition
 import com.aryan.reader.shared.SystemUiMode
 import com.aryan.reader.shared.pdf.PdfReverseColorMode
+import kotlin.math.abs
 
 data class SharedEpubBook(
     val id: String,
@@ -95,11 +96,27 @@ enum class SharedReaderTextAlign {
     CENTER
 }
 
+/**
+ * The values a [ReaderSettings] starts from, before the reader chooses anything.
+ *
+ * They are also the "no preference" values [ReaderTypographicOverrides] reads: a setting
+ * left at its neutral value is not an override, so the publication's own rule stands.
+ */
+object SharedReaderFormatDefaults {
+    const val FontSize = 18
+    const val FontWeight = 0
+    const val LetterSpacing = 0f
+    const val LineSpacing = 1.45f
+    const val ParagraphSpacing = 1.0f
+    const val ImageScale = 1.0f
+    const val FontFamily = "Default"
+}
+
 data class ReaderSettings(
-    val fontSize: Int = 18,
-    val fontWeight: Int = 0,
-    val letterSpacing: Float = 0f,
-    val lineSpacing: Float = 1.45f,
+    val fontSize: Int = SharedReaderFormatDefaults.FontSize,
+    val fontWeight: Int = SharedReaderFormatDefaults.FontWeight,
+    val letterSpacing: Float = SharedReaderFormatDefaults.LetterSpacing,
+    val lineSpacing: Float = SharedReaderFormatDefaults.LineSpacing,
     /**
      * Default page margin in px. Matches the Android benchmark: both Android
      * surfaces render a 1.0x margin as 16 (native 16.dp, WebView 16px), so the
@@ -110,9 +127,9 @@ data class ReaderSettings(
     val readingMode: ReaderReadingMode = ReaderReadingMode.VERTICAL,
     val textAlign: SharedReaderTextAlign = SharedReaderTextAlign.START,
     val pageWidth: Int = 760,
-    val fontFamily: String = "Default",
-    val paragraphSpacing: Float = 1.0f,
-    val imageScale: Float = 1.0f,
+    val fontFamily: String = SharedReaderFormatDefaults.FontFamily,
+    val paragraphSpacing: Float = SharedReaderFormatDefaults.ParagraphSpacing,
+    val imageScale: Float = SharedReaderFormatDefaults.ImageScale,
     val horizontalMargin: Int? = null,
     val verticalMargin: Int? = null,
     val themeId: String? = null,
@@ -142,6 +159,102 @@ data class ReaderSettings(
     val resolvedHorizontalMargin: Int get() = horizontalMargin ?: margin
     val resolvedVerticalMargin: Int get() = verticalMargin ?: margin
 }
+
+/**
+ * The typography the reader has actually chosen, with `null` wherever it has no preference.
+ *
+ * The publication is the layout baseline: a book's own typeface, leading, indents,
+ * paragraph rhythm, alignment and image widths are what it is read with, and only a
+ * value the reader moved off its neutral setting is applied on top. Reading the settings
+ * through this, rather than as unconditional overrides, is what keeps the two layers
+ * separate without a mode switch to choose between them.
+ */
+data class ReaderTypographicOverrides(
+    val lineSpacing: Float? = null,
+    val paragraphSpacing: Float? = null,
+    val textAlign: SharedReaderTextAlign? = null,
+    val fontFamily: String? = null,
+    val fontWeight: Int? = null,
+    val letterSpacing: Float? = null,
+    val imageScale: Float? = null
+) {
+    /** Multiplier applied to the publication's own paragraph margins; 1 leaves them alone. */
+    val paragraphGapMultiplier: Float get() = paragraphSpacing ?: 1f
+}
+
+/**
+ * A resolved typography layer for one rendering pass.
+ *
+ * Each value is already the "reader chose it, otherwise leave the book alone" form, so a
+ * renderer can pass it straight through instead of re-deriving neutral values on its own
+ * (and drifting from measuring in the process).
+ */
+data class ReaderTypographyLayer(
+    /** True when the reader chose a leading of its own; the publication's applies otherwise. */
+    val forcesReaderLineHeight: Boolean = false,
+    /** Applied to the publication's own paragraph margins; 1 leaves them alone. */
+    val paragraphGapMultiplier: Float = 1f,
+    /** The publication's own alignment applies when this is null. */
+    val textAlign: SharedReaderTextAlign? = null,
+    /** The publication's own typeface applies when this is null. */
+    val fontFamily: String? = null,
+    /** The publication's own weight applies when this is null. */
+    val fontWeight: Int? = null,
+    /** The publication's own tracking applies when this is null. */
+    val letterSpacing: Float? = null,
+    /** Multiplier applied to the publication's own image widths; 1 leaves them alone. */
+    val imageScale: Float = 1f
+)
+
+fun ReaderSettings.readerTypographicOverrides(): ReaderTypographicOverrides = ReaderTypographicOverrides(
+    lineSpacing = lineSpacing.takeUnless { it == SharedReaderFormatDefaults.LineSpacing },
+    paragraphSpacing = paragraphSpacing.takeUnless { it == SharedReaderFormatDefaults.ParagraphSpacing },
+    textAlign = textAlign.takeUnless { it == SharedReaderTextAlign.START },
+    fontFamily = readerFontFamilyOverride(),
+    fontWeight = fontWeight.takeUnless { it == SharedReaderFormatDefaults.FontWeight },
+    letterSpacing = letterSpacing.takeUnless { it == SharedReaderFormatDefaults.LetterSpacing },
+    imageScale = imageScale.takeUnless { it == SharedReaderFormatDefaults.ImageScale },
+)
+
+/**
+ * "Original" is the other way of saying "use the book's own face", so it is not a
+ * preference the reader expressed; a custom font path always is one.
+ */
+fun ReaderSettings.readerFontFamilyOverride(): String? =
+    fontFamily.takeUnless { it == SharedReaderFormatDefaults.FontFamily || it == "Original" }
+
+/** The reader's choices as a layer a renderer can apply over the publication's own rules. */
+fun ReaderSettings.readerTypographyLayer(): ReaderTypographyLayer {
+    val overrides = readerTypographicOverrides()
+    return ReaderTypographyLayer(
+        forcesReaderLineHeight = overrides.lineSpacing != null,
+        paragraphGapMultiplier = overrides.paragraphGapMultiplier,
+        textAlign = overrides.textAlign,
+        fontFamily = overrides.fontFamily,
+        fontWeight = overrides.fontWeight,
+        letterSpacing = overrides.letterSpacing,
+        imageScale = overrides.imageScale ?: 1f
+    )
+}
+
+/**
+ * The layer a reader chose from multiplier-based settings — the paragraph decisions only,
+ * which are the ones the paginator lays blocks out with. 1.0x and [SharedReaderTextAlign.START]
+ * are the neutral positions, so a reader that never moved a control gets an empty layer and
+ * the publication is paginated exactly as written. Font, weight, tracking and image scale
+ * reach the renderer through their own paths.
+ */
+fun readerParagraphTypographyLayer(
+    textAlign: SharedReaderTextAlign,
+    lineHeightMultiplier: Float,
+    paragraphGapMultiplier: Float
+): ReaderTypographyLayer = ReaderTypographyLayer(
+    // A control the reader never touched reports the neutral step exactly; any real
+    // change is their leading, which replaces the publication's.
+    forcesReaderLineHeight = abs(lineHeightMultiplier - 1f) > 0.001f,
+    paragraphGapMultiplier = paragraphGapMultiplier,
+    textAlign = textAlign.takeUnless { it == SharedReaderTextAlign.START }
+)
 
 /**
  * Android benchmark parity: the native Android paginated reader

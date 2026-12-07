@@ -4,6 +4,8 @@
 package com.aryan.reader.paginatedreader
 
 import android.os.Build
+import com.aryan.reader.shared.reader.readerParagraphTypographyLayer
+import com.aryan.reader.shared.toSharedReaderTextAlign
 import androidx.compose.ui.unit.isSpecified
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -329,6 +331,8 @@ fun PaginatedReaderScreen(
 
             baseTextStyle.copy(
                 color = Color.Unspecified,
+                // The style a block inherits where the publication declares nothing:
+                // declared values override it in the block's own CSS.
                 fontSize = adjustedFontSize,
                 lineHeight = adjustedLineHeight,
                 fontFamily = debouncedFontFamily,
@@ -408,13 +412,12 @@ fun PaginatedReaderScreen(
             }
         }
 
-        val userTextAlign = remember(debouncedTextAlign) {
-            when (debouncedTextAlign) {
-                ReaderTextAlign.JUSTIFY -> TextAlign.Justify
-                ReaderTextAlign.LEFT -> TextAlign.Left
-                ReaderTextAlign.RIGHT -> TextAlign.Right
-                ReaderTextAlign.DEFAULT -> null
-            }
+        val typography = remember(debouncedTextAlign, debouncedLineHeightMult, debouncedParagraphGapMult) {
+            readerParagraphTypographyLayer(
+                textAlign = debouncedTextAlign.toSharedReaderTextAlign(),
+                lineHeightMultiplier = debouncedLineHeightMult,
+                paragraphGapMultiplier = debouncedParagraphGapMult
+            )
         }
 
         val density = LocalDensity.current
@@ -486,7 +489,22 @@ fun PaginatedReaderScreen(
             }
         }
 
-        val paginator = remember(book, bookId, textConstraints, isTwoPageSpread, pageSpreadGutterDp, layoutTextStyle, userTextAlign, debouncedLineHeightMult, debouncedParagraphGapMult, debouncedImageSizeMult, debouncedHideImages, debouncedVerticalMarginMult, debouncedBookReplacementSignature, debouncedBookReplacementFileId) {
+        val paginator = remember(
+            book,
+            bookId,
+            textConstraints,
+            isTwoPageSpread,
+            pageSpreadGutterDp,
+            layoutTextStyle,
+            typography,
+            debouncedLineHeightMult,
+            debouncedParagraphGapMult,
+            debouncedImageSizeMult,
+            debouncedHideImages,
+            debouncedVerticalMarginMult,
+            debouncedBookReplacementSignature,
+            debouncedBookReplacementFileId
+        ) {
         val userAgentStylesheet = UserAgentStylesheet.default
             var allRules = OptimizedCssRules()
             val allFontFaces = mutableListOf<FontFaceInfo>()
@@ -525,7 +543,7 @@ fun PaginatedReaderScreen(
 
             val uniqueBookId = bookId ?: if (book.fileName.length > 20) book.fileName else book.title
 
-            Timber.d("Recreating BookPaginator for ID: $uniqueBookId. TextAlign: $userTextAlign")
+            Timber.d("Recreating BookPaginator for ID: $uniqueBookId. TextAlign: " + typography.textAlign)
             Timber.tag("ReflowPaginationDiag").d("PaginatedReaderScreen: Instantiating BookPaginator. book.chaptersForPagination.size=${book.chaptersForPagination.size}, initialChapter=$effectiveInitialChapter")
 
             BookPaginator(
@@ -549,9 +567,7 @@ fun PaginatedReaderScreen(
                 allFontFaces = allFontFaces,
                 context = context.applicationContext,
                 mathMLRenderer = mathMLRenderer,
-                userTextAlign = userTextAlign,
-                paragraphGapMultiplier = debouncedParagraphGapMult,
-                userLineHeightMultiplier = debouncedLineHeightMult,
+                typography = typography,
                 imageSizeMultiplier = debouncedImageSizeMult,
                 hideImages = debouncedHideImages,
                 verticalMarginMultiplier = debouncedVerticalMarginMult,

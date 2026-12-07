@@ -2,6 +2,7 @@ package com.aryan.reader.shared
 
 import com.aryan.reader.shared.reader.DefaultReaderPageSpreadGutterDp
 import com.aryan.reader.shared.reader.ReaderSettings
+import com.aryan.reader.shared.reader.readerTypographyLayer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -86,6 +87,16 @@ fun sharedPaginationLineHeightMultiplier(cssLineSpacing: Float): Float {
  */
 fun ReaderSettings.sharedNativeFontSizeSp(): Float =
     SharedNativePaginationBaseFontSizeSp * (fontSize / AndroidEpubFormatBenchmark.baseFontSizeSp)
+
+/**
+ * The paragraph gap a native pagination surface applies to the publication's own margins.
+ *
+ * 1 leaves them exactly as the book spaced them, which is what a reader who left the
+ * control alone gets; a reader that chose a spacing multiplies the book's rhythm rather
+ * than replacing it. Measuring and drawing both read this, so the pages stay in step.
+ */
+fun ReaderSettings.sharedNativeParagraphGapMultiplier(): Float =
+    readerTypographyLayer().paragraphGapMultiplier
 
 /**
  * The reader's base leading in sp for native (Compose) pagination: the size a block measures and

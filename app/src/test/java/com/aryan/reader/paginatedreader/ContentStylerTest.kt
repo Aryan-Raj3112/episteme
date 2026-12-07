@@ -12,6 +12,8 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.em
+import com.aryan.reader.shared.reader.ReaderTypographyLayer
+import com.aryan.reader.shared.reader.SharedReaderTextAlign
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -54,7 +56,7 @@ class ContentStylerTest {
 
     @Test
     fun `paragraph styling applies user text alignment and preserves cfi metadata`() {
-        val styler = styler(userTextAlign = TextAlign.Justify)
+        val styler = styler(userTextAlign = SharedReaderTextAlign.JUSTIFY)
 
         val block = styler.style(
             listOf(
@@ -446,7 +448,7 @@ class ContentStylerTest {
     }
 
     private fun styler(
-        userTextAlign: TextAlign? = null,
+        userTextAlign: SharedReaderTextAlign? = null,
         extractionBasePath: String = "",
         chapterAbsPath: String = "chapter.xhtml",
         baseTextStyle: TextStyle = TextStyle(fontSize = 16.sp, color = Color.Black)
@@ -460,8 +462,7 @@ class ContentStylerTest {
             themeTextColor = Color.Black,
             chapterAbsPath = chapterAbsPath,
             extractionBasePath = extractionBasePath,
-            userTextAlign = userTextAlign,
-            paragraphGapMultiplier = 1f
+            typography = ReaderTypographyLayer(textAlign = userTextAlign)
         )
     }
 }

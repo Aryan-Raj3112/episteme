@@ -52,6 +52,8 @@ import com.aryan.reader.shared.sharedNativeFontSizeSp
 import com.aryan.reader.shared.sharedPaginationBaseLineHeightSp
 import com.aryan.reader.paginatedreader.EpubChapterTextIndex
 import com.aryan.reader.paginatedreader.CssStyle
+import com.aryan.reader.paginatedreader.resolveReaderLineHeight
+import com.aryan.reader.paginatedreader.sharedPublicationLineHeight
 import com.aryan.reader.paginatedreader.nativeFlexColumnHorizontalAlignment
 import com.aryan.reader.paginatedreader.nativeFlexColumnVerticalArrangement
 import com.aryan.reader.paginatedreader.nativeFlexRowHorizontalArrangement
@@ -192,13 +194,22 @@ internal fun SemanticTextBlock.renderedTextStyle(
             is SemanticHeader -> (settings.sharedNativeFontSizeSp() * sharedHeadingFontScale(level)).sp
             else -> settings.sharedNativeFontSizeSp().sp
         }
-    val lineHeight = style.paragraphStyle.lineHeight.takeIfSpecified()
+    val headerScale = if (this is SemanticHeader) sharedHeadingFontScale(level) else 1f
+    // The publication's own leading, scaled to the size this block is drawn at, beats
+    // Episteme's base leading — and beats it after a font-size change too, because the
+    // ratio is captured per block. The reader's own choice, when one was made, still wins.
+    val readerLineHeight = style.paragraphStyle.lineHeight
+        .takeIfSpecified()
         ?.resolveLineHeightSp(fontSize.value)
+        ?.let { if (this is SemanticHeader) (it.value * headerScale).sp else it }
+    val lineHeight = resolveReaderLineHeight(
+        publicationLineHeight = style.sharedPublicationLineHeight(fontSize),
+        readerLineHeight = readerLineHeight,
         // Android benchmark parity: headers draw `createHeaderTextStyle`'s
         // level-scaled base leading, so the fallback scales identically here —
         // drawn lines must match measured lines (see textStyle()).
-        ?: (settings.sharedPaginationBaseLineHeightSp() *
-            (if (this is SemanticHeader) sharedHeadingFontScale(level) else 1f)).sp
+        fallbackLineHeight = (settings.sharedPaginationBaseLineHeightSp() * headerScale).sp
+    )
     // Same vertical-ruby reserve as measurement: furigana consumes real column
     // pitch in vertical writing, so the drawn leading must reserve it exactly
     // like the measured leading or pages mismatch.
@@ -786,17 +797,62 @@ internal fun CssStyle.toRenderedSpanStyle(parentFontSizeSp: Float, tag: String? 
             existingSettings = spanStyle.fontFeatureSettings,
             fontVariantNumeric = fontVariantNumeric
         ),
-        baselineShift = spanStyle.baselineShift ?: sharedNativeBaselineShift(tag, verticalAlign)
+        baselineShift = sharedNativeBaselineShift(tag, verticalAlign?.let(::sharedNativeVerticalAlignEm))
+            ?: spanStyle.baselineShift
     )
 }
 
-internal fun sharedNativeBaselineShift(tag: String?, verticalAlign: String?): BaselineShift? {
-    return when (tag?.lowercase() ?: verticalAlign?.lowercase()) {
+/**
+ * The raise/lower an inline run needs, from `<sub>`/`<sup>` or from CSS
+ * `vertical-align`.
+ *
+ * Callers pass the em ratio [verticalAlignEm] rather than the raw declaration:
+ * the two units are not interchangeable (see [sharedNativeVerticalAlignEm]).
+ */
+internal fun sharedNativeBaselineShift(tag: String?, verticalAlignEm: Float?): BaselineShift? {
+    return when (tag?.lowercase()) {
         "sub", "subscript" -> BaselineShift.Subscript
         "sup", "super", "superscript" -> BaselineShift.Superscript
-        else -> null
+        else -> verticalAlignEm?.let(::sharedNativeLengthBaselineShift)
     }
 }
+
+/**
+ * Raise given as raw CSS `vertical-align`, for callers that still hold the text.
+ */
+internal fun sharedNativeBaselineShift(tag: String?, verticalAlign: String?): BaselineShift? =
+    sharedNativeBaselineShift(tag, verticalAlign?.let(::sharedNativeVerticalAlignEm))
+
+/**
+ * CSS `vertical-align` length reduced to ems of the run's own font size.
+ *
+ * The two units both *look* like ems but are not: CSS measures the length
+ * against the *line box*, Compose's [BaselineShift] against the run's own
+ * ascent, and the difference is what a drop cap is made of. `.dropcap {
+ * font-size: 2em; vertical-align: -0.12em }` — a sink of a tenth of a line,
+ * which is how drop caps are authored — asks for that glyph to hang from the
+ * baseline by about half its own height; taking -0.12 at face value moved it by
+ * a sliver, invisible next to a cap the size of a line.
+ */
+internal fun sharedNativeVerticalAlignEm(value: String): Float? {
+    val trimmed = value.trim().lowercase()
+    return when {
+        trimmed.endsWith("rem") -> trimmed.removeSuffix("rem").toFloatOrNull()?.times(SHARED_REM_TO_EM)
+        trimmed.endsWith("em") -> trimmed.removeSuffix("em").toFloatOrNull()
+        trimmed.endsWith("%") -> trimmed.removeSuffix("%").toFloatOrNull()?.div(100f)
+        // Any other keyword (baseline, middle, top) leaves the run where it is.
+        else -> null
+    }?.takeUnless { it == 0f }
+}
+
+/**
+ * `1rem` is the root font size, which this reader serves as the base text size,
+ * so a rem length carries over as the same number of ems of the run.
+ */
+private const val SHARED_REM_TO_EM: Float = 1f
+
+private fun sharedNativeLengthBaselineShift(verticalAlignEm: Float): BaselineShift? =
+    BaselineShift(verticalAlignEm.coerceIn(-1f, 1f))
 
 private const val SHARED_NATIVE_INLINE_MATH_ID_PREFIX = "shared-native-math:"
 

@@ -4,6 +4,8 @@
 package com.aryan.reader.paginatedreader
 
 import android.annotation.SuppressLint
+import com.aryan.reader.shared.reader.readerParagraphTypographyLayer
+import com.aryan.reader.shared.toSharedReaderTextAlign
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
@@ -317,6 +319,8 @@ fun NativeVerticalReaderScreen(
 
             baseTextStyle.copy(
                 color = Color.Unspecified,
+                // The style a block inherits where the publication declares nothing:
+                // declared values override it in the block's own CSS.
                 fontSize = adjustedFontSize,
                 lineHeight = adjustedLineHeight,
                 fontFamily = fontFamily,
@@ -333,13 +337,12 @@ fun NativeVerticalReaderScreen(
         val textStyle = remember(layoutTextStyle, effectiveText) {
             layoutTextStyle.copy(color = effectiveText)
         }
-        val userTextAlign = remember(textAlign) {
-            when (textAlign) {
-                ReaderTextAlign.JUSTIFY -> TextAlign.Justify
-                ReaderTextAlign.LEFT -> TextAlign.Left
-                ReaderTextAlign.RIGHT -> TextAlign.Right
-                ReaderTextAlign.DEFAULT -> null
-            }
+        val typography = remember(textAlign, lineHeightMultiplier, paragraphGapMultiplier) {
+            readerParagraphTypographyLayer(
+                textAlign = textAlign.toSharedReaderTextAlign(),
+                lineHeightMultiplier = lineHeightMultiplier,
+                paragraphGapMultiplier = paragraphGapMultiplier
+            )
         }
         val requestedHorizontalPadding = 16.dp * horizontalMarginMultiplier
         val requestedVerticalPadding = 16.dp * verticalMarginMultiplier
@@ -388,7 +391,7 @@ fun NativeVerticalReaderScreen(
             bookId,
             textConstraints,
             layoutTextStyle,
-            userTextAlign,
+            typography,
             paragraphGapMultiplier,
             imageSizeMultiplier,
             hideImages,
@@ -460,9 +463,7 @@ fun NativeVerticalReaderScreen(
                 allFontFaces = allFontFaces,
                 context = context.applicationContext,
                 mathMLRenderer = mathMLRenderer,
-                userTextAlign = userTextAlign,
-                paragraphGapMultiplier = paragraphGapMultiplier,
-                userLineHeightMultiplier = lineHeightMultiplier,
+                typography = typography,
                 imageSizeMultiplier = imageSizeMultiplier,
                 hideImages = hideImages,
                 verticalMarginMultiplier = verticalMarginMultiplier,

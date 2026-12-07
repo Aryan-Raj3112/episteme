@@ -30,8 +30,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
 import com.aryan.reader.paginatedreader.serialization.AnnotatedStringSerializer
 import com.aryan.reader.paginatedreader.serialization.ColorSerializer
 import com.aryan.reader.paginatedreader.serialization.DpSerializer
@@ -139,7 +142,18 @@ data class BlockStyle(
     /** Flex `align-self`: this item's cross-axis alignment inside its flex container. */
     @ProtoNumber(52) val alignSelf: String? = null,
     /** See [BlockStyleReset]: properties this rule reset to their zero/none value. */
-    @Transient val explicitZero: Long = 0L
+    @Transient val explicitZero: Long = 0L,
+    /**
+     * The publication's own `line-height` for this block, as the ratio it declared
+     * (`1.5em`), not as pixels.
+     *
+     * Kept beside the reader's leading rather than inside [ParagraphStyle.lineHeight]
+     * because the two alternate: a reader that moved the leading slider replaces the
+     * book's, but a reader that only changed the font size must still read the book in
+     * the leading it was typeset in. Only ever set by the parser; layout and
+     * measurement read it through `sharedPublicationLineHeight`.
+     */
+    @ProtoNumber(53) @Serializable(with = TextUnitSerializer::class) val publicationLineHeight: TextUnit = TextUnit.Unspecified
 ) {
     fun merge(other: BlockStyle): BlockStyle {
         // A declared reset wins over an earlier rule even though its value is
@@ -225,7 +239,8 @@ data class BlockStyle(
             rowGap = if (other.rowGap.isSpecified) other.rowGap else this.rowGap,
             columnGap = if (other.columnGap.isSpecified) other.columnGap else this.columnGap,
             alignSelf = other.alignSelf ?: this.alignSelf,
-            explicitZero = this.explicitZero or other.explicitZero
+            explicitZero = this.explicitZero or other.explicitZero,
+            publicationLineHeight = if (other.publicationLineHeight.isSpecified) other.publicationLineHeight else this.publicationLineHeight
         )
     }
 }
@@ -531,6 +546,53 @@ val BlockStyle.isFlexRow: Boolean
  * still occupies its glyph cell.
  */
 fun BlockStyle.isVisuallyHidden(): Boolean = visibility == "hidden" || visibility == "collapse"
+
+/**
+ * This block's style with the publication's own `line-height` recorded on it.
+ *
+ * Recorded as the ratio the book asked for, not as the pixels it resolved to: block margins
+ * are already scaled to the size the text is read at, so leading is too. A book's
+ * `line-height: 1.5` on a 3rem chapter title is 1.5 of *that* size, and measuring it as 1.5
+ * of the body size would draw the title's wraps into its neighbour.
+ *
+ * A block that declares nothing keeps the inherited ratio, which is what CSS inheritance
+ * does. Both arrive from the cascade as `1.5em`-shaped values, so the ratio is used
+ * verbatim; only a bare sp needs the size it was resolved against to recover it.
+ */
+fun CssStyle.withPublicationLineHeight(inheritedLineHeight: TextUnit, fontSize: TextUnit): CssStyle = copy(
+    blockStyle = blockStyle.copy(
+        publicationLineHeight = (paragraphStyle.lineHeight.takeIf { it.isSpecified } ?: inheritedLineHeight)
+            .takeIf { it.isSpecified }
+            // A ratio is kept exactly as the book wrote it, ratio to the element that
+            // declared it; only a bare sp needs the size it was resolved against.
+            ?.let { if (it.type == TextUnitType.Sp) it.emRatioAgainst(fontSize) else it.value }
+            ?.em
+            ?: TextUnit.Unspecified
+    )
+)
+
+/**
+ * The publication's own leading for this style, resolved against [fontSize] — the size the
+ * block is actually read at: the ratio the book declared (captured by
+ * [withPublicationLineHeight]) laid over that size, so whichever of the two the reader
+ * scaled, the leading still holds its proportion.
+ */
+fun CssStyle.sharedPublicationLineHeight(fontSize: TextUnit): TextUnit {
+    val ratio = blockStyle.publicationLineHeight.emRatioAgainst(fontSize)
+    return if (ratio == null || !fontSize.isSpecified) TextUnit.Unspecified else (ratio * fontSize.value).sp
+}
+
+/** `lineHeight / fontSize`, or null when either cannot express a ratio. */
+private fun TextUnit.emRatioAgainst(fontSize: TextUnit): Float? {
+    if (!isSpecified || !fontSize.isSpecified || fontSize.value <= 0f) return null
+    return when (type) {
+        // An em is already the ratio, whatever it is measured against.
+        TextUnitType.Em -> value
+        // A bare sp is that ratio resolved against the size, so dividing recovers it.
+        TextUnitType.Sp -> value / fontSize.value
+        else -> null
+    }
+}
 
 /** True when this style requests vertical Japanese layout (`vertical-rl` / `vertical-lr`). */
 fun CssStyle.isVerticalWriting(): Boolean =

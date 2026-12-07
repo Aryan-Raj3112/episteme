@@ -20,6 +20,7 @@
 package com.aryan.reader.paginatedreader
 
 import android.content.Context
+import com.aryan.reader.shared.reader.ReaderTypographyLayer
 import android.os.Build
 import timber.log.Timber
 import androidx.annotation.RequiresApi
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.isSpecified
+import com.aryan.reader.shared.AndroidEpubFormatBenchmark
 import com.aryan.reader.shared.SearchResult
 import com.aryan.reader.applyBookReplacementsToHtmlDocument
 import com.aryan.reader.epub.EpubChapter
@@ -187,9 +189,8 @@ class BookPaginator(
     private val allFontFaces: List<FontFaceInfo>,
     private val context: Context,
     private val mathMLRenderer: MathMLRenderer,
-    private val userTextAlign: TextAlign?,
-    private val paragraphGapMultiplier: Float,
-    private val userLineHeightMultiplier: Float,
+    /** The reader's own typography, applied over the publication's rules. */
+    private val typography: ReaderTypographyLayer,
     private val imageSizeMultiplier: Float,
     private val hideImages: Boolean = false,
     private val verticalMarginMultiplier: Float,
@@ -390,8 +391,8 @@ class BookPaginator(
                 "letterSpacing" to textStyle.letterSpacing.value,
                 "density" to density.density,
                 "fontScale" to density.fontScale,
-                "textAlign" to userTextAlign,
-                "paragraphGap" to paragraphGapMultiplier,
+                "textAlign" to typography.textAlign,
+                "paragraphGap" to typography.paragraphGapMultiplier,
                 "imageScale" to imageSizeMultiplier,
                 "hideImages" to hideImages,
                 "verticalMargin" to verticalMarginMultiplier,
@@ -973,9 +974,7 @@ class BookPaginator(
             themeTextColor = themeTextColor,
             chapterAbsPath = chapter.absPath,
             extractionBasePath = extractionBasePath,
-            userTextAlign = userTextAlign,
-            paragraphGapMultiplier = paragraphGapMultiplier,
-            userLineHeightMultiplier = userLineHeightMultiplier,
+            typography = typography,
             adaptThemeColors = false
         )
 

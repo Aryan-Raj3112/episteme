@@ -496,24 +496,7 @@ class SuspendingAndroidBlockMeasurementProvider(
                     paragraphsForPart1.add(originalPara.copy(content = part1Text))
                 }
                 if (part2Text.isNotEmpty()) {
-                    val part2TextWithoutIndent = buildAnnotatedString {
-                        append(part2Text)
-                        part2Text.paragraphStyles.firstOrNull { it.start == 0 && it.item.textIndent != null }?.let { styleRange ->
-                            val originalIndent = styleRange.item.textIndent
-                            if (originalIndent != null) {
-                                addStyle(
-                                    style = styleRange.item.copy(
-                                        textIndent = TextIndent(
-                                            firstLine = 0.sp,
-                                            restLine = originalIndent.restLine
-                                        )
-                                    ),
-                                    start = 0,
-                                    end = styleRange.end.coerceAtMost(this.length)
-                                )
-                            }
-                        }
-                    }
+                    val part2TextWithoutIndent = part2Text.withoutFirstLineIndent()
                     remainingBlocksForPart2.add(originalPara.copy(content = part2TextWithoutIndent))
                 }
                 splitOccurred = true
@@ -1192,6 +1175,33 @@ private suspend fun measureBlockHeight(
         Timber.tag("PAGINATION_DEBUG").v("Measure result for ${block::class.simpleName}: content=$contentHeight, paddingV=$verticalPaddingPx, borderV=$verticalBorderPx, total=$finalHeight")
     }
     return finalHeight
+}
+
+/**
+ * The continuation of a paragraph that moved to the next page: its first drawn
+ * line is a line of the paragraph, not its opening line, so the first-line
+ * indent — whether the reader's paragraph indent or one the book declared —
+ * must not be applied again. The rest-line indent is kept.
+ *
+ * Page-bottom splits and the reading position's page-start split both go
+ * through here, because a paragraph starting a page must not look like the
+ * start of a paragraph.
+ */
+internal fun AnnotatedString.withoutFirstLineIndent(): AnnotatedString {
+    val indentRange = paragraphStyles.firstOrNull { it.start == 0 && it.item.textIndent != null }
+        ?: return this
+    val originalIndent = indentRange.item.textIndent ?: return this
+    if (originalIndent.firstLine == 0.sp) return this
+    return buildAnnotatedString {
+        append(this@withoutFirstLineIndent)
+        addStyle(
+            style = indentRange.item.copy(
+                textIndent = TextIndent(firstLine = 0.sp, restLine = originalIndent.restLine)
+            ),
+            start = 0,
+            end = indentRange.end.coerceAtMost(length)
+        )
+    }
 }
 
 private fun chantUnitEstimatedWidthPx(block: ContentBlock, textStyle: TextStyle, density: Density): Int {
@@ -2110,24 +2120,7 @@ private suspend fun splitParagraphBlock(
         availableTextHeight = availableTextHeight
     )
 
-    val part2TextWithoutIndent = buildAnnotatedString {
-        append(part2Text)
-        part2Text.paragraphStyles.firstOrNull { it.start == 0 && it.item.textIndent != null }?.let { styleRange ->
-            val originalIndent = styleRange.item.textIndent
-            if (originalIndent != null) {
-                addStyle(
-                    style = styleRange.item.copy(
-                        textIndent = TextIndent(
-                            firstLine = 0.sp,
-                            restLine = originalIndent.restLine
-                        )
-                    ),
-                    start = 0,
-                    end = styleRange.end.coerceAtMost(this.length)
-                )
-            }
-        }
-    }
+    val part2TextWithoutIndent = part2Text.withoutFirstLineIndent()
 
     val originalStartOffset = block.startCharOffsetInSource
     val part1EndOffset = originalStartOffset + splitOffset

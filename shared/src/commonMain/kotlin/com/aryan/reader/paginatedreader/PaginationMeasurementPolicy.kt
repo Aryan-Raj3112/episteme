@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -75,6 +76,38 @@ fun centeredTextSafetyPaddingPx(
     val effectiveLineHeight = if (style.lineHeight.isSpecified) style.lineHeight else fallbackLineHeight
     return with(density) { effectiveLineHeight.toPx().roundToInt() }
 }
+
+/**
+ * CSS that asks for the image's declared size rather than "grow past it".
+ *
+ * `max-width: 100%`/`auto` (or a px cap) only bounds an image; the book's own
+ * `width: 60%` or `width: 240px` is a request the publisher spelled out, and
+ * pagination honours it as a fixed size. This is also how
+ * [isProportionalImageWidth] tells a width constraint from a size request.
+ */
+private val imageWidthContainKeywords = setOf("max-content", "min-content", "fit-content")
+
+/**
+ * Whether a resolved CSS `width` is a *proportion* of the available width
+ * (`60%`, `66.66%`) rather than an absolute length.
+ *
+ * The width is already resolved to dp against the same container width the
+ * image is laid out in, so the container width can be recovered from it
+ * within rounding error. Image sizing keys off this: a percentage width is the
+ * publisher saying "this picture takes 60% of the measure", which relative to
+ * the image's own intrinsic size is *larger* than the default contain-fit only
+ * when the picture is narrower than the page. Capping such an image at its
+ * intrinsic dp size, as [intrinsicImageWidthPx] does for a bare `<img>`, drew
+ * it far smaller than the book asked for.
+ */
+fun isProportionalImageWidth(widthPx: Float, containerWidthPx: Float): Boolean {
+    val container = containerWidthPx.takeIf { it > 0f } ?: return false
+    val fraction = widthPx / container
+    if (fraction <= 0f || fraction > 1.001f) return false
+    return abs(widthPx / (fraction.roundToHundredthsOrSelf() * container) - 1f) <= 0.01f
+}
+
+private fun Float.roundToHundredthsOrSelf(): Float = (this * 10_000f).roundToInt() / 10_000f
 
 fun intrinsicImageWidthPx(
     intrinsicWidth: Float,

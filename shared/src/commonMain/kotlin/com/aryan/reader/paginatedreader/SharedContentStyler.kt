@@ -11,8 +11,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
+import com.aryan.reader.shared.reader.ReaderTypographyLayer
+import com.aryan.reader.shared.reader.sharedHeadingFontScale
 import com.aryan.reader.shared.reader.resolvePaginatedReaderTextAlign
-import kotlin.math.abs
+import com.aryan.reader.shared.reader.toComposeTextAlignOverride
 
 class SharedContentStyler(
     private val baseTextStyle: TextStyle,
@@ -21,9 +23,11 @@ class SharedContentStyler(
     private val isDarkTheme: Boolean,
     private val themeBackgroundColor: Color,
     private val themeTextColor: Color,
-    private val userTextAlign: TextAlign?,
-    private val paragraphGapMultiplier: Float,
-    private val userLineHeightMultiplier: Float = 1f,
+    /**
+     * The reader's own typography, applied over the publication's rules. A value it has not
+     * chosen is null/neutral here, which is what leaves the book's rule standing.
+     */
+    private val typography: ReaderTypographyLayer = ReaderTypographyLayer(),
     private val adaptThemeColors: Boolean = true,
     private val applyThemeToSvg: (String) -> String,
     private val embedImagesInSvg: (String) -> String,
@@ -31,9 +35,9 @@ class SharedContentStyler(
     private val onStyledText: (SemanticTextBlock, AnnotatedString) -> Unit = { _, _ -> }
 ) {
 
-    // Publication line-height wins unless the reader moved away from the default
-    // multiplier, mirroring how the WebView engine gates its line-height override.
-    private val honorUserLineHeight = abs(userLineHeightMultiplier - 1f) > 0.001f
+    // Publication line-height wins unless the reader chose a leading of its own.
+    private val honorUserLineHeight = typography.forcesReaderLineHeight
+    private val userTextAlign = typography.textAlign?.toComposeTextAlignOverride()
 
     fun style(semanticBlocks: List<SemanticBlock>): List<ContentBlock> {
         return groupReaderFloatingBlocks(semanticBlocks.mapNotNull { styleBlock(it) })
@@ -45,7 +49,7 @@ class SharedContentStyler(
         val finalBlockStyle = readerContentBlockStyle(
             style = themedStyle,
             isParagraph = block is SemanticParagraph,
-            paragraphGapMultiplier = paragraphGapMultiplier
+            paragraphGapMultiplier = typography.paragraphGapMultiplier
         )
 
         return when (block) {
@@ -188,8 +192,13 @@ class SharedContentStyler(
                 baseTextStyle = baseTextStyle,
                 cssStyle = blockStyle,
                 isParagraph = isParagraph,
-                userTextAlign = userTextAlign,
-                honorUserLineHeight = honorUserLineHeight
+                typography = ReaderParagraphTypography(
+                    textAlign = userTextAlign,
+                    forcesLineHeight = honorUserLineHeight,
+                    // A reader who forced a leading gets exactly that one, unscaled.
+                    lineHeight = baseTextStyle.lineHeight.takeIf { honorUserLineHeight },
+                    headingScale = (block as? SemanticHeader)?.let { sharedHeadingFontScale(it.level) } ?: 1f
+                )
             )
 
             val effectiveBlockFontFamily = resolveReaderBlockFontFamily(rootFontFamily, baseTextStyle.fontFamily)
@@ -215,7 +224,7 @@ class SharedContentStyler(
 
                         var finalSpanStyle = themedSpanStyle.spanStyle.copy(
                             fontFamily = effectiveSpanFontFamily,
-                            baselineShift = readerBaselineShift(span.tag)
+                            baselineShift = readerBaselineShift(span.tag, themedSpanStyle.verticalAlign)
                         )
                         if (themedSpanStyle.fontSize.isSpecified) {
                             finalSpanStyle = finalSpanStyle.copy(fontSize = themedSpanStyle.fontSize)

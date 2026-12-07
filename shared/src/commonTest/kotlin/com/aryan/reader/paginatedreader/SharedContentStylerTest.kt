@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import com.aryan.reader.shared.reader.ReaderPaintOnlyColorRange
 import com.aryan.reader.shared.reader.paintOnlyColorOverlayText
+import com.aryan.reader.shared.reader.ReaderTypographyLayer
 import com.aryan.reader.shared.reader.paintOnlyColorRanges
 import com.aryan.reader.shared.reader.withoutForegroundColorSpans
 import kotlin.test.Test
@@ -101,8 +102,7 @@ class SharedContentStylerTest {
             isDarkTheme = false,
             themeBackgroundColor = Color.White,
             themeTextColor = Color.Black,
-            userTextAlign = null,
-            paragraphGapMultiplier = 1f,
+            typography = ReaderTypographyLayer(),
             applyThemeToSvg = { it },
             embedImagesInSvg = { it }
         )
@@ -149,8 +149,7 @@ class SharedContentStylerTest {
             isDarkTheme = false,
             themeBackgroundColor = Color.White,
             themeTextColor = Color.Black,
-            userTextAlign = null,
-            paragraphGapMultiplier = 1f,
+            typography = ReaderTypographyLayer(),
             adaptThemeColors = true,
             applyThemeToSvg = {
                 adapterCalls += "theme"
