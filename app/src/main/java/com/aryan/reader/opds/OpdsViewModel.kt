@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.Request
 import okhttp3.Response
 import timber.log.Timber
 import java.io.File
@@ -62,10 +61,11 @@ class OpdsViewModel(application: Application) : AndroidViewModel(application) {
             updateDownloadState(entry.id, OpdsDownloadState(isDownloading = true, progress = 0f))
             try {
                 val downloadResult = withContext(Dispatchers.IO) {
-                    val client = repository.getAuthenticatedClient(catalog?.username, catalog?.password)
-                    val request = Request.Builder().url(downloadUrl).build()
-
-                    client.newCall(request).execute().use { response ->
+                    repository.openAcquisitionResponse(
+                        url = downloadUrl,
+                        username = catalog?.username,
+                        password = catalog?.password,
+                    ).use { response ->
                         if (!response.isSuccessful) {
                             throw OpdsDownloadFailedException(
                                 context.getString(R.string.opds_error_download_failed, response.message)
@@ -265,5 +265,4 @@ class OpdsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = state
     }
 
-    private class OpdsDownloadFailedException(message: String) : Exception(message)
 }

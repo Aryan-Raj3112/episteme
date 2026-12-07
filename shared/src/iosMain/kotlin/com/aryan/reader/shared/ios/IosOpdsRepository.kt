@@ -11,6 +11,7 @@ import com.aryan.reader.shared.opds.OpdsEntry
 import com.aryan.reader.shared.opds.OpdsFacet
 import com.aryan.reader.shared.opds.OpdsFeed
 import com.aryan.reader.shared.opds.OpdsStreamReference
+import com.aryan.reader.shared.opds.SharedOpdsAcquisition
 import com.aryan.reader.shared.opds.SharedOpdsCatalogs
 import com.aryan.reader.shared.opds.SharedOpdsDownloadLocation
 import com.aryan.reader.shared.opds.SharedOpdsDownloadLocationCodec
@@ -81,8 +82,10 @@ import platform.Foundation.dataWithContentsOfFile
 import platform.Foundation.dataTaskWithRequest
 import platform.Foundation.dataWithLength
 import platform.Foundation.create
+import platform.Foundation.fileHandleForReadingAtPath
 import platform.Foundation.fileHandleForWritingAtPath
 import platform.Foundation.lastPathComponent
+import platform.Foundation.readDataOfLength
 import platform.Foundation.setValue
 import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.writeToFile
@@ -223,12 +226,16 @@ internal class IosOpdsRepository(
                 }
                 openFreshFile()
 
+                var activeUrl = acquisition.url
+                var requestReferer: String? = null
+                var metaRefreshHops = 0
+                var finalHeaders: Map<String, String> = emptyMap()
+                acquisitionLoop@ while (true) {
                 var totalWritten = 0L
                 var totalBytes: Long? = null
                 var etag: String? = null
                 var restarts = 0
                 var lastProgressTimestamp = 0L
-                var finalHeaders: Map<String, String> = emptyMap()
                 var attempt = 0
 
                 fun emitProgress(force: Boolean = false) {
@@ -245,6 +252,15 @@ internal class IosOpdsRepository(
                     attempt += 1
                     val offset = totalWritten
                     val headers = buildMap {
+                        // URLSession transparently decodes gzip, but the response's
+                        // Content-Length still describes the compressed bytes. A
+                        // compressed HTML interstitial then looks truncated (the
+                        // Standard Ebooks page is 10,181 bytes decoded / 3,287
+                        // declared), and the completeness check rejects a valid
+                        // refresh before it can be followed. Identity also keeps
+                        // Range offsets on the same byte representation.
+                        put("Accept-Encoding", "identity")
+                        requestReferer?.let { put("Referer", it) }
                         if (offset > 0L) {
                             put("Range", SharedOpdsResumableDownload.rangeHeader(offset))
                             etag?.let { put("If-Range", it) }
@@ -256,7 +272,7 @@ internal class IosOpdsRepository(
                     var discardBody = false
                     try {
                         val transport = httpClient.fetch(
-                            url = acquisition.url,
+                            url = activeUrl,
                             username = username,
                             password = password,
                             headers = headers,
@@ -409,10 +425,33 @@ internal class IosOpdsRepository(
                 runCatching { outputHandle?.closeFile() }
                 outputHandle = null
 
+                val htmlPrefix = runCatching {
+                    readFilePrefix(tempPath, MaxMetaRefreshInspectBytes)
+                }.getOrDefault("")
+                if (SharedOpdsAcquisition.looksLikeHtmlPrefix(htmlPrefix)) {
+                    val metaTarget = SharedOpdsAcquisition.metaRefreshUrl(htmlPrefix)
+                    if (metaTarget == null) {
+                        error("The server returned a web page instead of a book")
+                    }
+                    if (metaRefreshHops >= SharedOpdsAcquisition.MaxMetaRefreshHops) {
+                        error("Too many download redirects")
+                    }
+                    val nextUrl = SharedOpdsAcquisition.resolveUrl(activeUrl, metaTarget)
+                        ?: error("Download link pointed to an unsupported URL")
+                    metaRefreshHops += 1
+                    requestReferer = activeUrl
+                    activeUrl = nextUrl
+                    restartFile()
+                    finalHeaders = emptyMap()
+                    continue@acquisitionLoop
+                }
+                break@acquisitionLoop
+                }
+
                 val extension = SharedOpdsDownloadNamer.resolveExtension(
                     acquisition = acquisition,
                     contentDisposition = finalHeaders.headerValue("Content-Disposition"),
-                    urlPathSegment = acquisition.url.substringBefore('?').substringBefore('#').substringAfterLast('/'),
+                    urlPathSegment = activeUrl.substringBefore('?').substringBefore('#').substringAfterLast('/'),
                 )
                 val fileName = SharedOpdsDownloadNamer.cleanFileName(entry.title, extension)
 
@@ -608,9 +647,23 @@ internal class IosOpdsRepository(
             .takeIf { it.isNotBlank() }
             ?.let { ".$it" }
             .orEmpty()
+        // iOS volume lookups are case-insensitive in practice, but
+        // fileExistsAtPath can miss a differently-cased file and moveItemAtPath
+        // then fails with "file exists". Compare directory entries without case
+        // so "Pride_and_Prejudice.epub" does not collide with
+        // "pride_and_prejudice.epub" and the suffix is chosen up front.
+        val existingNames = NSFileManager.defaultManager
+            .contentsOfDirectoryAtPath(directoryUrl.path.orEmpty(), error = null)
+            ?.mapNotNull { it as? String }
+            ?.mapTo(mutableSetOf()) { it.lowercase() }
         var candidate = preferredName
         var suffix = 1
-        while (NSFileManager.defaultManager.fileExistsAtPath(directoryUrl.URLByAppendingPathComponent(candidate)?.path.orEmpty())) {
+        while (
+            existingNames?.contains(candidate.lowercase()) == true ||
+            (existingNames == null && NSFileManager.defaultManager.fileExistsAtPath(
+                directoryUrl.URLByAppendingPathComponent(candidate)?.path.orEmpty()
+            ))
+        ) {
             candidate = "${stem}_${suffix++}$extension"
         }
         return candidate
@@ -759,6 +812,17 @@ private fun List<OpdsCatalog>.withUniqueIds(): List<OpdsCatalog> {
             } while (!seen.add(nextId))
             catalog.copy(id = nextId)
         }
+    }
+}
+
+private const val MaxMetaRefreshInspectBytes = 32 * 1024
+
+private fun readFilePrefix(path: String, maxBytes: Int): String {
+    val handle = NSFileHandle.fileHandleForReadingAtPath(path) ?: return ""
+    return try {
+        NSStringFromData(handle.readDataOfLength(maxBytes.toULong()))
+    } finally {
+        handle.closeFile()
     }
 }
 
