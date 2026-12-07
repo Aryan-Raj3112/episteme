@@ -480,6 +480,32 @@ Still open from this pass: chapter-scoped parsing and lazy semantic blocks (9.1)
 image-header reads, the iOS streaming ZIP prefix path, and the import-time duplicate
 extraction/cover-resize items (9.7).
 
+## 12. Pagination stability and Standard Ebooks downloads (fixed)
+
+### 12.1 The first-paint estimate and the measured layout used different units
+
+The estimate used a `ReaderEngine()` whose paginator received the viewport in pixels but computed text with dp/sp metrics. `SimplePaginator` treated the font size in sp and the margins in dp as pixels, and the estimate also started from the paginator's fallback viewport instead of the pager's measured size. On a 3x phone that is a density-squared error. For *Pride and Prejudice* it produced **1,846 estimated pages** against **600 measured pages**. The reader painted the estimate and then replaced it with the measured session, so the page and chapter moved under the reader's finger after the first frame.
+
+The fix converts dp/sp to pixels once in `SimplePaginator(density, fontScale)`, passes a real `ReaderViewportSpec` through `ReaderEngine.createSession`, and runs the mobile estimate only after the pager reports a specified viewport. The pagination cache key now includes the viewport. The same fixture estimates **649 pages** (was 1,846) and measures **600**; the remaining difference is the estimate doing its intended job, not a layout change.
+
+### 12.2 The top bar and tab strip painted over the first line
+
+Both readers paint the reader toolbar and tab strip as overlays. The paginated page box reserved the page-info bar but not the overlay stack, so a chapter's heading and first line could sit under the strip.
+
+The shared `epubPaginatedTopReserve` now reserves `topBar + strip - pageMargin + 4dp` in both the measured box and the render box. With the default 16dp vertical margin and visible tabs that is **91dp** (55 + 48 - 16 + 4). Chrome visibility is deliberately excluded from the calculation; including it would repaginate on every chrome toggle and move the page again. Android passes the real tab-strip visibility, and iOS reserves it in every chrome state. On the iPhone 18 Pro simulator with *Pride and Prejudice*, Chapter IV and V headings and first lines clear the strip, chapter V stayed at page 1/5 across 1s and 4s after the change, and hiding/showing chrome kept identical content. The fixture measured **600 pages** in **3,044.5 ms** in the debug simulator; these are not release phone numbers.
+
+### 12.3 Standard Ebooks returned an HTML page instead of the EPUB
+
+Standard Ebooks answers the feed acquisition URL with `application/xhtml+xml` and a `<meta http-equiv="refresh" content="0; url=...epub?download-token=...">` page, plus a session cookie. The old download path saved that interstitial as the book: Android wrote a **10,109-byte** file and opening it failed with `ZipException: zip END header not found`.
+
+The shared `SharedOpdsAcquisition` helper now parses the refresh target (attribute order, quote style, and casing vary), resolves it against the page URL, and both platforms follow up to **3** hops. Android adds an in-memory `CookieJar` to the catalog HTTP client and sends `Referer` on the token request; HTML bodies are capped at **256 KB** and ambiguous bodies are sniffed with the first **8 KB**. iOS inspects the first **32 KB** of the temporary download and restarts the temp file when a refresh is found. A declared EPUB/PDF/ZIP is returned untouched, and non-HTTP refresh targets are rejected.
+
+iOS had one additional failure mode: CFNetwork transparently decoded the gzip response while `Content-Length` still described the compressed bytes (**10,181 decoded / 3,287 declared**), so the completeness check rejected the valid interstitial as "Incomplete download". Download requests now send `Accept-Encoding: identity`, keeping the declared length and any Range offsets on the same byte representation.
+
+Verification: `SharedOpdsAcquisitionTest` and the Android meta-refresh/cookie HTTP test pass. On the Android emulator the same Standard Ebooks acquisition now saved a valid **831,931-byte** EPUB and `unzip -t` reported no errors; the file imported and opened successfully.
+
+On iOS the same flow now saves a valid **831,931-byte** *Pride and Prejudice* EPUB. That exposed a second, independent failure: saving failed with "Could not save downloaded file" when a lowercase `pride_and_prejudice.epub` already existed. APFS treats names case-insensitively, but `fileExistsAtPath` missed the differently-cased file, so the unique-name check chose `Pride_and_Prejudice.epub` and `moveItemAtPath` then failed. `uniqueFileName` now compares directory entries without case; the seeded collision correctly produced `Pride_and_Prejudice_1.epub` and the download completed. A fresh **535,522-byte** *The Time Machine* acquisition also opened in the reader at its title page, confirming the full Standard Ebooks HTML→token→EPUB→open path. `IosOpdsDownloadResumeTest` covers the meta-refresh follow, Referer, identity encoding, range restarts, and the case-only collision.
+
 ## What did **not** show up as a win
 
 Measured so these do not get re-litigated:
