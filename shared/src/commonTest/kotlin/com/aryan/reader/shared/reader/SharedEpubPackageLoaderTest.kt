@@ -878,6 +878,32 @@ class SharedEpubPackageLoaderTest {
         assertTrue(Base64.Default.decode(encoded).contentEquals(clearFont))
     }
 
+    @Test
+    fun `loadPrepared reuses a package parsed from the same archive`() {
+        val archive = MapEpubArchive(
+            mapOf(
+                "META-INF/container.xml" to """
+                    <container><rootfiles><rootfile full-path="OPS/package.opf"/></rootfiles></container>
+                """.trimIndent().encodeToByteArray(),
+                "OPS/package.opf" to """
+                    <package><metadata><title>Prepared</title></metadata>
+                    <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                    <spine><itemref idref="c1"/></spine></package>
+                """.trimIndent().encodeToByteArray(),
+                "OPS/c1.xhtml" to "<html><body><p>Hello prepared</p></body></html>".encodeToByteArray(),
+            )
+        )
+        val prepared = SharedEpubPackageLoader.prepare(archive)
+        val book = SharedEpubPackageLoader.loadPrepared(
+            archive = archive,
+            sourceId = "prepared",
+            fileName = "prepared.epub",
+            preparedPackage = prepared,
+        )
+
+        assertEquals(listOf("Hello prepared"), book.chapters.map { it.plainText.trim() })
+    }
+
     private class MapEpubArchive(private val values: Map<String, ByteArray>) : SharedEpubArchive {
         override val entryPaths: Set<String> = values.keys
         override fun readBytes(path: String): ByteArray? = values[path]

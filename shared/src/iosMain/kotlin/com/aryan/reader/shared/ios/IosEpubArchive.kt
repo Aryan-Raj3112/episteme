@@ -113,6 +113,10 @@ import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSFileSize
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import platform.Foundation.NSLock
 import platform.Foundation.NSNumber
 import platform.Foundation.NSURL
@@ -605,28 +609,43 @@ internal fun loadIosEpubBook(book: BookItem): SharedEpubBook {
     }
     val archive = openIosZipArchive(book.path)
         ?: error("EPUB path is unavailable")
+    // The ZIP index is already in memory; parse container.xml/OPF now so the
+    // package loader does not repeat it after the archive hand-off.
+    val preparedPackage = runCatching { SharedEpubPackageLoader.prepare(archive) }.getOrNull()
     // Register under the stable stored path (ref for linked folders) so later
     // borrows resolve through scope rather than a dead absolute path.
     IosEpubResourceStore.register(book.id, book.path ?: "<null>", archive)
     iosEpubLoadLog { "Archive opened entries=${archive.entryPaths.size} elapsed=${currentTimestamp() - startedAt}ms" }
     val loadMark = sharedEpubOpenTraceMark()
-    val loaded = SharedEpubPackageLoader.load(
-        archive = archive,
-        sourceId = book.id,
-        fileName = book.displayName.ifBlank { (book.path ?: "").substringAfterLast('/') }
-    )
+    val loaded = if (preparedPackage == null) {
+        SharedEpubPackageLoader.load(
+            archive = archive,
+            sourceId = book.id,
+            fileName = book.displayName.ifBlank { (book.path ?: "").substringAfterLast('/') },
+        )
+    } else {
+        SharedEpubPackageLoader.loadPrepared(
+            archive = archive,
+            sourceId = book.id,
+            fileName = book.displayName.ifBlank { (book.path ?: "").substringAfterLast('/') },
+            preparedPackage = preparedPackage,
+        )
+    }
     val parseMs = sharedEpubOpenTraceElapsedMs(loadMark)
     sharedEpubOpenTrace { "iosLoad packageLoaderDone ms=${sharedEpubOpenTraceMs(parseMs)} totalMs=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(traceMark))}" }
     iosEpubLoadLog { "Load finished chapters=${loaded.chapters.size} elapsed=${currentTimestamp() - startedAt}ms" }
     val saveMark = sharedEpubOpenTraceMark()
     book.iosBookLoadCacheSave(cacheKey, loaded)
-    sharedEpubOpenTrace { "iosLoad cacheSave ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(saveMark))} totalMs=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(traceMark))}" }
+    sharedEpubOpenTrace { "iosLoad cacheEnqueued ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(saveMark))} totalMs=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(traceMark))}" }
     return loaded
 }
 
 private val iosBookLoadMemoryCache = SharedLruMemoryCache<String, SharedEpubBook>(maxEntries = 6)
 private val iosBookLoadDiskCache = SharedBookLoadCache()
 private val iosBookLoadLock = NSLock()
+private val iosBookLoadCacheWriteLock = NSLock()
+private val iosBookLoadCacheWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+private var iosBookLoadCacheWriteGeneration = 0L
 
 private fun BookItem.iosBookLoadCacheKey(): SharedBookLoadCacheKey? {
     // Scope must be held across resolve+stat; the short resolver alone dies on
@@ -651,8 +670,26 @@ private fun BookItem.iosBookLoadCacheKey(): SharedBookLoadCacheKey? {
 
 private fun BookItem.iosBookLoadCacheSave(key: SharedBookLoadCacheKey?, book: SharedEpubBook) {
     if (key == null) return
-    iosBookLoadDiskCache.save(key, book)
-    iosBookLoadMemoryPut(key.cacheId, book)
+    // The in-memory entry is what subsequent opens in this session hit. Encoding and
+    // writing the 1-3 MB protobuf record must not sit on the first-page path, so the
+    // disk write runs on a serialized background scope. Taking the write lock around
+    // the memory put makes a concurrent clear() unable to retain this book.
+    iosBookLoadCacheWriteLock.lock()
+    try {
+        val generation = iosBookLoadCacheWriteGeneration
+        iosBookLoadMemoryPut(key.cacheId, book)
+        iosBookLoadCacheWriteScope.launch {
+            iosBookLoadCacheWriteLock.lock()
+            try {
+                if (generation != iosBookLoadCacheWriteGeneration) return@launch
+                runCatching { iosBookLoadDiskCache.save(key, book) }
+            } finally {
+                iosBookLoadCacheWriteLock.unlock()
+            }
+        }
+    } finally {
+        iosBookLoadCacheWriteLock.unlock()
+    }
 }
 
 private fun iosBookLoadMemoryGet(cacheId: String): SharedEpubBook? {
@@ -680,13 +717,21 @@ private fun iosBookLoadMemoryPut(cacheId: String, book: SharedEpubBook) {
  * their reader; reopening a book reprocesses it from the source file.
  */
 internal fun clearIosBookCaches() {
-    iosBookLoadLock.lock()
+    iosBookLoadCacheWriteLock.lock()
     try {
-        iosBookLoadMemoryCache.clear()
+        // Bump the generation before clearing so queued writes cannot repopulate
+        // the cache after a delete/clear.
+        iosBookLoadCacheWriteGeneration++
+        iosBookLoadLock.lock()
+        try {
+            iosBookLoadMemoryCache.clear()
+        } finally {
+            iosBookLoadLock.unlock()
+        }
+        runCatching { iosBookLoadDiskCache.clear() }
     } finally {
-        iosBookLoadLock.unlock()
+        iosBookLoadCacheWriteLock.unlock()
     }
-    runCatching { iosBookLoadDiskCache.clear() }
     runCatching { defaultSharedEpubPageCacheStorage().deleteAll() }
     iosEpubLoadLog { "Book caches cleared (load memory+disk, pagination disk)" }
 }

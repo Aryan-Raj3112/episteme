@@ -18,8 +18,7 @@ interface SharedEpubArchive {
     fun readText(path: String): String? = readBytes(path)?.decodeToString()
 }
 
-private class ParsedMobileEpubPackage(
-    private val archive: SharedEpubArchive,
+internal class ParsedMobileEpubPackage(
     val entryPaths: List<String>,
     val packageRoot: SharedXmlDocumentNode,
     val metadata: SharedXmlDocumentNode,
@@ -27,16 +26,12 @@ private class ParsedMobileEpubPackage(
     val spineNode: SharedXmlDocumentNode,
     val spineIds: List<String>
 ) {
-    private val entryPathSet = entryPaths.toSet()
+    val entryPathSet = entryPaths.toSet()
 
     fun actualPath(path: String): String? {
         val safe = safeEpubPathOrNull(path) ?: return null
         return safe.takeIf { it in entryPathSet }
     }
-
-    fun text(path: String): String? = actualPath(path)?.let(archive::readText)
-
-    fun bytes(path: String): ByteArray? = actualPath(path)?.let(archive::readBytes)
 }
 
 private fun parseMobileEpubPackage(archive: SharedEpubArchive): ParsedMobileEpubPackage {
@@ -83,7 +78,6 @@ private fun parseMobileEpubPackage(archive: SharedEpubArchive): ParsedMobileEpub
             .map { it.attribute("idref") }
     )
     return ParsedMobileEpubPackage(
-        archive = archive,
         entryPaths = entryPaths,
         packageRoot = packageRoot,
         metadata = metadata,
@@ -94,21 +88,69 @@ private fun parseMobileEpubPackage(archive: SharedEpubArchive): ParsedMobileEpub
 }
 
 object SharedEpubPackageLoader {
+    /**
+     * Parses container.xml + the OPF package document without reading a chapter.
+     * Callers on a ZIP archive can run this once after the archive is opened,
+     * then hand the result to [loadPrepared] to avoid a second OPF pass.
+     */
+    internal fun prepare(archive: SharedEpubArchive): ParsedMobileEpubPackage {
+        val mark = sharedEpubOpenTraceMark()
+        val parsed = parseMobileEpubPackage(archive)
+        sharedEpubOpenTrace {
+            "packageLoad archiveIndexPrepared ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(mark))} " +
+                "spineItems=${parsed.spineIds.size} manifestItems=${parsed.manifest.size}"
+        }
+        return parsed
+    }
+
     fun load(
         archive: SharedEpubArchive,
         sourceId: String,
         fileName: String,
-        shouldUseToc: Boolean = true
+        shouldUseToc: Boolean = true,
+    ): SharedEpubBook = loadWithPreparedPackage(
+        archive = archive,
+        sourceId = sourceId,
+        fileName = fileName,
+        shouldUseToc = shouldUseToc,
+        preparedPackage = null,
+    )
+
+    /**
+     * Load path for callers that already parsed the same [archive] with [prepare].
+     * The package must come from the same archive instance.
+     */
+    internal fun loadPrepared(
+        archive: SharedEpubArchive,
+        sourceId: String,
+        fileName: String,
+        preparedPackage: ParsedMobileEpubPackage,
+        shouldUseToc: Boolean = true,
+    ): SharedEpubBook = loadWithPreparedPackage(
+        archive = archive,
+        sourceId = sourceId,
+        fileName = fileName,
+        shouldUseToc = shouldUseToc,
+        preparedPackage = preparedPackage,
+    )
+
+    private fun loadWithPreparedPackage(
+        archive: SharedEpubArchive,
+        sourceId: String,
+        fileName: String,
+        shouldUseToc: Boolean,
+        preparedPackage: ParsedMobileEpubPackage?,
     ): SharedEpubBook {
         val loadMark = sharedEpubOpenTraceMark()
         sharedEpubOpenTrace { "packageLoad start sourceId=$sourceId fileName=$fileName entries=${archive.entryPaths.size}" }
         val parseStart = sharedEpubOpenTraceMark()
-        val parsedPackage = parseMobileEpubPackage(archive)
+        val parsedPackage = preparedPackage ?: parseMobileEpubPackage(archive)
         sharedEpubOpenTrace { "packageLoad containerParsedAndOpfParsed ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(parseStart))} spineItems=${parsedPackage.spineIds.size} manifestItems=${parsedPackage.manifest.size}" }
         val normalizedEntries = parsedPackage.entryPaths
-        val normalizedEntrySet = normalizedEntries.toSet()
-        fun text(path: String): String? = parsedPackage.text(path)
-        fun bytes(path: String): ByteArray? = parsedPackage.bytes(path)
+        val normalizedEntrySet = parsedPackage.entryPathSet
+
+        fun text(path: String): String? = parsedPackage.actualPath(path)?.let(archive::readText)
+        fun bytes(path: String): ByteArray? = parsedPackage.actualPath(path)?.let(archive::readBytes)
         val packageRoot = parsedPackage.packageRoot
         val metadata = parsedPackage.metadata
         val manifest = parsedPackage.manifest
@@ -1099,7 +1141,7 @@ fun loadSharedEpubTtsChapters(
     fileName: String,
 ): List<SharedEpubTtsChapter> {
     val parsedPackage = parseMobileEpubPackage(archive)
-    fun text(path: String): String? = parsedPackage.text(path)
+    fun text(path: String): String? = parsedPackage.actualPath(path)?.let(archive::readText)
     val manifest = parsedPackage.manifest
     val spineNode = parsedPackage.spineNode
     val spineIds = parsedPackage.spineIds
