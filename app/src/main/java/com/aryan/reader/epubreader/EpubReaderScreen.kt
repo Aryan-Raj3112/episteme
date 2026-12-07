@@ -5301,6 +5301,9 @@ fun EpubReaderHost(
                     focusManager = focusManager,
                     format = format,
                     pageInfoBarHeight = pageInfoBarHeight,
+                    isTextTabStripVisible = uiState.isTabsEnabled &&
+                        uiState.textOpenTabs.isNotEmpty() &&
+                        !reflowSession,
                     prefs = prefs,
                     readerCacheBookId = readerCacheBookId,
                     scope = scope,

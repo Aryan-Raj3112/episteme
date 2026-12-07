@@ -10,6 +10,8 @@ import com.aryan.reader.shared.reader.ReaderReadingMode
 import com.aryan.reader.shared.reader.DefaultReaderPageSpreadGutterDp
 import com.aryan.reader.shared.reader.ReaderSettings
 import com.aryan.reader.shared.reader.SharedReaderTextAlign
+import com.aryan.reader.shared.ui.SharedReaderEpubTopBarHeight
+import com.aryan.reader.shared.ui.SharedReaderTabStripHeight
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -94,6 +96,33 @@ fun pageInfoBarBottomReserve(
     if (!barVisible) return 0.dp
     if (!shouldReserveEpubPageInfoBarSpace(pageInfoMode, showReaderChrome, isNativeVerticalMode = false)) return 0.dp
     return contentHeight + bottomPad
+}
+
+/**
+ * Top space a paginated EPUB page must reserve above its text.
+ *
+ * The tab strip is part of the document stack, not of the transient reader
+ * chrome, so it stays visible (and paints over the page) on every chrome state.
+ * Folding its height into the page box keeps measured pagination and rendering
+ * on the same rectangle while ensuring the first line is never hidden under the
+ * strip. Chrome visibility deliberately does not participate: otherwise every
+ * tap would repaginate and move the page under the reader's finger.
+ */
+fun epubPaginatedTopReserve(
+    pageInfoReserveTop: Dp,
+    verticalMargin: Dp,
+    tabStripVisible: Boolean,
+    topBarHeight: Dp = SharedReaderEpubTopBarHeight,
+    tabStripHeight: Dp = SharedReaderTabStripHeight,
+    clearance: Dp = 4.dp,
+): Dp {
+    // The toolbars and tab strip paint over the page, so the page box has to
+    // start below them even while that chrome is hidden; otherwise the first
+    // line sits under the strip as soon as the reader taps to show chrome. The
+    // page's own top margin supplies part of that clearance, so only the
+    // uncovered remainder is reserved.
+    val chromeHeight = topBarHeight + if (tabStripVisible) tabStripHeight else 0.dp
+    return pageInfoReserveTop + (chromeHeight - verticalMargin + clearance).coerceAtLeast(0.dp)
 }
 
 fun stepEpubFormatValue(

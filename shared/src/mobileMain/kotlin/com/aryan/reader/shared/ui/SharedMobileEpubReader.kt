@@ -79,6 +79,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.BookItem
+import com.aryan.reader.shared.SystemUiMode
+import com.aryan.reader.shared.epubPaginatedTopReserve
 import com.aryan.reader.shared.isReaderOwnedTtsSession
 import com.aryan.reader.shared.Tag
 import com.aryan.reader.shared.CustomFontItem
@@ -827,6 +829,7 @@ fun SharedMobileEpubReaderScreen(
     var directNavigationCommandScript by remember(book.id) { mutableStateOf<String?>(null) }
     var directNavigationRequestId by remember(book.id) { mutableLongStateOf(Long.MIN_VALUE) }
     var readerViewport by remember(book.id) { mutableStateOf(ReaderViewportSpec(0, 0)) }
+    var paginatedStableTopInset by remember { mutableStateOf(0.dp) }
     val readerDensity = LocalDensity.current
     val readerTextMeasurer = rememberTextMeasurer()
     val paginationCacheWriteScope = rememberCoroutineScope()
@@ -881,6 +884,11 @@ fun SharedMobileEpubReaderScreen(
     // stable across chrome toggles: the live chrome-dependent pad would
     // repaginate on every tap, so the paginator uses the chrome-independent
     // maximum and the render box shares it.
+    // The tab strip is a document-stack row, not transient chrome: it stays
+    // visible while reading and paints over the page. Reserve its height in the
+    // page box on every chrome state so measured pagination and rendering agree
+    // and a chapter's first line is never clipped by the strip.
+    val readerTabStripVisible = textTabsEnabled && textTabs.isNotEmpty() && !tabStripHidden
     val pageInfoBarContentHeight = sharedMobileEpubPageInfoBarContentHeight()
     val nativePaginatedPageInfoReserveTop = if (
         settings.pageInfoPosition == PageInfoPosition.TOP &&
@@ -906,6 +914,11 @@ fun SharedMobileEpubReaderScreen(
         ),
         contentHeight = pageInfoBarContentHeight,
         bottomPad = nativePaginatedPageInfoMaxBottomPad
+    )
+    val nativePaginatedTopReserve = epubPaginatedTopReserve(
+        pageInfoReserveTop = nativePaginatedPageInfoReserveTop,
+        verticalMargin = paginatedSettings.resolvedVerticalMargin.dp,
+        tabStripVisible = readerTabStripVisible
     )
 
     fun refreshSelectedTocIndex(
@@ -951,38 +964,24 @@ fun SharedMobileEpubReaderScreen(
         }
     }
 
-    // Android parity (PaginatedReader 400ms debounce): format sliders fire
-    // onSettingsChange per pixel; without a debounce every tick pays a full
-    // ReaderEngine.createSession + repaginate + persist, which froze iOS while
-    // fiddling with font settings. Initial open stays fast (no delay when no
-    // pages yet); subsequent layout changes wait for 400ms quiet.
-    LaunchedEffect(loadedBook, paginatedSettings.layoutSignature()) {
-        val epub = loadedBook ?: return@LaunchedEffect
-        if (pages.isNotEmpty()) delay(400)
-        if (measuredPagesApplied) return@LaunchedEffect
-        val locator = currentLocator ?: book.readerPosition
-        val sessionMark = sharedEpubOpenTraceMark()
-        val readerState = withContext(Dispatchers.Default) {
-            ReaderEngine().createSession(
-                book = epub,
-                settings = paginatedSettings,
-                initialPageIndex = currentPageIndex,
-                initialLocator = locator
-            ).reader
-        }
-        sharedEpubOpenTrace { "readerScreen estimateSession ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(sessionMark))} pages=${readerState.pages.size}" }
-        pages = readerState.pages
-        currentPageIndex = readerState.currentPageIndex.coerceIn(0, readerState.pages.lastIndex.coerceAtLeast(0))
-    }
-
     // Android parity (PaginatedReader BoxWithConstraints): onSizeChanged above
     // observes the pre-inset fullscreen box, but the pager renders inside the
     // status inset and the PageInfo reserve. Deriving the paginated viewport
     // arithmetically keeps measured pagination and rendering on the same box.
-    val paginatedViewportTopInset = if (!systemUiHidden) {
-        WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
-    } else {
+    // Android benchmark (EpubReaderScreen stableChromeTopPadding): paginate
+    // against the status-bar height even while the status bar is hidden with
+    // the chrome. Using the visible inset here made every chrome toggle change
+    // the measured viewport by 62pt on iOS and reflow the page.
+    val currentSafeTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    LaunchedEffect(currentSafeTopInset) {
+        if (currentSafeTopInset > paginatedStableTopInset) {
+            paginatedStableTopInset = currentSafeTopInset
+        }
+    }
+    val paginatedViewportTopInset = if (settings.systemUiMode == SystemUiMode.HIDDEN) {
         0.dp
+    } else {
+        maxOf(currentSafeTopInset, paginatedStableTopInset)
     }
     // iOS landscape notch: the physical cutout lives in the horizontal
     // safeDrawing insets even when status bars hide. Pagination must measure
@@ -996,7 +995,7 @@ fun SharedMobileEpubReaderScreen(
         readerViewport,
         paginatedViewportTopInset,
         paginatedViewportHorizontalInsets,
-        nativePaginatedPageInfoReserveTop,
+        nativePaginatedTopReserve,
         nativePaginatedPageInfoReserveBottom,
         settings.readingMode,
         readerDensity
@@ -1007,7 +1006,7 @@ fun SharedMobileEpubReaderScreen(
             with(readerDensity) {
                 val usedHeightPx = (
                     paginatedViewportTopInset.roundToPx() +
-                        nativePaginatedPageInfoReserveTop.roundToPx() +
+                        nativePaginatedTopReserve.roundToPx() +
                         nativePaginatedPageInfoReserveBottom.roundToPx()
                     ).coerceAtLeast(0)
                 val usedWidthPx = paginatedViewportHorizontalInsets.roundToPx().coerceAtLeast(0)
@@ -1017,6 +1016,34 @@ fun SharedMobileEpubReaderScreen(
                 )
             }
         }
+    }
+
+    // Android parity (PaginatedReader 400ms debounce): format sliders fire
+    // onSettingsChange per pixel; without a debounce every tick pays a full
+    // ReaderEngine.createSession + repaginate + persist, which froze iOS while
+    // fiddling with font settings. Initial open stays fast (no delay when no
+    // pages yet); subsequent layout changes wait for 400ms quiet.
+    LaunchedEffect(loadedBook, paginatedSettings.layoutSignature(), paginatedContentViewport) {
+        val epub = loadedBook ?: return@LaunchedEffect
+        if (pages.isNotEmpty()) delay(400)
+        if (measuredPagesApplied) return@LaunchedEffect
+        val locator = currentLocator ?: book.readerPosition
+        val sessionMark = sharedEpubOpenTraceMark()
+        val readerState = withContext(Dispatchers.Default) {
+            ReaderEngine(
+                density = readerDensity.density,
+                fontScale = readerDensity.fontScale
+            ).createSession(
+                book = epub,
+                settings = paginatedSettings,
+                initialPageIndex = currentPageIndex,
+                initialLocator = locator,
+                viewport = paginatedContentViewport.takeIf { it.isSpecified }
+            ).reader
+        }
+        sharedEpubOpenTrace { "readerScreen estimateSession ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(sessionMark))} pages=${readerState.pages.size}" }
+        pages = readerState.pages
+        currentPageIndex = readerState.currentPageIndex.coerceIn(0, readerState.pages.lastIndex.coerceAtLeast(0))
     }
 
     LaunchedEffect(
@@ -2434,8 +2461,11 @@ fun SharedMobileEpubReaderScreen(
                     // horizontal insets, keeping measure and render aligned.
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .then(
-                        if (!systemUiHidden) {
-                            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                        if (settings.systemUiMode != SystemUiMode.HIDDEN) {
+                            // Hold the status-bar inset even while chrome (and the
+                            // bar) is hidden, so pagination and rendering keep the
+                            // same top edge across chrome toggles.
+                            Modifier.padding(top = paginatedViewportTopInset)
                         } else {
                             Modifier
                         }
@@ -2835,11 +2865,14 @@ fun SharedMobileEpubReaderScreen(
                             // Android parity (EpubReaderRenderSurfaces paginated):
                             // shrink the pager by the PageInfo reserve instead of
                             // overlaying the bar, so the chapter end lands above it.
-                            // Matches paginatedContentViewport above.
+                            // The tab strip reserve is part of the same page box; it
+                            // is independent of chrome visibility so toggling chrome
+                            // never moves or repaginates the page. Matches
+                            // paginatedContentViewport above.
                             Box(
                                 Modifier.fillMaxSize()
                                     .padding(
-                                        top = nativePaginatedPageInfoReserveTop,
+                                        top = nativePaginatedTopReserve,
                                         bottom = nativePaginatedPageInfoReserveBottom
                                     )
                             ) {
@@ -3626,7 +3659,7 @@ fun SharedMobileEpubReaderScreen(
                         onToggleMediaOverlay = ::toggleMediaOverlay,
                         // Same rule as the page renderer's strip: the reflow reader only ever offers
                         // tabs it can open in place, and a derived reflow view owns none.
-                        tabStrip = if (textTabsEnabled && textTabs.isNotEmpty() && !tabStripHidden) {
+                        tabStrip = if (readerTabStripVisible) {
                             {
                                 SharedReaderTabStrip(
                                     tabs = remember(textTabs, displayNameMode) {

@@ -89,12 +89,16 @@ data class ReaderSessionState(
 }
 
 class ReaderEngine(
-    private val paginator: SimplePaginator = SimplePaginator()
+    density: Float = 1f,
+    fontScale: Float = 1f,
+    private val paginator: SimplePaginator = SimplePaginator(density, fontScale)
 ) {
     private data class PaginationCacheKey(
         val bookId: String,
         val chapterSignature: Int,
-        val layoutSignature: ReaderLayoutSignature
+        val layoutSignature: ReaderLayoutSignature,
+        val viewportWidthPx: Int,
+        val viewportHeightPx: Int
     )
 
     private val paginationCache = mutableMapOf<PaginationCacheKey, List<ReaderPage>>()
@@ -107,9 +111,10 @@ class ReaderEngine(
         initialLocator: ReaderLocator? = null,
         bookmarks: List<ReaderBookmark> = emptyList(),
         highlights: List<UserHighlight> = emptyList(),
-        paginationMode: ReaderPaginationMode = ReaderPaginationMode.FULL
+        paginationMode: ReaderPaginationMode = ReaderPaginationMode.FULL,
+        viewport: ReaderViewportSpec? = null
     ): ReaderSessionState {
-        val pages = pagesFor(book, settings, initialLocator, initialPageIndex, paginationMode)
+        val pages = pagesFor(book, settings, initialLocator, initialPageIndex, paginationMode, viewport)
         val locatorResolvedIndex = initialLocator
             ?.let { pages.findPageIndexForLocator(it) }
             ?.takeIf { it >= 0 }
@@ -536,29 +541,47 @@ class ReaderEngine(
         settings: ReaderSettings,
         initialLocator: ReaderLocator? = null,
         initialPageIndex: Int = 0,
-        paginationMode: ReaderPaginationMode = ReaderPaginationMode.FULL
+        paginationMode: ReaderPaginationMode = ReaderPaginationMode.FULL,
+        viewport: ReaderViewportSpec? = null
     ): List<ReaderPage> {
         if (paginationMode == ReaderPaginationMode.ANCHOR_CHAPTER_ONLY && settings.readingMode == ReaderReadingMode.PAGINATED) {
-            return paginator.paginateAnchorChapter(
-                book = book,
-                settings = settings,
-                anchorChapterIndex = initialLocator?.chapterIndex,
-                fallbackPageIndex = initialLocator?.pageIndex ?: initialPageIndex
-            )
+            return if (viewport != null) {
+                paginator.paginateAnchorChapter(
+                    book = book,
+                    settings = settings,
+                    anchorChapterIndex = initialLocator?.chapterIndex,
+                    fallbackPageIndex = initialLocator?.pageIndex ?: initialPageIndex,
+                    viewportWidth = viewport.widthPx,
+                    viewportHeight = viewport.heightPx
+                )
+            } else {
+                paginator.paginateAnchorChapter(
+                    book = book,
+                    settings = settings,
+                    anchorChapterIndex = initialLocator?.chapterIndex,
+                    fallbackPageIndex = initialLocator?.pageIndex ?: initialPageIndex
+                )
+            }
         }
         val key = PaginationCacheKey(
             bookId = book.id,
             chapterSignature = book.chapters.fold(1) { acc, chapter ->
                 31 * acc + chapter.id.hashCode() + chapter.plainText.length + chapter.plainText.hashCode()
             },
-            layoutSignature = settings.layoutSignature()
+            layoutSignature = settings.layoutSignature(),
+            viewportWidthPx = viewport?.widthPx ?: 0,
+            viewportHeightPx = viewport?.heightPx ?: 0
         )
         paginationCache[key]?.let { pages ->
             paginationCacheAccessOrder.remove(key)
             paginationCacheAccessOrder += key
             return pages
         }
-        val pages = paginator.paginate(book, settings)
+        val pages = if (viewport != null) {
+            paginator.paginate(book, settings, viewport.widthPx, viewport.heightPx)
+        } else {
+            paginator.paginate(book, settings)
+        }
         paginationCache[key] = pages
         paginationCacheAccessOrder += key
         while (paginationCacheAccessOrder.size > 8) {

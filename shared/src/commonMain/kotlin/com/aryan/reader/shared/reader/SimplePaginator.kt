@@ -4,7 +4,10 @@ import com.aryan.reader.paginatedreader.SemanticTextBlock
 import com.aryan.reader.shared.sharedNativeFontSizeSp
 import com.aryan.reader.shared.sharedPaginationBaseLineHeightSp
 
-class SimplePaginator : SharedReaderPaginator {
+class SimplePaginator(
+    private val density: Float = 1f,
+    private val fontScale: Float = 1f,
+) : SharedReaderPaginator {
     override suspend fun paginate(
         book: SharedEpubBook,
         settings: ReaderSettings,
@@ -141,14 +144,24 @@ class SimplePaginator : SharedReaderPaginator {
         viewportWidth: Int,
         viewportHeight: Int
     ): Int {
-        val usableWidth = (viewportWidth - settings.resolvedHorizontalMargin * 2).coerceAtLeast(360)
-        val usableHeight = (viewportHeight - settings.resolvedVerticalMargin * 2).coerceAtLeast(360)
-        val averageCharWidth = settings.sharedNativeFontSizeSp() * 0.55f
+        // The viewport is in pixels while font size, leading and margins are in
+        // dp/sp. Convert once, or the estimate silently multiplies capacity by
+        // density squared (3x3 on a phone) and under-counts pages by ~2-4x,
+        // which made the measured layout visibly jump when it replaced the
+        // first-paint estimate.
+        val densityScale = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val fontScaleValue = fontScale.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val textScale = densityScale * fontScaleValue
+        val usableWidth = (viewportWidth - settings.resolvedHorizontalMargin * 2f * densityScale)
+            .coerceAtLeast(360f)
+        val usableHeight = (viewportHeight - settings.resolvedVerticalMargin * 2f * densityScale)
+            .coerceAtLeast(360f)
+        val averageCharWidth = settings.sharedNativeFontSizeSp() * textScale * 0.55f
         // Native pagination leading, Android benchmark parity: the estimate has to
         // use the leading the measured paginator draws with.
-        val lineHeight = settings.sharedPaginationBaseLineHeightSp()
+        val lineHeight = settings.sharedPaginationBaseLineHeightSp() * textScale
         val charsPerLine = (usableWidth / averageCharWidth).toInt().coerceAtLeast(35)
         val linesPerPage = (usableHeight / lineHeight).toInt().coerceAtLeast(12)
-        return (charsPerLine * linesPerPage).coerceIn(900, 4_500)
+        return (charsPerLine * linesPerPage).coerceIn(300, 4_500)
     }
 }

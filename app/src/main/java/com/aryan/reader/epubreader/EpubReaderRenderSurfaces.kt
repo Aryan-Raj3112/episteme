@@ -353,6 +353,7 @@ internal fun EpubReaderRenderSurfaces(
     focusManager: FocusManager,
     format: EpubReaderFormatState,
     pageInfoBarHeight: Dp,
+    isTextTabStripVisible: Boolean,
     prefs: EpubReaderReadingPrefsState,
     readerCacheBookId: String,
     scope: CoroutineScope,
@@ -1896,11 +1897,21 @@ internal fun EpubReaderRenderSurfaces(
                         ) pageInfoBarHeight else 0.dp
                         val contentTopPadding = if (prefs.pageInfoPosition == PageInfoPosition.TOP) pageInfoReserve else 0.dp
                         val contentBottomPadding = if (prefs.pageInfoPosition == PageInfoPosition.BOTTOM) pageInfoReserve else 0.dp
+                        // Chrome and the tab strip paint over the page. Reserve the
+                        // uncovered part of that stack in the paginator itself so the
+                        // first line never sits under the strip; the page's own
+                        // vertical margin supplies the rest and 4dp keeps glyph tops
+                        // clear of the surface edge.
+                        val paginatedChromeTopReserve = com.aryan.reader.shared.epubPaginatedTopReserve(
+                            pageInfoReserveTop = 0.dp,
+                            verticalMargin = 16.dp * format.currentVerticalMargin,
+                            tabStripVisible = isTextTabStripVisible
+                        )
 
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(top = contentTopPadding)
+                                .padding(top = contentTopPadding + paginatedChromeTopReserve)
                                 .padding(bottom = contentBottomPadding)
                                 .testTag("ReaderContainer")
                         ) {
