@@ -167,7 +167,7 @@ class RecentFileDaoReadingPositionTest {
     }
 
     @Test
-    fun `recent file summary keeps only description previews while full lookup keeps metadata`() = runTest {
+    fun `recent file summary omits descriptions while full lookup keeps metadata`() = runTest {
         val longDescription = "Summary ".repeat(2_000)
         val longOriginalDescription = "Original ".repeat(2_000)
         dao.insertOrUpdateFile(
@@ -180,8 +180,8 @@ class RecentFileDaoReadingPositionTest {
         val summary = dao.getRecentFiles().first().single()
         val full = dao.getFileByBookId("book-1")!!
 
-        assertEquals(512, summary.description?.length)
-        assertEquals(512, summary.originalDescription?.length)
+        assertNull(summary.description)
+        assertNull(summary.originalDescription)
         assertEquals(longDescription, full.description)
         assertEquals(longOriginalDescription, full.originalDescription)
     }

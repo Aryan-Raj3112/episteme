@@ -52,6 +52,7 @@ import com.aryan.reader.pdf.PdfRichTextRepository
 import com.aryan.reader.epub.ImportedFileCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -131,9 +132,13 @@ class RecentFilesRepository(
     }
 
     override fun getRecentFilesFlow(): Flow<List<RecentFileItem>> {
-        return recentFileDao.getRecentFiles().map { entities ->
-            entities.map { it.toRecentFileItem() }
-        }
+        return recentFileDao.getRecentFiles()
+            .map { entities ->
+                entities.map { it.toRecentFileItem() }
+            }
+            // The list projection is the largest per-emission allocation on Android; keep
+            // the row-to-model mapping off Main so a library refresh cannot add a frame.
+            .flowOn(Dispatchers.Default)
     }
 
     override suspend fun getFileByBookId(bookId: String): RecentFileItem? = withContext(Dispatchers.IO) {
