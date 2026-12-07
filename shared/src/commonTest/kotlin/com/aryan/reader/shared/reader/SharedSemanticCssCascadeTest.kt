@@ -43,6 +43,46 @@ class SharedSemanticCssCascadeTest {
     }
 
     @Test
+    fun `a heading laid out as block spans keeps its lines apart`() {
+        // Books set deliberate two-line headings as `h1 span { display: block }`, one span per
+        // line; run together they read as a single mangled line.
+        val block = sharedEpubHtmlToSemanticBlocks(
+            """<h1><span class="ti-first">Navigation:</span> <span class="ti-second">Map &amp; Compass</span></h1>""",
+            parseSharedSemanticCss(
+                mapOf("book.css" to "h1 .ti-first { display: block; } h1 .ti-second { display: block; }")
+            )
+        ).single() as com.aryan.reader.paginatedreader.SemanticTextBlock
+
+        assertEquals("Navigation:\nMap & Compass", block.text)
+
+        val inline = sharedEpubHtmlToSemanticBlocks(
+            """<h1><span class="ti-first">Navigation:</span> <span class="ti-second">Map &amp; Compass</span></h1>""",
+            SharedSemanticCssSnapshot.EMPTY
+        ).single() as com.aryan.reader.paginatedreader.SemanticTextBlock
+        assertEquals("Navigation: Map & Compass", inline.text)
+    }
+
+    @Test
+    fun `an author no indent rule removes the paragraph indent`() {
+        // The importer carries "text-indent: 0" out of band on this attribute, because
+        // inline style does not survive sanitizing.
+        val flush = paragraph(
+            """<p class="noindent" data-reader-text-indent="0">Flush left.</p>""",
+            "book.css" to "p { text-indent: 1.2em; }"
+        )
+        val indented = paragraph(
+            """<p>Indented.</p>""",
+            "book.css" to "p { text-indent: 1.2em; }"
+        )
+
+        assertEquals(0.sp, flush.style.paragraphStyle.textIndent?.firstLine)
+        assertTrue(
+            (indented.style.paragraphStyle.textIndent?.firstLine?.value ?: 0f) > 0f,
+            "an ordinary paragraph keeps the publication's indent"
+        )
+    }
+
+    @Test
     fun `id beats class beats tag and later source order breaks ties`() {
         val block = paragraph(
             """<p id="lead" class="intro">Hello</p>""",

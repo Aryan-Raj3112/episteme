@@ -4,7 +4,7 @@ import com.aryan.reader.shared.sharedHtmlToPlainText
 import com.aryan.reader.shared.reader.SharedEpubBook
 import com.aryan.reader.shared.reader.SharedXmlDocumentNode
 import com.aryan.reader.shared.reader.normalizeMobileEpubPath
-import com.aryan.reader.shared.reader.parseSharedXmlDocument
+import com.aryan.reader.shared.reader.parseSharedXmlDocumentFragment
 import com.aryan.reader.shared.reader.percentDecodeMobileEpubPath
 
 /**
@@ -68,12 +68,12 @@ internal fun SharedEpubBook.resolveMobileEpubFootnote(
     val targetChapter = chapters[targetIndex]
 
     val sourceDocument = sourceChapter.htmlContent.takeIf(String::isNotBlank)
-        ?.let(::parseSharedXmlDocument)
+        ?.let(::parseSharedXmlDocumentFragment)
     val sourceNoteref = sourceDocument?.containsNoterefAnchor(href, sourceOwner) == true ||
         sourceChapter.htmlContent.containsNoterefAnchor(href, sourceOwner)
 
     val targetDocument = targetChapter.htmlContent.takeIf(String::isNotBlank)
-        ?.let(::parseSharedXmlDocument)
+        ?.let(::parseSharedXmlDocumentFragment)
         ?: return null
     val targetPathNodes = targetDocument.findNodePath { node ->
         node.attributeByLocalName("id")?.trim() == fragment
@@ -101,8 +101,10 @@ internal fun SharedEpubBook.resolveMobileEpubFootnote(
 private val EpubFootnoteFallbackContainers = setOf("aside", "li", "p", "div", "section")
 
 private fun SharedXmlDocumentNode.isSemanticNote(): Boolean {
-    return attributeByLocalName("type").hasSemanticEpubToken("footnote", "endnote") ||
-        attributeByLocalName("role").hasSemanticEpubToken("doc-footnote", "doc-endnote") ||
+    // "doc-noteref" is also a note marker: sanitized imports carry the note role on the
+    // reference *and* the note itself, and Markdown footnotes emit nothing else.
+    return attributeByLocalName("type").hasSemanticEpubToken("footnote", "endnote", "noteref") ||
+        attributeByLocalName("role").hasSemanticEpubToken("doc-footnote", "doc-endnote", "doc-noteref") ||
         attributeByLocalName("class")
             .orEmpty()
             .split(Regex("\\s+"))

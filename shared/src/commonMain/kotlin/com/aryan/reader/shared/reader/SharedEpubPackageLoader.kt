@@ -394,7 +394,11 @@ object SharedEpubPackageLoader {
             val semanticMs = sharedEpubOpenTraceElapsedMs(semanticMark)
             semanticBlocksTotalMs += semanticMs
             val fallbackTitle = resolveMobileEpubSpineChapterTitle(raw.firstEpubHeading(), index)
+            // A section the publisher keeps out of the TOC still reads in order, but the
+            // drawer must not offer a row for it.
+            val unlisted = bodyOnly.isMobileEpubUnlistedSection()
             val navigation = resolveMobileEpubChapterNavigation(item.absPath, fallbackTitle, navigationMetadata)
+            val isInToc = navigation.isInToc && !unlisted
             val sectionsMark = sharedEpubOpenTraceMark()
             val sections = materializeEpubTocSections(
                 body = body,
@@ -419,7 +423,7 @@ object SharedEpubPackageLoader {
                         htmlContent = body,
                         baseHref = item.absPath,
                         depth = navigation.depth,
-                        isInToc = navigation.isInToc
+                        isInToc = isInToc
                     )
                 )
             } else {
@@ -439,7 +443,7 @@ object SharedEpubPackageLoader {
                         baseHref = item.absPath,
                         fragmentId = section.fragmentId,
                         depth = section.entry.depth,
-                        isInToc = true
+                        isInToc = isInToc
                     )
                 }
             })
@@ -452,7 +456,15 @@ object SharedEpubPackageLoader {
                 "tocSections=${sharedEpubOpenTraceMs(tocSectionsTotalMs)} slowest=$slowestChapterHref (${sharedEpubOpenTraceMs(slowestChapterMs)}ms)"
         }
         val titleResolveMark = sharedEpubOpenTraceMark()
-        val resolvedToc = parsedToc
+        // A publisher-hidden row must not survive as a position in the drawer even though the
+        // chapter itself stays readable, and its children are re-based instead of orphaned.
+        val hiddenChapterPaths = parsedChapters.filterNot { it.isInToc }.mapNotNull { it.baseHref }.toSet()
+        val resolvedToc = filteredMobileEpubTocRows(
+            entries = parsedToc.map {
+                MobileEpubTocEntry(label = it.label, absolutePath = it.href, fragmentId = it.fragmentId, depth = it.depth)
+            },
+            hiddenChapterPaths = hiddenChapterPaths
+        ).map { SharedEpubTocEntry(label = it.label, href = it.absolutePath, fragmentId = it.fragmentId, depth = it.depth) }
         val chapters = parsedChapters.map { chapter ->
             val tocTitle = resolvedToc.firstOrNull {
                 it.href == chapter.baseHref &&

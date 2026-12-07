@@ -107,6 +107,68 @@ data class MobileEpubTocEntry(
     val depth: Int
 )
 
+/**
+ * Class names publishers use on a section that belongs in the reading order but
+ * not in the table of contents. Without honouring them the drawer shows the row
+ * as a gap: an entry that navigates nowhere the reader asked to go.
+ */
+val mobileEpubUnlistedChapterClasses: Set<String> = setOf(
+    "unlisted",
+    "hidden",
+    "notintoc",
+    "not-in-toc",
+    "exclude-from-toc",
+    "excluded-from-toc"
+)
+
+/**
+ * Drops the TOC rows that point at chapters the book keeps out of the TOC
+ * ([hiddenChapterPaths] are the `isInToc == false` chapters).
+ *
+ * Removing a row must not strand its children: a surviving row's depth is
+ * re-based on the nearest surviving ancestor, so `H2` under a hidden `H1`
+ * becomes a top-level row instead of an orphan indented into nothing.
+ * Aliases of a hidden chapter that the book still lists are kept, because the
+ * chapter itself is readable — only its TOC flag says otherwise.
+ */
+/**
+ * Whether a spine document is *unlisted*: it keeps its place in the reading order but the
+ * publisher left it out of the table of contents.
+ *
+ * Only the document's own landmark heading is consulted — the first `h1`..`h6` — because that
+ * is where a book declares what a section is. Without this the drawer shows such a section as an
+ * unlabelled gap: a row for a front-matter crumb nobody asked to browse.
+ */
+internal fun String.isMobileEpubUnlistedSection(): Boolean {
+    val heading = parseSharedXmlDocumentFragment(this)
+        ?.descendants()
+        ?.firstOrNull { it.localName in MobileEpubHeadingElementNames }
+        ?: return false
+    return heading.attribute("class")
+        .orEmpty()
+        .split(SharedReaderClassSplitRegex)
+        .any { it.lowercase() in mobileEpubUnlistedChapterClasses }
+}
+
+private val MobileEpubHeadingElementNames = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+
+fun filteredMobileEpubTocRows(
+    entries: List<MobileEpubTocEntry>,
+    hiddenChapterPaths: Set<String>
+): List<MobileEpubTocEntry> {
+    if (entries.isEmpty() || hiddenChapterPaths.isEmpty()) return entries
+    val survivors = entries.filter { it.absolutePath !in hiddenChapterPaths }
+    if (survivors.size == entries.size) return entries
+
+    val depthStack = mutableListOf<Int>()
+    return survivors.map { entry ->
+        while (depthStack.isNotEmpty() && depthStack.last() >= entry.depth) depthStack.removeAt(depthStack.lastIndex)
+        val depth = depthStack.size
+        depthStack.add(entry.depth)
+        if (entry.depth == depth) entry else entry.copy(depth = depth)
+    }
+}
+
 data class MobileEpubLogicalSectionRange<T>(
     val entry: T,
     val startChildIndex: Int,

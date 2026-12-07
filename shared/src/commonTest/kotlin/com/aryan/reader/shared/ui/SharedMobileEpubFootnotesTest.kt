@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class SharedMobileEpubFootnotesTest {
 
@@ -22,6 +23,42 @@ class SharedMobileEpubFootnotesTest {
         assertEquals(1, note.targetChapterIndex)
         assertEquals("fn1", note.fragment)
         assertEquals("1 Actual note content.", note.plainText)
+    }
+
+    @Test
+    fun `markdown footnote reference resolves its note definition`() {
+        // Markdown footnotes render as md4c does, plus role="doc-noteref" on the reference
+        // and on the definition item, which is what every reader surface classifies by.
+        val chapterHtml = """
+            <p>Body text with a note<sup><a href="#fn-1" id="fnref-1-1" role="doc-noteref">1</a></sup>.</p>
+            <section class="footnotes">
+            <ol>
+            <li id="fn-1" role="doc-noteref">
+            <p>The note body.</p>
+            </li>
+            </ol>
+            </section>
+        """.trimIndent()
+        val book = SharedEpubBook(
+            id = "markdown",
+            fileName = "markdown.epub",
+            title = "Markdown",
+            chapters = listOf(
+                SharedEpubChapter(
+                    id = "chapter",
+                    title = "Chapter",
+                    plainText = "Body text with a note.",
+                    baseHref = "chapter.xhtml",
+                    htmlContent = chapterHtml,
+                ),
+            ),
+        )
+
+        val note = assertNotNull(book.resolveMobileEpubFootnote("#fn-1", "chapter.xhtml", sourceChapterIndex = 0))
+
+        assertEquals(0, note.targetChapterIndex)
+        assertEquals("fn-1", note.fragment)
+        assertTrue("The note body." in note.plainText)
     }
 
     @Test

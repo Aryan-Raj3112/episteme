@@ -1219,6 +1219,8 @@
         rememberReaderImageAnchors();
 
         var fontCss = "";
+        // Every override below is keyed off a value the reader actually chose: at the
+        // neutral value the publication's own typography is left untouched.
         if (fontFamily && fontFamily !== "Original" && fontFamily !== "") {
             var fallback = "sans-serif";
             if (fontFamily === "Merriweather" || fontFamily === "Lora") {

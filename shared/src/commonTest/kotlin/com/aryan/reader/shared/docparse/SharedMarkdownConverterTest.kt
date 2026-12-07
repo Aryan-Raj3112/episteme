@@ -103,6 +103,31 @@ class SharedMarkdownConverterTest {
     }
 
     @Test
+    fun rendersFootnotesWithLinkedReferencesAndNotes() {
+        // References and definitions are matched the way md4c's footnote extension does it,
+        // so the same document renders identically through md4c and this fallback.
+        val markdown = """
+            Body text with a note[^1] and a second one[^1].
+
+            [^1]: The note body.
+        """.trimIndent()
+
+        val html = SharedMarkdownConverter.convert(markdown).single().html
+        assertTrue("""<sup><a href="#fn-1" id="fnref-1-1" role="doc-noteref">1</a></sup>""" in html)
+        assertTrue("""<sup><a href="#fn-1" id="fnref-1-2" role="doc-noteref">1</a></sup>""" in html)
+        assertTrue("""<section class="footnotes">""" in html)
+        assertTrue("""<li id="fn-1" role="doc-noteref">""" in html)
+        assertTrue("<p>The note body.</p>" in html)
+        assertTrue("""href="#fnref-1-2""" in html)
+    }
+
+    @Test
+    fun undefinedFootnoteReferencesStayLiteral() {
+        val html = SharedMarkdownConverter.renderInlines("raw [^abh-554a] reference")
+        assertEquals("raw [^abh-554a] reference", html)
+    }
+
+    @Test
     fun blockquotesNestParagraphs() {
         val html = SharedMarkdownConverter.convert("> quoted line").single().html
         assertTrue("<blockquote>" in html)

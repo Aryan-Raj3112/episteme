@@ -134,6 +134,22 @@ internal fun parseSharedXmlDocument(raw: String): SharedXmlDocumentNode? {
     return root.children.singleOrNull().takeIf { stack.size == 1 }
 }
 
+/**
+ * Parses an HTML/XHTML *fragment* that may hold several sibling roots, the way chapter
+ * files and footnote markups arrive from the importers. A single-root document parses
+ * straight through; anything else is wrapped in one synthetic root and parsed again, so
+ * every element is still reachable by id through the same model.
+ */
+internal fun parseSharedXmlDocumentFragment(raw: String): SharedXmlDocumentNode? {
+    parseSharedXmlDocument(raw)?.let { return it }
+    // A prolog/DOCTYPE is only legal at the top of a document, so it cannot be wrapped.
+    val body = raw
+        .replace(Regex("""(?is)^\s*<\?xml.*?\?>"""), "")
+        .replace(Regex("""(?is)<!DOCTYPE[^>]*>"""), "")
+    if (body.isBlank()) return null
+    return parseSharedXmlDocument("<reader-fragment>$body</reader-fragment>")
+}
+
 private fun parseSharedXmlDocumentAttributes(raw: String): Map<String, String>? {
     val attributes = linkedMapOf<String, String>()
     var cursor = 0

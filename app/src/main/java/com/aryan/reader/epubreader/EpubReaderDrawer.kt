@@ -286,9 +286,12 @@ private fun ChaptersList(
     onNavigateToTocEntry: (Int, EpubTocEntry) -> Unit,
     onNavigateToChapter: (Int) -> Unit
 ) {
+    // Chapters the book marks as unlisted keep their place in the reading order but
+    // belong to no TOC row; leaving them in drew those rows as gaps. The book's own
+    // TOC has already dropped the rows that point at them.
     val effectiveToc = remember(tocEntries, chapters) {
         tocEntries.ifEmpty {
-            chapters.map { EpubTocEntry(it.title, it.absPath, null, it.depth) }
+            chapters.filter { it.isInToc }.map { EpubTocEntry(it.title, it.absPath, null, it.depth) }
         }
     }
 

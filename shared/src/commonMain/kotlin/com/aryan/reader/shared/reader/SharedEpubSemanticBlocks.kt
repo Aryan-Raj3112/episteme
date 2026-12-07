@@ -6,6 +6,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnitType
@@ -150,7 +151,17 @@ private const val SharedSemanticCssBaseFontSizeSp = 18f
 private const val SharedSemanticCssDensity = 1f
 private val SharedSemanticCssConstraints = Constraints(maxWidth = 980, maxHeight = 720)
 
-private val SharedSemanticCssClassSplitRegex = Regex("\\s+")
+/**
+ * Import-time marker for an author "no indentation" paragraph rule, carried as an attribute
+ * because importers drop inline `style`. Mirrors `htmlImportNoIndentAttribute` on the Android
+ * importer, which is where chapter markup is produced.
+ */
+internal const val SharedSemanticNoIndentAttribute = "data-reader-text-indent"
+
+/** Splits a `class`/`role` token list; shared with the package model. */
+internal val SharedReaderClassSplitRegex = Regex("\\s+")
+
+private val SharedSemanticCssClassSplitRegex = SharedReaderClassSplitRegex
 private val SharedSemanticCssPreWhiteSpace = setOf("pre", "pre-wrap", "pre-line", "break-spaces")
 
 internal fun SharedSemanticCssWhiteSpacePreserves(raw: String?): Boolean {
@@ -547,8 +558,10 @@ private class SharedSemanticCssMatcher(
     private val tagRules: Map<String, List<CssRule>> = rules.byTag.entries
         .groupBy({ it.key.lowercase() }, { it.value })
         .mapValues { (_, grouped) -> grouped.flatten().sortedWith(SharedSemanticCssCascadeComparator) }
-    private val classRules: Map<String, List<CssRule>> =
-        rules.byClass.mapValues { (_, bucket) -> bucket.sortedWith(SharedSemanticCssCascadeComparator) }
+    // HTML class names are case-insensitive; the JVM parser's bucket lookup lowercases too.
+    private val classRules: Map<String, List<CssRule>> = rules.byClass.entries
+        .groupBy({ it.key.lowercase() }, { it.value })
+        .mapValues { (_, grouped) -> grouped.flatten().sortedWith(SharedSemanticCssCascadeComparator) }
     private val idRules: Map<String, List<CssRule>> =
         rules.byId.mapValues { (_, bucket) -> bucket.sortedWith(SharedSemanticCssCascadeComparator) }
     private val complexRules: List<CssRule> =
@@ -566,7 +579,9 @@ private class SharedSemanticCssMatcher(
         return elementRulesCache.getOrPut(element) {
             val candidates = ArrayList<List<CssRule>>(4)
             tagRules[element.localName]?.let { candidates += it }
-            element.sharedCssClassNames().forEach { classRules[it]?.let { bucket -> candidates += bucket } }
+            element.sharedCssClassNames().forEach { className ->
+                classRules[className.lowercase()]?.let { bucket -> candidates += bucket }
+            }
             element.elementId()?.let { idRules[it]?.let { bucket -> candidates += bucket } }
             if (complexRules.isNotEmpty()) candidates += complexRules
             mergeSharedSemanticCssRuleBuckets(candidates).filter { rule ->
@@ -623,6 +638,12 @@ private class SharedSemanticCssMatcher(
             if (textAlign != null) {
                 style = style.merge(CssStyle(paragraphStyle = ParagraphStyle(textAlign = textAlign)))
             }
+        }
+        // Imported EPUB chapters and the Word/RTF importers carry an author "no indentation"
+        // rule out of band because the importer drops inline `style`. It is the strongest
+        // declaration the book can make about the paragraph, so it lands like an important one.
+        element.attribute(SharedSemanticNoIndentAttribute)?.takeIf { it.trim().isNotEmpty() }?.let {
+            style = style.merge(CssStyle(paragraphStyle = ParagraphStyle(textIndent = TextIndent(0.sp))))
         }
         return style
     }
@@ -911,8 +932,13 @@ internal object SharedSemanticHtmlDocument {
         for (token in tokens) {
             if (token.start > cursor) {
                 val raw = html.substring(cursor, token.start)
-                if (raw.isNotBlank()) {
-                    stack.last().children += SharedSemanticDomText(raw.decodeEpubEntities(), stack.last())
+                // Whitespace-only runs between inline elements are word separators, not
+                // indentation: "<b>a</b> <i>b</i>" says "a b". Layout whitespace around block
+                // elements is dropped, and so is the source formatting inside a token
+                // sequence such as MathML, whose own reader joins the tokens itself.
+                val parent = stack.last()
+                if (raw.isNotBlank() || parent.localName !in SharedEpubBlockTags) {
+                    parent.children += SharedSemanticDomText(raw.decodeEpubEntities(), parent)
                 }
             }
             cursor = token.endExclusive
@@ -1036,6 +1062,48 @@ internal object SharedSemanticHtmlDocument {
         }
         walk(root)
     }
+}
+
+/**
+ * `display` values that make an otherwise inline element start its own line, which is how
+ * books draw deliberate multi-line headings and ledes.
+ */
+private val SharedSemanticBlockBreakingDisplays = setOf(
+    "block", "list-item", "flex", "grid", "flow-root", "table", "table-caption"
+)
+
+/**
+ * Inserts a newline at each offset in [breaks], which are offsets into [text]. A break replaces
+ * the whitespace it lands on, so it never leaves a blank indented line behind, and a break next
+ * to an existing newline (a `<br>` abutting a block boundary) stays a single line break.
+ */
+private fun splitAtLineBreaks(text: CharSequence, breaks: List<Int>): String {
+    val ordered = breaks.distinct().filter { it in 0..text.length }.sorted()
+    if (ordered.isEmpty()) return text.toString()
+    val output = StringBuilder(text.length + ordered.size)
+    var next = 0
+    var index = 0
+    fun breakHere() {
+        if (output.isNotEmpty() && output.last() != '\n') output.append('\n')
+    }
+    while (index < text.length) {
+        val char = text[index]
+        if (next < ordered.size && index == ordered[next]) {
+            breakHere()
+            next++
+            // Whitespace right after a break is that break's own indentation.
+            while (index < text.length && text[index].isWhitespace() && text[index] != '\n') index++
+            continue
+        }
+
+        output.append(char)
+        index++
+    }
+    while (next < ordered.size) {
+        breakHere()
+        next++
+    }
+    return output.toString()
 }
 
 private val SharedEpubWhitespaceChars = charArrayOf(' ', '\t', '\u000B', '\u000C', '\r')
@@ -1311,7 +1379,7 @@ private class SharedEpubSemanticBlockBuilder(
             "svg" -> buildSvgImage(element, finalStyle)?.let { target += it }
             "picture" -> buildPictureImage(element, finalStyle)?.let { target += it }
             "math" -> {
-                val text = buildLocalText(listOf(element), finalStyle).text.trim()
+                val text = buildLocalText(listOf(element), finalStyle, joinWords = false).text.trim()
                 target += SemanticMath(
                     svgContent = null,
                     altText = text.ifBlank { "Equation" },
@@ -1643,10 +1711,20 @@ private class SharedEpubSemanticBlockBuilder(
     private fun buildLocalText(
         nodes: List<SharedSemanticDomNode>,
         inherited: CssStyle = CssStyle(),
-        preserveWhitespace: Boolean = false
+        preserveWhitespace: Boolean = false,
+        joinWords: Boolean = true
     ): LocalTextResult {
         val text = StringBuilder()
         val spans = mutableListOf<SemanticSpan>()
+        // Offsets in the run where a line ends. A block boundary is one break however many
+        // sides report it, and the break sits after the whitespace that separated the two
+        // blocks, so that separator is not left over as an indented blank line.
+        val lineBreaks = mutableListOf<Int>()
+        fun markLineBreak() {
+            var offset = text.length
+            while (offset > 0 && text[offset - 1].isWhitespace() && text[offset - 1] != '\n') offset--
+            if (lineBreaks.lastOrNull() != offset) lineBreaks += offset
+        }
 
         fun spanStyleFor(tag: String): SpanStyle? = when {
             tag in SharedEpubBoldTags -> SpanStyle(fontWeight = FontWeight.Bold)
@@ -1665,7 +1743,19 @@ private class SharedEpubSemanticBlockBuilder(
 
         fun process(node: SharedSemanticDomNode, inheritedLinkHref: String?, inheritedStyle: CssStyle) {
             when (node) {
-                is SharedSemanticDomText -> text.append(node.text.transformedSharedSemanticText(inheritedStyle.textTransform))
+                is SharedSemanticDomText -> {
+                    // Whitespace between two inline elements is the separator that marks the
+                    // word boundary, and the whitespace pass below cannot recover it once it
+                    // is gone ("<b>a</b> <i>b</i>" reads "a b"), so it is kept as a single
+                    // space here. It collapses with any adjacent whitespace, like the source.
+                    val value = node.text.transformedSharedSemanticText(inheritedStyle.textTransform)
+                    if (joinWords && text.isNotEmpty() && !text.last().isWhitespace() &&
+                        value.isNotEmpty() && !value.first().isWhitespace()
+                    ) {
+                        text.append(' ')
+                    }
+                    text.append(value)
+                }
                 is SharedSemanticDomElement -> when {
                     node.localName in SharedEpubNonRenderableTags -> Unit
                     node.localName == "br" -> text.append('\n')
@@ -1675,10 +1765,25 @@ private class SharedEpubSemanticBlockBuilder(
                         // Hidden subtrees contribute no text, mirroring the
                         // JVM parser's display:none pruning.
                         if (elementStyle.display == "none") return
+                        // An inline element the book turns into a block starts its own line:
+                        // publishers lay out deliberate two-line headings as
+                        // `h1 span { display: block }` (one span per line), and without the
+                        // break the lines run together. Record the offset so the text blocks
+                        // that receive it start a new line.
+                        val startsLine = elementStyle.display in SharedSemanticBlockBreakingDisplays
+                        if (startsLine) {
+                            markLineBreak()
+                        }
                         val start = text.length
                         val href = (if (node.localName == "a") node.attribute("href") else null)
                             ?: inheritedLinkHref
                         node.children.forEach { process(it, href, elementStyle) }
+                        // A block ends its parent's line too, unless it also started that same
+                        // line: then only its own leading break applies, and the trailing
+                        // whitespace belongs to the next line.
+                        if (startsLine && text.length > start && text.last() != '\n') {
+                            markLineBreak()
+                        }
                         val end = text.length
                         val style = tagBaseStyle(node.localName).merge(elementStyle)
                         val elementId = node.elementId()
@@ -1701,7 +1806,15 @@ private class SharedEpubSemanticBlockBuilder(
 
         nodes.forEach { process(it, null, inherited) }
 
-        val rawText = text.toString()
+        // A run is the element's whole content, so the whitespace at its edges only separated
+        // it from a neighbour and is dropped. The run carries its line breaks first, because
+        // the whitespace a break stands for lives between two blocks rather than at the edge:
+        // a heading's "<span>One</span> <span>Two</span>" must read "One" / "Two", not fuse.
+        val rawRun = text.toString()
+        val trimmedStart = rawRun.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) rawRun.length else it }
+        val trimmedEnd = rawRun.indexOfLast { !it.isWhitespace() } + 1
+        val rawEdgeTrimmed = rawRun.substring(trimmedStart, trimmedEnd.coerceAtLeast(trimmedStart))
+        val rawText = splitAtLineBreaks(rawEdgeTrimmed, lineBreaks.map { it - trimmedStart })
         val startOffset = nodes.firstOrNull()?.normalizedStart ?: -1
         if (preserveWhitespace) {
             val trimmed = rawText.trim()

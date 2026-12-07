@@ -636,6 +636,37 @@ class MobileEpubPackageModelsTest {
     }
 
     @Test
+    fun unlistedSectionsAreDetectedFromTheirLandmarkHeadingClass() {
+        assertTrue("<h1 class=\"unlisted\">Credits</h1><p>text</p>".isMobileEpubUnlistedSection())
+        assertTrue("<p>intro</p><h2 class=\"chapter hidden\">x</h2>".isMobileEpubUnlistedSection())
+        assertFalse("<h1 class=\"chapter\">Chapter One</h1>".isMobileEpubUnlistedSection())
+        assertFalse("<p>no heading at all</p>".isMobileEpubUnlistedSection())
+    }
+
+    @Test
+    fun hiddenTocRowsAreDroppedWithoutStrandingTheirChildren() {
+        // Rows for a hidden chapter go, and a surviving row is re-based on its nearest surviving
+        // ancestor instead of staying indented into a branch the drawer no longer shows.
+        val entries = listOf(
+            MobileEpubTocEntry("Preface", "OPS/ch1.xhtml", null, 0),
+            MobileEpubTocEntry("Hidden", "OPS/ch2.xhtml", null, 1),
+            MobileEpubTocEntry("Hidden note", "OPS/ch2.xhtml", "s1", 2),
+            MobileEpubTocEntry("Visible part", "OPS/ch3.xhtml", null, 1),
+            MobileEpubTocEntry("Chapter two", "OPS/ch4.xhtml", null, 1),
+            MobileEpubTocEntry("Child two", "OPS/ch4.xhtml", "s1", 2),
+        )
+
+        val filtered = filteredMobileEpubTocRows(entries, hiddenChapterPaths = setOf("OPS/ch2.xhtml"))
+
+        assertEquals(
+            listOf("Preface", "Visible part", "Chapter two", "Child two"),
+            filtered.map { it.label }
+        )
+        assertEquals(listOf(0, 1, 1, 2), filtered.map { it.depth })
+        assertEquals(entries, filteredMobileEpubTocRows(entries, hiddenChapterPaths = emptySet()))
+    }
+
+    @Test
     fun spineAndNcxSelectionPreserveAndroidOrderingAndPrecedence() {
         assertEquals(
             listOf("linear", "nonlinear", "missing"),

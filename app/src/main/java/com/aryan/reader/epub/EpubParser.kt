@@ -79,6 +79,7 @@ import com.aryan.reader.shared.reader.sharedMediaOverlayIndex
 import com.aryan.reader.shared.reader.toMobileEpubExtractionCacheChapter
 import com.aryan.reader.shared.reader.MobileEpubExtractionDirectoryMode
 import com.aryan.reader.shared.reader.mobileEpubExtractionLifecycle
+import com.aryan.reader.shared.reader.filteredMobileEpubTocRows
 
 class EpubParser(private val context: Context) {
     private val jsonSerializer = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -620,7 +621,10 @@ class EpubParser(private val context: Context) {
             chapters = logicalBookContent.chapters, chaptersForPagination = logicalBookContent.chapters,
             images = images,
             pageList = pageTargets,
-            tableOfContents = logicalBookContent.tableOfContents,
+            tableOfContents = filteredMobileEpubTocRows(
+                entries = logicalBookContent.tableOfContents,
+                hiddenChapterPaths = logicalBookContent.chapters.filterNot { it.isInToc }.map { it.absPath }.toSet()
+            ),
             extractionBasePath = extractionBasePath,
             css = cssContent,
             seriesName = metadata.seriesName,
@@ -910,6 +914,9 @@ class EpubParser(private val context: Context) {
                                 fallbackTitle = res.title,
                                 navigationMetadata = ncxMetadataMap
                             )
+                            // A section the publisher keeps out of the TOC still reads in
+                            // order, but the drawer must not offer a row for it.
+                            val unlisted = document.isMobileEpubUnlistedSection()
 
                             TempEpubChapter(
                                 url = absPath,
@@ -919,7 +926,7 @@ class EpubParser(private val context: Context) {
                                 plainTextContent = plainText,
                                 htmlContent = "", // OPTIMIZATION: Don't store HTML in memory, it's on disk
                                 depth = navigation.depth,
-                                isInToc = navigation.isInToc
+                                isInToc = navigation.isInToc && !unlisted
                             )
                         }
                         MobileEpubSpineResourceKind.IMAGE -> {

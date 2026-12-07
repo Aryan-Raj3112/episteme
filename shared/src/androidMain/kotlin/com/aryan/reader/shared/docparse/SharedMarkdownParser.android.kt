@@ -19,7 +19,7 @@ actual object SharedMarkdownParser {
         if (Md4cJni.available) {
             val start = System.currentTimeMillis()
             val html = try {
-                Md4cJni.markdownToHtml(markdown, flags)
+                Md4cJni.markdownToHtml(markdown, flags, Md4cHtmlAttributeHook)
             } catch (error: UnsatisfiedLinkError) {
                 android.util.Log.e(tag, "MD4C: JNI call threw UnsatisfiedLinkError", error)
                 null
@@ -53,6 +53,7 @@ internal object Md4cJni {
         false
     }
 
+    /** [footnoteHook] resolves footnote tag attributes; see [Md4cHtmlAttributeHook]. */
     @JvmStatic
-    external fun markdownToHtml(markdown: String, flags: Int): String?
+    external fun markdownToHtml(markdown: String, flags: Int, footnoteHook: Any?): String?
 }
