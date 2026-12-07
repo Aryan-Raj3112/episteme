@@ -275,24 +275,179 @@ requests (25× fewer), and each request carries only `book_ids`; the worker load
 projection (`getSearchIndexBooks`) and recomputes the freshness hash at execution time. Extraction
 cost per book is unchanged, so the win is scheduler/DB overhead, not parsing.
 
-## 9. What I would work on next
+## 9. Second audit pass (desktop + shared, no code changes)
 
-Ordered by user-visible impact:
+Re-ran the parse and image paths after the wins above landed. Nothing in this section is implemented
+yet; the instrumentation is called out per item.
 
-1. **Windowed first-page loading (iOS/shared).** This is still the largest "open feels stuck" cost:
-   the audit measured **34×** faster first page for a 300-chapter book and **~3.2 s** of desktop CPU
-   for full prep. Android's lazy `BookPaginator` is the reference shape.
-2. **Chapter-scoped page-cache reads.** Today page one still decodes the whole `pages.pb`; find 6
-   above. This is the prerequisite for (1) and should land first.
-3. **Library projection size.** The 10k query is now off the page-turn path, but it still emits
-   **20.29 ms / 5.12 MB** per library load. If the list does not render descriptions, drop
-   `substr(description, 1, 512)` from the list projection and load it in the detail screen; that is
-   the bulk of the 5.12 MB.
-4. **Cloud periodic reconcile cadence.** It is still every **15 minutes** (96/day). A 6-hour
-   safety net would be 4/day (24× fewer wakeups) because FCM already provides the fast path; this is
-   a product freshness trade-off, not a code risk.
-5. **Release-device Macrobenchmark.** None of the Android numbers above are a release phone; add
-   cold start, first page, and page-turn frame timing before claiming phone milliseconds.
+### 9.1 The EPUB parse still prepares all 52 chapters, and the split is measurable
+
+`SharedEpubPackageLoader` parses every spine chapter before it returns. Warm run on the 52-chapter
+Hobbit fixture (`the_hobbit.epub`, 733k HTML chars): **214 ms** median over the last three loads
+(249 / 214 / 200 ms); the first cold load took **440 ms**. The nested trace stages:
+
+| Stage (nested) | Warm median | Share of 214 ms |
+|---|---:|---:|
+| `chapterLoop` (all chapters) | 201.9 ms | 94% |
+| ↳ `withReaderImageDimensions` + resource rewrite | 56.0 ms | 26% |
+| ↳ `sanitizeEpubReaderHtml` | 37.4 ms | 17% |
+| ↳ `epubHtmlToText` | 26.9 ms | 13% |
+| ↳ `sharedEpubHtmlToSemanticBlocks` | 67.0 ms | **31%** |
+| ↳ embedded `<style>` collection | 7.2 ms | 3% |
+| `embeddedCssPass` (all chapters) | 6.2 ms | 3% |
+| `containerParsedAndOpfParsed` | 1.1 ms | <1% |
+| Book construction / media overlays (remainder) | ~5 ms | 2% |
+
+The stages are nested inside `chapterLoop`, so shares add to more than 100%.
+
+Two things stand out:
+
+- **Semantic blocks are the largest single stage (67 ms, 31%).** They are built for all 52
+  chapters during open, but the paginated reader only shows one chapter at a time. The same is true
+  of sanitize (37 ms) and plain-text extraction (27 ms). For a first page, the other 51 chapters'
+  work is speculative and could be deferred behind the chapter-scoped page cache.
+- **Image handling is 56 ms of the parse.** `rewriteEpubHtmlResources` converts every image to a
+  Base64 data URI, then `withReaderImageDimensions` reads **62 image blobs (5.46 MB)** back from the
+  ZIP just to parse PNG/JPEG/GIF/WebP headers for `width=`/`height=`. The ZIP reads themselves were
+  **17–18 ms warm / 23–31 ms cold**; the rest of the 56 ms is Base64 encoding and HTML rewriting. The
+  Base64 string is what stays in the parsed chapter HTML; the raw bytes are a transient allocation,
+  and the dimension probe is an extra full read of each image.
+
+**If it lands:** chapter-scoping the parse removes ~94% of the chapter-loop work from the
+first-page critical path (total work for a full linear read is unchanged, just deferred). A bounded
+prefix read for image headers (PNG IHDR is at byte 16, JPEG SOF is in the first few KB) avoids
+pulling 5.46 MB through the loader at all and removes the extra full read. This is the same
+root cause as finding 3 (whole-book preparation), now with a stage-level breakdown.
+
+### 9.2 Android: a fresh Coil `ImageLoader` is built and shut down for every SVG
+
+`SharedMobileEpubNativeImage.android.kt` constructs `ImageLoader.Builder(context).components {
+add(SvgDecoder.Factory()) }.build()` inside the decoder and calls `loader.shutdown()` in `finally`
+for each SVG. The loader owns dispatchers and its own caches; rebuilding it throws all of that away.
+
+Instrumented `connectedOssDebugAndroidTest` on the arm64 emulator, 40 decodes after 5 warmups of a
+120 px SVG rendered at a 256 px target:
+
+| Decode path | median | p95 |
+|---|---:|---:|
+| Fresh `ImageLoader` per decode (current) | **9,118 µs** | 14,483 µs |
+| One resident loader | 2,492 µs | 3,980 µs |
+
+**3.7× faster** with a resident loader, or **~6.6 ms saved per SVG**. A page with 20 inline SVG
+icons pays about **132 ms** of avoidable work; 60 icons pay about **397 ms**.
+
+**Fix shape:** build the loader once (or use the app's singleton `coil.ImageLoader`, which already
+has the SVG decoder) and never shut it down per request. Disable its memory/disk caches because the
+shared bitmap cache owns decoded images. This is the smallest diff in this audit.
+
+### 9.3 Library list: descriptions are dead weight and the row mapping runs on Main
+
+The list query still selects `substr(description,1,512)` and `substr(originalDescription,1,512)` for
+every row: at 10k books that is **5.12 MB** of text per emission. Neither the projector nor search
+reads those columns — search looks at `displayName`, `title`, `author`, and tags; sort never touches
+them. The description is only needed on a detail screen.
+
+`RecentFilesRepository.getRecentFilesFlow()` is `dao.getRecentFiles().map { rows.map {
+it.toRecentFileItem() } }`. Room runs the query on its own executor, but the `.map` runs in the
+collector (`MainViewModel`'s `viewModelScope`, i.e. Main). Measured mapping of 10k rows: **824 µs**
+median, **1,244 µs** p95. It is not the headline cost, but it is avoidable jank: a `.flowOn(
+Dispatchers.Default)` after the map moves it off Main and is a one-line change.
+
+The same full-row call is reused for unrelated maintenance: `getAllFilesForSync()` is `SELECT *`
+(bookmarks, highlights, descriptions) and is called from catalog delete, shelf export, the
+manual-only shelf filter, and twice during a cloud sync. `getAllBookIds()` already exists for the
+id-only cases; the remaining callers should take a six-to-eight-column projection.
+
+**If it lands:** drop both description columns from the list projection (detail loads its own row)
+and map on `Dispatchers.Default`. The list stops carrying 5.12 MB of unused text and Main stops
+doing 0.8 ms of mapping per emission.
+
+### 9.4 Startup: a synchronous `filesDir` walk on the application thread
+
+`MyApplication.onCreate` calls `AndroidBackupRestoreCoordinator.start`, which runs
+`migrateLegacyRootArtifacts(filesDir)` synchronously before its `scope.launch`. That method does
+`filesDir.listFiles()` and then filters the same entry list twice on every process start, for a
+one-time upgrade migration. The directories are only created when a matching legacy file exists, and
+the walk is small on this app's `files/` tree, so this is not a headline millisecond figure; it is
+disk I/O inside `Application.onCreate`, which is exactly where cold start is measured. The comment
+defends the synchronous call because reconciliation needs the new paths, so moving it must keep that
+ordering.
+
+**Fix shape:** run migration and reconciliation in the same IO coroutine, migration first; or keep
+it synchronous but filter once and skip the second pass when there is nothing to move. Low risk.
+
+### 9.5 Reader images have no bound on concurrent decodes and no in-flight de-duplication
+
+Each `SharedMobileEpubNativeImage` launches its own `LaunchedEffect`. The 64 MB / 64-entry bitmap
+cache caps **retained** memory only; nothing caps decodes in flight, and two composables with the
+same `src` decode it twice because `load` only checks the cache before starting work.
+
+Worst case at the 2048 px cap: 8 images × 2048×1536×4 bytes = **~100.7 MB** of transient bitmaps
+(plus 8 source byte arrays) before the cache starts evicting; 2 concurrent images is ~25 MB.
+Rapid page turns can queue decodes for pages that are no longer visible because the decode is not
+cancellable. This is computed from the decode cap, not measured as a peak on device.
+
+**Fix shape:** an in-flight `Deferred` map keyed by `(path, targetDimension)` plus a
+`Semaphore(2)` around the decoder. Peak transient decode memory becomes bounded by two bitmaps
+(**~4× lower** in the 8-image case), and duplicate `src` becomes a join instead of a second decode.
+
+### 9.6 iOS: first open encodes and writes a 2.55 MB book cache on the load path
+
+`IosEpubArchive` calls `iosBookLoadCacheSave` inline after parsing; `SharedBookLoadCache.save`
+ProtoBuf-encodes the full book (all chapter HTML, plain text, semantic blocks, CSS) and the iOS
+storage copies it into `NSData` and writes it atomically. Measured on desktop with the same cache
+implementation and the Hobbit book: **12–18 ms** encode/save (median 15 ms), cache record
+**2,551,908 bytes (2.55 MB)**. Desktop has no `NSData` copy; on iOS the 2.55 MB is copied once more
+and `cleanupOldEntries()` then lists the cache directory and stats up to 80 files.
+
+That is ~7% of the 214 ms warm parse, before the first page, and the count cap means **80 books at
+this size can retain ~204 MB of cache** (larger books scale linearly: the 300-chapter estimate is
+~15 MB per book / ~90 ms of encoding).
+
+**Fix shape:** populate the in-memory cache synchronously, write the disk record on a background
+single writer, and cap the cache by bytes rather than 80 entries. Run cleanup once per N writes or
+at startup instead of after every save. If the process dies before the write, the next open just
+re-parses; that is already the fallback.
+
+### 9.7 Smaller items
+
+| Item | Evidence | Shape of fix |
+|---|---|---|
+| Import copies the EPUB to a temp file, then extracts it again | `createEpubBook` copies the input stream into `cacheDir`, then `extractEpubContents` writes the entries | Add a file-backed entry point that opens `ZipFile` directly when the source is a local file; only stream → temp for SAF inputs |
+| Metadata-only import extracts every image | `addFileToRecent` calls `createEpubBook(parseContent = false)` for the cover; the temporary lifecycle sets `extractImagesForMetadata = true`, so every image in the book (60 / 5.46 MB in the fixture) is extracted just to pick one, then deleted | Read the OPF and the chosen cover entry only, or reuse the `EpubBook` from the import path |
+| Import decodes the cover at 1024 px, then rescales and re-encodes it | `mobileEpubCoverBitmapSampleSize` caps the decode at 1024 px (~4.2 MB ARGB); the cache path re-scales to 1200 px and re-encodes JPEG q90 | Decode directly at the cache size and encode once; the 1024 px intermediate is never used |
+
+## 10. What I would work on next (second pass)
+
+1. **Chapter-scoped parse and semantic blocks (9.1).** The largest measured item left: 94% of the
+   chapter loop is spent preparing all 52 chapters, and semantic blocks alone are 31% of the parse.
+   This is the parse half of the windowed first-page work in finding 3.
+2. **One Android `ImageLoader` for SVGs (9.2).** 3.7× faster SVG decode, ~6.6 ms per image, and the
+   smallest diff here.
+3. **Trim the library list projection and move the map off Main (9.3).** Removes 5.12 MB of unused
+   description text per 10k-book emission and 0.82 ms of Main-thread mapping.
+4. **Bound concurrent image decodes (9.5).** Cuts the 8-image worst case from ~100 MB to ~25 MB and
+   removes duplicate decodes; this is the remaining OOM-shaped risk in the reader.
+5. **Move the iOS book-cache write off the load path and cap it by bytes (9.6).** ~15 ms and 2.55 MB
+   per first open, and a count cap that can retain ~204 MB.
+6. **Move the startup directory walk into the existing IO scope (9.4).** Low impact, but it is disk
+   I/O on `Application.onCreate` for a one-time migration.
+
+Everything from the first list still applies. The bigger open items, unchanged by this pass:
+
+- **Windowed first-page loading (iOS/shared).** Still the largest "open feels stuck" cost: **34×**
+  faster first page for a 300-chapter book and **~3.2 s** of desktop CPU for full preparation in the
+  audit. Android's lazy `BookPaginator` is the reference shape.
+- **Chapter-scoped page-cache reads.** Page one still decodes the whole `pages.pb`; this is the
+  prerequisite for windowed loading and should land with 9.1.
+- **Library projection size.** The 10k query is off the page-turn path, but still emits
+  **20.29 ms / 5.12 MB** per library load. 9.3 is the concrete trim.
+- **Cloud periodic reconcile cadence.** Still every **15 minutes** (96/day). A 6-hour safety net
+  would be 4/day (24× fewer wakeups) because FCM already provides the fast path; it is a product
+  freshness trade-off, not a code risk.
+- **Release-device Macrobenchmark and baseline profile.** None of the Android numbers are a release
+  phone, and the current `baseline-prof.txt` came from a debug startup trace. Both remain required
+  before claiming phone milliseconds or reader gains from profiles.
 
 ## What did **not** show up as a win
 
@@ -346,5 +501,12 @@ write triggers that read on every page turn (finding 5), not the in-memory filte
 4. **Large-library trace:** 10k+ books, one page turn, measure query time, allocations, and GC. The
    page-turn write is now isolated, but the library-load projection is still 20.29 ms / 5.12 MB.
 
-Until those exist, treat the desktop numbers as directional: they are large enough (34x, 43x, 60x)
-that they survive normal platform variance, but the exact phone milliseconds must be measured.
+Until those exist, treat the desktop numbers as directional: they are large enough (34x, 43x, 60x,
+3.7x) that they survive normal platform variance, but the exact phone milliseconds must be measured.
+
+Second-pass harness notes: the parse numbers are three warm loads of the same fixture in one JVM
+after four discarded runs (the first load of the process is ~2× slower because of class loading and
+JIT, so it is reported separately, not as the warm median). The SVG numbers are 40 instrumented
+decodes on the emulator, not a phone. The book-cache numbers reuse the real `SharedBookLoadCache`
+class on desktop, so the ProtoBuf encode is representative while the `NSData` copy and the 80-file
+cleanup are iOS-only and not included.
