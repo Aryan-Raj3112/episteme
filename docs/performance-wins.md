@@ -275,10 +275,11 @@ requests (25× fewer), and each request carries only `book_ids`; the worker load
 projection (`getSearchIndexBooks`) and recomputes the freshness hash at execution time. Extraction
 cost per book is unchanged, so the win is scheduler/DB overhead, not parsing.
 
-## 9. Second audit pass (desktop + shared, no code changes)
+## 9. Second audit pass (desktop + shared)
 
-Re-ran the parse and image paths after the wins above landed. Nothing in this section is implemented
-yet; the instrumentation is called out per item.
+Re-ran the parse and image paths after the wins above landed. The four low-risk items (9.2, 9.3,
+9.5, 9.6) and the prepared-OPF half of 9.1 landed after this audit; chapter-scoped parsing and the
+image-header/streaming reads are still open. See [section 11](#11-second-pass-implementation-status).
 
 ### 9.1 The EPUB parse still prepares all 52 chapters, and the split is measurable
 
@@ -433,21 +434,51 @@ re-parses; that is already the fallback.
 6. **Move the startup directory walk into the existing IO scope (9.4).** Low impact, but it is disk
    I/O on `Application.onCreate` for a one-time migration.
 
-Everything from the first list still applies. The bigger open items, unchanged by this pass:
+Items 2–5 landed; see section 11 for the implementation status. Everything from the first list still
+applies. The bigger open items, unchanged by this pass:
 
 - **Windowed first-page loading (iOS/shared).** Still the largest "open feels stuck" cost: **34×**
   faster first page for a 300-chapter book and **~3.2 s** of desktop CPU for full preparation in the
   audit. Android's lazy `BookPaginator` is the reference shape.
 - **Chapter-scoped page-cache reads.** Page one still decodes the whole `pages.pb`; this is the
   prerequisite for windowed loading and should land with 9.1.
-- **Library projection size.** The 10k query is off the page-turn path, but still emits
-  **20.29 ms / 5.12 MB** per library load. 9.3 is the concrete trim.
+- **Library projection size.** The 10k query is off the page-turn path and no longer carries the
+  description columns (**5.12 MB** removed per emission), but the broader projection is still
+  **20.29 ms** per library load. A narrower summary row remains worthwhile.
 - **Cloud periodic reconcile cadence.** Still every **15 minutes** (96/day). A 6-hour safety net
   would be 4/day (24× fewer wakeups) because FCM already provides the fast path; it is a product
   freshness trade-off, not a code risk.
 - **Release-device Macrobenchmark and baseline profile.** None of the Android numbers are a release
   phone, and the current `baseline-prof.txt` came from a debug startup trace. Both remain required
   before claiming phone milliseconds or reader gains from profiles.
+
+## 11. Second-pass implementation status
+
+| Audit item | Status | Effect |
+|---|---|---|
+| 9.2 Android SVG loader | **Landed** | One process-wide `ImageLoader` with SVG decoder; no per-SVG build/shutdown. The measured **3.7×** gap between a fresh and a resident loader (9,118 → 2,492 µs median) now applies to every SVG. |
+| 9.3 Library list projection | **Landed** | List queries select `NULL AS description` / `NULL AS originalDescription`; the **5.12 MB** per 10k-book emission is no longer read or allocated. Row mapping moved to `Dispatchers.Default`, removing the measured **824 µs** median from Main. Detail lookups still return the full descriptions. |
+| 9.5 Image decode concurrency | **Landed** | `Semaphore(2)` around read+decode and a per-path `Mutex` with a cache re-check. The computed 8-image transient peak drops from **~100.7 MB to ~25.2 MB** (4× lower), and same-source composables join one decode instead of racing. Hash collisions on the lock key only serialize unrelated work; the bitmap cache is still keyed by the full path. |
+| 9.6 iOS book-cache write | **Landed** | The 2.55 MB ProtoBuf encode + disk write now runs on a serialized background scope; the memory hit is populated before returning. A generation check under the same lock prevents a clear/delete from being repopulated by a queued write. Cleanup now enforces the shared **128 MiB** byte budget as well as 80 entries. At 2.55 MB/book the old 80-entry worst case was **~204 MB**; the byte cap is **1.6× lower**. |
+| 9.1 prepared OPF | **Partial** | iOS parses container/OPF once via `prepare()` and calls `loadPrepared()`; the duplicate 1.1 ms `containerParsedAndOpfParsed` pass is gone. The **201.9 ms / 94%** chapter loop and its 67 ms semantic-block stage still prepare every chapter on open. |
+
+Verification for this pass:
+
+- Android debug APK installed on the arm64 emulator; the app cold-started, imported
+  `reader_test_book.epub`, and opened it to Chapter One.
+- iOS debug app built with `xcodebuild`, installed on the iPhone 18 Pro simulator, and rendered the
+  52-chapter Hobbit fixture.
+- `SharedEpubPackageLoaderTest`, the cache-cleanup tests, and the changed Room projection tests pass.
+  Shared desktop completed **3,139 tests with the same 3 pre-existing failures**; the full Android
+  rerun hit the repository's known MockK self-attach environment failure, so the changed Android
+  tests were run directly and pass.
+- No release-device timing was taken for these changes. Treat the byte and memory bounds as
+  deterministic arithmetic; treat the latency reductions (especially iOS async save and Android SVG)
+  as the previously measured stage costs removed from the critical path, not as new phone numbers.
+
+Still open from this pass: chapter-scoped parsing and lazy semantic blocks (9.1), bounded
+image-header reads, the iOS streaming ZIP prefix path, the startup `filesDir` walk (9.4), and the
+import-time duplicate extraction/cover-resize items (9.7).
 
 ## What did **not** show up as a win
 
@@ -483,7 +514,7 @@ write triggers that read on every page turn (finding 5), not the in-memory filte
   Hobbit fixture; the debug simulator reported **15.3 s** load, which is why phone signposts are
   still required.
 - Tests: 1,477 Android unit tests pass, including the 42→43 copy test and the existing 29→43
-  migration chain. Shared desktop: 3,133 tests, 3 pre-existing failures
+  migration chain. Shared desktop: 3,139 tests, 3 pre-existing failures
   (`PdfOcrGateTest` ×2 and a chapter-cache round-trip assertion), unrelated to these changes.
 - Fresh install on the Android emulator created schema 43 with `reading_progress` absent the
   removed `lastScrollYPosition`; opening the Hobbit wrote one progress row and closing mirrored it
@@ -499,7 +530,8 @@ write triggers that read on every page turn (finding 5), not the in-memory filte
    page one decodes every chapter. Today the whole-book decode is the designed behavior, so that
    test cannot exist yet.
 4. **Large-library trace:** 10k+ books, one page turn, measure query time, allocations, and GC. The
-   page-turn write is now isolated, but the library-load projection is still 20.29 ms / 5.12 MB.
+   page-turn write is now isolated and the list no longer reads description text, but the library
+   load still projects every summary row in ~20.29 ms.
 
 Until those exist, treat the desktop numbers as directional: they are large enough (34x, 43x, 60x,
 3.7x) that they survive normal platform variance, but the exact phone milliseconds must be measured.
