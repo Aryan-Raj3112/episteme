@@ -1277,7 +1277,11 @@ class SingleFileImporter(private val context: Context) {
      * logged only, so they read the input String instead of materialising `body.html()`/`body.text()`.
      */
     internal fun sanitizeHtmlFragment(html: String, leadingTitleToDrop: String? = null): String {
-        val dirtyDocument = Jsoup.parseBodyFragment(html)
+        // Jsoup's safelist judges hrefs against a resolved absolute URL, and a body parsed
+        // without a base URI resolves nothing, so book-relative links ("chapter.xhtml#note",
+        // "../notes.xhtml#fn1") lose their target. Parsing against an in-book directory base
+        // lets them resolve to the file scheme, which the safelist accepts.
+        val dirtyDocument = Jsoup.parse(html, HTML_IMPORT_BASE_URI)
         val body = dirtyDocument.body()
         removeLeadingDuplicateTitleText(body, leadingTitleToDrop)
         val blockedNodes = body.select("script, style, noscript, template")
@@ -1289,10 +1293,12 @@ class SingleFileImporter(private val context: Context) {
         blockedNodes.remove()
         retainTextAlignAttributes(body)
         retainTextIndentAttributes(body)
+        retainNoteRoleAttributes(body)
         val leakedScriptTextNodesRemoved = removeLeakedScriptTextNodes(body)
         // `Jsoup.clean(body.html(), …)` would parse the body a second time; the Cleaner copies from
         // the document's body, so running it here is the same safelist pass on one DOM.
         val cleanedDocument = Cleaner(htmlSafelist).clean(dirtyDocument)
+        restoreImportRelativeUrls(cleanedDocument.body())
         cleanedDocument.outputSettings(htmlOutputSettings)
         val cleaned = cleanedDocument.body().html()
         val hasProductEzoicAfter = cleaned.contains("productEzoicAds", ignoreCase = true)
