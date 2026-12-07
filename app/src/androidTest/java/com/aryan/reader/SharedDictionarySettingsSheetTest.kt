@@ -31,6 +31,7 @@ class SharedDictionarySettingsSheetTest {
                     useOnlineDictionary = online,
                     onToggleOnlineDictionary = { online = it },
                     dictionaryApps = listOf(SharedExternalAppOption("dictionary.one", "Dictionary One", false)),
+                    translateApps = emptyList(),
                     searchApps = emptyList(),
                     selectedDictionaryPackageName = selectedPackage,
                     onSelectDictionaryPackage = { selectedPackage = it },

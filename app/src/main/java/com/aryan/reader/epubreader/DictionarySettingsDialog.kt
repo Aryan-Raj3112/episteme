@@ -41,17 +41,20 @@ fun DictionarySettingsDialog(
 
     val context = LocalContext.current
     var dictionaryApps by remember { mutableStateOf<List<ExternalDictionaryApp>>(emptyList()) }
+    var translateApps by remember { mutableStateOf<List<ExternalDictionaryApp>>(emptyList()) }
     var searchApps by remember { mutableStateOf<List<ExternalDictionaryApp>>(emptyList()) }
     val configuration = LocalConfiguration.current
     val maxSheetHeight = readerModalMaxHeightDp(configuration.screenHeightDp).dp
 
     LaunchedEffect(Unit) {
-        dictionaryApps = ExternalDictionaryHelper.getAvailableDictionaries(context)
+        val availableDictionaries = ExternalDictionaryHelper.getAvailableDictionaries(context)
+        dictionaryApps = availableDictionaries
+        translateApps = ExternalDictionaryHelper.getAvailableTranslateApps(context, availableDictionaries)
         searchApps = ExternalDictionaryHelper.getAvailableSearchApps(context)
     }
 
-    val allAppsByPackage = remember(dictionaryApps, searchApps) {
-        (dictionaryApps + searchApps).associateBy { it.packageName }
+    val allAppsByPackage = remember(dictionaryApps, translateApps, searchApps) {
+        (dictionaryApps + translateApps + searchApps).associateBy { it.packageName }
     }
     SharedDictionarySettingsSheet(
         isVisible = true,
@@ -59,6 +62,7 @@ fun DictionarySettingsDialog(
         useOnlineDictionary = useOnlineDictionary,
         onToggleOnlineDictionary = onToggleOnlineDictionary,
         dictionaryApps = dictionaryApps.map { SharedExternalAppOption(it.packageName, it.label, it.icon != null) },
+        translateApps = translateApps.map { SharedExternalAppOption(it.packageName, it.label, it.icon != null) },
         searchApps = searchApps.map { SharedExternalAppOption(it.packageName, it.label, it.icon != null) },
         selectedDictionaryPackageName = selectedDictionaryPackageName,
         onSelectDictionaryPackage = onSelectDictionaryPackage,

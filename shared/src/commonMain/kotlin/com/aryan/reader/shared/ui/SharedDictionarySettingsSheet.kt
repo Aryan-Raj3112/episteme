@@ -68,6 +68,7 @@ fun SharedDictionarySettingsSheet(
     useOnlineDictionary: Boolean,
     onToggleOnlineDictionary: (Boolean) -> Unit,
     dictionaryApps: List<SharedExternalAppOption>,
+    translateApps: List<SharedExternalAppOption>,
     searchApps: List<SharedExternalAppOption>,
     selectedDictionaryPackageName: String?,
     onSelectDictionaryPackage: (String) -> Unit,
@@ -130,7 +131,7 @@ fun SharedDictionarySettingsSheet(
             SharedDictionarySectionDivider()
             Text(labels.translate, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 4.dp))
             Text(labels.translateDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 12.dp))
-            SharedAppSelectionDropdown(dictionaryApps, selectedTranslatePackageName, onSelectTranslatePackage, labels, appIcon)
+            SharedAppSelectionDropdown(translateApps, selectedTranslatePackageName, onSelectTranslatePackage, labels, appIcon)
             SharedDictionarySectionDivider()
             Text(labels.search, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 4.dp))
             Text(labels.searchDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 12.dp))
