@@ -110,17 +110,21 @@ internal object AndroidBackupRestoreCoordinator {
     )
 
     /**
-     * File migration is synchronous so the database reconciliation sees the
-     * new artifact locations. The database scan is kept off the application
-     * startup thread and is idempotent on every process start.
+     * Both the one-time file migration and the database reconciliation run on
+     * [scope]. Migration stays first so reconciliation sees the new artifact
+     * locations; neither task blocks `Application.onCreate`, and both are
+     * idempotent on every process start.
      */
     fun start(context: Context) {
         val appContext = context.applicationContext
-        val moved = migrateLegacyRootArtifacts(appContext.filesDir)
-        if (moved > 0) {
-            Timber.tag(TAG).i("Migrated $moved legacy root artifact(s) into named directories")
-        }
         scope.launch {
+            runCatching { migrateLegacyRootArtifacts(appContext.filesDir) }
+                .onSuccess { moved ->
+                    if (moved > 0) {
+                        Timber.tag(TAG).i("Migrated $moved legacy root artifact(s) into named directories")
+                    }
+                }
+                .onFailure { Timber.tag(TAG).e(it, "Legacy artifact migration failed") }
             runCatching { reconcileDatabase(appContext) }
                 .onFailure { Timber.tag(TAG).e(it, "Backup restore reconciliation failed") }
         }
