@@ -137,26 +137,6 @@ fun TableCell.withoutStackedDramaCellTopGap(): TableCell {
     )
 }
 
-fun FlexContainerBlock.childrenForFlexPaginationMeasurement(): List<ContentBlock> =
-    children.map { it.withoutFlexPaginationChildMargin() }
-
-private fun ContentBlock.withoutFlexPaginationChildMargin(): ContentBlock {
-    val newStyle = style.withoutStackedTableCellChildMargins()
-    return when (this) {
-        is ParagraphBlock -> copy(style = newStyle)
-        is HeaderBlock -> copy(style = newStyle)
-        is ImageBlock -> copy(style = newStyle)
-        is SpacerBlock -> copy(style = newStyle)
-        is QuoteBlock -> copy(style = newStyle)
-        is ListItemBlock -> copy(style = newStyle)
-        is WrappingContentBlock -> copy(style = newStyle)
-        is TableBlock -> copy(style = newStyle)
-        is FlexContainerBlock -> copy(style = newStyle)
-        is ChantScoreBlock -> copy(style = newStyle)
-        is MathBlock -> copy(style = newStyle)
-    }
-}
-
 fun AnnotatedString.withStackedPaginationTextStartAlignment(): AnnotatedString {
     if (paragraphStyles.isEmpty()) return this
     return buildAnnotatedString {

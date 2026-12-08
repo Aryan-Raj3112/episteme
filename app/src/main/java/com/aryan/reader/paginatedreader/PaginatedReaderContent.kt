@@ -755,10 +755,14 @@ internal fun PaginatedReaderContent(
                             }
                         } else {
                         // Measure page blocks at their natural height; pagination, not Column, owns page breaks.
+                        // The content must start at the page's top edge: wrapContentHeight's default
+                        // alignment centres an overlong page inside the page box, which cuts the first
+                        // line in half (visible as soon as a page opens with a block that has a top
+                        // margin) instead of letting the page clip at the bottom where it belongs.
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .wrapContentHeight(unbounded = true)
+                                .wrapContentHeight(Alignment.Top, unbounded = true)
                         ) {
                             displayPage.content.forEach { block ->
                                 val marginModifier = Modifier.padding(
@@ -782,20 +786,25 @@ internal fun PaginatedReaderContent(
                                         )
                                     }
 
-                                val widthModifier =
-                                    if (block.style.width != Dp.Unspecified) {
-                                        Modifier.width(block.style.width)
-                                    } else {
-                                        Modifier.fillMaxWidth()
-                                    }.then(
-                                        Modifier.widthIn(
-                                            min = block.style.minWidth.takeIf { it.isSpecified && it > 0.dp } ?: Dp.Unspecified,
-                                            max = block.style.maxWidth.takeIf { it.isSpecified && it > 0.dp } ?: Dp.Unspecified
-                                        )
+                                // Narrow the space offered to the block before it fills it. The other order
+                                // pins the width to the page and silently drops `max-width`: an epigraph
+                                // with `display: table; max-width: 80%; margin: auto` then rendered at full
+                                // width even though the paginator had measured it narrower.
+                                val widthModifier = Modifier
+                                    .widthIn(
+                                        min = block.style.minWidth.takeIf { it.isSpecified && it > 0.dp } ?: Dp.Unspecified,
+                                        max = block.style.maxWidth.takeIf { it.isSpecified && it > 0.dp } ?: Dp.Unspecified
+                                    )
+                                    .then(
+                                        if (block.style.width != Dp.Unspecified) {
+                                            Modifier.width(block.style.width)
+                                        } else {
+                                            Modifier.fillMaxWidth()
+                                        }
                                     )
 
                                 val styleModifier =
-                                    alignModifier.then(if (block.style.horizontalAlign == "center") widthModifier else Modifier)
+                                    alignModifier.then(widthModifier)
                                         .drawCssBorders(
                                             blockStyle = block.style,
                                             density = density
@@ -1308,7 +1317,23 @@ internal fun PaginatedReaderContent(
                                             // One argument list for both flex directions: an item that opts out of
                                             // stretch is wrapped in its own alignment box instead of repeating
                                             // these parameters at each call site.
+                                            // The paginator reserved each child's margins as part of the
+                                            // container's height (`childrenWithFlexMargins`), and a browser draws
+                                            // them around the child, so they are painted here. A column of a plain
+                                            // wrapper keeps the publication's paragraph spacing this way; without it
+                                            // Exhalation's copyright page collapsed into one block of text.
+                                            val flexChildren = block.childrenWithFlexMargins()
                                             val renderFlexChild: @Composable (ContentBlock) -> Unit = { childBlock ->
+                                                val childMargin = childBlock.style.margin
+                                                val centersOnMargins = childBlock.style.horizontalAlign == "center"
+                                                Box(
+                                                    modifier = Modifier.padding(
+                                                        start = if (centersOnMargins) 0.dp else childMargin.left.coerceAtLeast(0.dp),
+                                                        end = if (centersOnMargins) 0.dp else childMargin.right.coerceAtLeast(0.dp),
+                                                        top = childMargin.top.coerceAtLeast(0.dp),
+                                                        bottom = childMargin.bottom.coerceAtLeast(0.dp)
+                                                    )
+                                                ) {
                                                 RenderFlexChildBlock(
                                                             childBlock = childBlock,
                                                             textStyle = textStyle,
@@ -1344,6 +1369,7 @@ internal fun PaginatedReaderContent(
                                                             imageLoader = imageLoader,
                                                             pageIndex = bookPageIndex
                                                 )
+                                                }
                                             }
 
                                             if (block.style.isFlexRow) {
@@ -1357,7 +1383,7 @@ internal fun PaginatedReaderContent(
                                                         modifier = paddingModifier.fillMaxWidth(),
                                                         horizontalArrangement = Arrangement.SpaceBetween,
                                                         verticalArrangement = Arrangement.Bottom,
-                                                        content = { block.children.forEach { childBlock -> renderFlexChild(childBlock) } }
+                                                        content = { flexChildren.forEach { childBlock -> renderFlexChild(childBlock) } }
                                                     )
                                                 } else {
                                                     Row(
@@ -1365,7 +1391,7 @@ internal fun PaginatedReaderContent(
                                                         horizontalArrangement = horizontalArrangement,
                                                         verticalAlignment = verticalAlignment
                                                     ) {
-                                                        block.children.forEach { childBlock ->
+                                                        flexChildren.forEach { childBlock ->
                                                             if (childBlock.style.hasSelfAlignment()) {
                                                                 val alignment = nativeFlexRowChildVerticalAlignment(
                                                                     childBlock.style.alignSelf,
@@ -1391,7 +1417,7 @@ internal fun PaginatedReaderContent(
                                                     verticalArrangement = verticalArrangement,
                                                     horizontalAlignment = horizontalAlignment
                                                 ) {
-                                                    block.children.forEach { childBlock ->
+                                                    flexChildren.forEach { childBlock ->
                                                         if (childBlock.style.hasSelfAlignment()) {
                                                             val alignment = nativeFlexColumnChildAlignment(
                                                                 childBlock.style.alignSelf,

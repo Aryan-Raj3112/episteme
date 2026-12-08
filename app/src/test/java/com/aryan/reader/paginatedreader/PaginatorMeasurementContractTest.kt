@@ -48,9 +48,9 @@ class PaginatorMeasurementContractTest {
     }
 
     @Test
-    fun effectiveTopMarginPxForPagination_dropsTopMarginAtPageStart() {
+    fun effectiveTopMarginPxForPagination_dropsTopMarginAfterAPageBreak() {
         val margin = effectiveTopMarginPxForPagination(
-            isPageStart = true,
+            isAfterPageBreak = true,
             currentTopMarginPx = 96f
         )
 
@@ -60,7 +60,7 @@ class PaginatorMeasurementContractTest {
     @Test
     fun effectiveTopMarginPxForPagination_preservesTopMarginBetweenBlocks() {
         val margin = effectiveTopMarginPxForPagination(
-            isPageStart = false,
+            isAfterPageBreak = false,
             currentTopMarginPx = 96f
         )
 
@@ -215,12 +215,16 @@ class PaginatorMeasurementContractTest {
     }
 
     @Test
-    fun flexPaginationMeasurementDropsChildMarginsToMatchPaginatedFlexRenderer() {
+    fun flexColumnChildrenKeepTheirMarginsWithNeighbouringOnesCollapsed() {
+        // A wrapper the parser turned into a flex container is plain block flow in the browser:
+        // its paragraphs' spacing lives in their own margins, and adjacent margins collapse.
+        // Dropping them here made Exhalation's copyright page render as one solid block while
+        // the WebView showed the book's paragraph spacing.
         val flex = FlexContainerBlock(
             children = listOf(
                 ParagraphBlock(
                     content = AnnotatedString("One"),
-                    style = BlockStyle(margin = BoxBorders(top = 42.dp, bottom = 21.dp)),
+                    style = BlockStyle(margin = BoxBorders(top = 42.dp, bottom = 21.dp, left = 5.dp, right = 5.dp)),
                     blockIndex = 11
                 ),
                 ParagraphBlock(
@@ -232,12 +236,44 @@ class PaginatorMeasurementContractTest {
             blockIndex = 10
         )
 
-        val normalized = flex.childrenForFlexPaginationMeasurement().map { it as ParagraphBlock }
+        val children = flex.childrenWithFlexMargins().map { it as ParagraphBlock }
 
-        assertEquals(0.dp, normalized[0].style.margin.top)
-        assertEquals(0.dp, normalized[0].style.margin.bottom)
-        assertEquals(0.dp, normalized[1].style.margin.top)
-        assertEquals(0.dp, normalized[1].style.margin.bottom)
+        assertEquals(42.dp, children[0].style.margin.top)
+        assertEquals(21.dp, children[0].style.margin.bottom)
+        assertEquals(5.dp, children[0].style.margin.left)
+        // Adjacent margins collapse to the larger one. The renderer paints the previous child's
+        // bottom margin and this child's top margin, so the top margin is reduced to the part
+        // that reaches past it — 84 - 21 = 63 — and the painted gap is the collapsed 84, not 105.
+        assertEquals(63.dp, children[1].style.margin.top)
+        assertEquals(42.dp, children[1].style.margin.bottom)
+        assertEquals(84.dp, children[0].style.margin.bottom + children[1].style.margin.top)
+    }
+
+    @Test
+    fun flexRowChildrenKeepUncollapsedSideAndVerticalMargins() {
+        // A real flex row never collapses margins, so both sides of an adjacent pair survive.
+        val flex = FlexContainerBlock(
+            children = listOf(
+                ParagraphBlock(
+                    content = AnnotatedString("Left"),
+                    style = BlockStyle(margin = BoxBorders(right = 12.dp)),
+                    blockIndex = 11
+                ),
+                ParagraphBlock(
+                    content = AnnotatedString("Right"),
+                    style = BlockStyle(margin = BoxBorders(left = 4.dp, top = 8.dp)),
+                    blockIndex = 12
+                )
+            ),
+            style = BlockStyle(flexDirection = "row"),
+            blockIndex = 10
+        )
+
+        val children = flex.childrenWithFlexMargins().map { it as ParagraphBlock }
+
+        assertEquals(12.dp, children[0].style.margin.right)
+        assertEquals(4.dp, children[1].style.margin.left)
+        assertEquals(8.dp, children[1].style.margin.top)
     }
 
     @Test

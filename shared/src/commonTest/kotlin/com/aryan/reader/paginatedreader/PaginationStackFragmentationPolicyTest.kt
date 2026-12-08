@@ -133,6 +133,48 @@ class PaginationStackFragmentationPolicyTest {
         assertEquals(PaginationStackFragmentationPlan.NothingFits, overflows)
     }
 
+    /**
+     * The walker's plan can measure taller than the budget it was given (a mid-split child
+     * laid out taller than its leftover). Returning it unverified made the paginator reject
+     * the split and place a 30-page container on a single page; the retry has to shrink the
+     * budget until the fragment really fits.
+     */
+    @Test
+    fun `overshootingFragmentIsReplannedWithinASmallerBudget`() = runTest {
+        val children = listOf(1, 2, 3, 4, 5)
+        var measuredPlans = 0
+        val fragment = splitStackFragmentWithinBudget<Int>(
+            splitBudgetPx = 400,
+            maxFragmentHeightPx = 400,
+            split = { budget ->
+                val headCount = (budget / 100).coerceIn(1, children.size - 1)
+                children.take(headCount) to children.drop(headCount)
+            },
+            // Every child lays out 40px taller than the walker predicted.
+            fragmentHeight = { head ->
+                measuredPlans++
+                head.size * 140
+            }
+        )
+        assertEquals(children.take(2) to children.drop(2), fragment)
+        assertEquals(2, measuredPlans)
+    }
+
+    @Test
+    fun `fragmentThatNeverFitsFallsBackToTheSmallestPlan`() = runTest {
+        val children = listOf(1, 2, 3)
+        val fragment = splitStackFragmentWithinBudget<Int>(
+            splitBudgetPx = 300,
+            maxFragmentHeightPx = 300,
+            split = { budget ->
+                val headCount = (budget / 100).coerceIn(1, children.size - 1)
+                children.take(headCount) to children.drop(headCount)
+            },
+            fragmentHeight = { head -> head.size * 100 + 500 }
+        )
+        assertEquals(children.take(2) to children.drop(2), fragment)
+    }
+
     @Test
     fun `emptyListOrNonPositiveBudgetNeverFits`() = runTest {
         assertEquals(
