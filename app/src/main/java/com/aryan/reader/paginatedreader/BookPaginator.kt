@@ -1356,7 +1356,12 @@ class BookPaginator(
     override suspend fun getChapterTextBlocks(chapterIndex: Int): List<TextContentBlock>? {
         if (isDisposed()) return null
         val chapter = chapters.getOrNull(chapterIndex) ?: return null
-        return getBlocksForChapter(chapter, chapterIndex).filterIsInstance<TextContentBlock>()
+        // A chapter's text is not necessarily top level: a publication that wraps its body in a
+        // flex column (Exhalation does) holds every paragraph as a container child. Filtering the
+        // top-level blocks found no text at all, so the highlight index was never built for those
+        // chapters and nothing painted — while the sidebar still listed the highlights. Descend
+        // the way the page scope does, so both sides index the same blocks.
+        return getBlocksForChapter(chapter, chapterIndex).extractTextBlocks()
     }
 
     override fun findChapterIndexForPage(pageIndex: Int): Int? {

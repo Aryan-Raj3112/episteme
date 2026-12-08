@@ -538,6 +538,25 @@ class PaginatedHighlightPageScopeTest {
         assertTrue("page holding the end must mark it", nextPage.noteBadgeEndsForBlock(0).isNotEmpty())
     }
 
+    @Test
+    fun `a chapter wrapped in a flex container resolves onto its children`() {
+        // Exhalation wraps a chapter body in a flex column, so the chapter's text is not top level:
+        // the paginator has to flatten it, or the highlight index is built from no blocks at all and
+        // nothing paints while the sidebar still lists the highlight. The renderer likewise asks for
+        // a child's own ranges — the container owns no text, so its index finds nothing.
+        val children = chapterBlocks()
+        val container = FlexContainerBlock(children = children, blockIndex = 99)
+        val pageBlocks = listOf(container).extractTextBlocks()
+
+        assertEquals(children.map { it.blockIndex }, pageBlocks.map { it.blockIndex })
+
+        val start = pageBlocks[0].startCharOffsetInSource + 6
+        val resolved = resolve(pageBlocks, listOf(rangedHighlight(start, start + 4, "beta")))
+
+        assertEquals(listOf(6 until 10), resolved.rangesForBlock(0)["r"])
+        assertTrue(resolved.rangesForBlock(container.blockIndex).isEmpty())
+    }
+
     private fun paragraph(
         text: String,
         cfi: String?,

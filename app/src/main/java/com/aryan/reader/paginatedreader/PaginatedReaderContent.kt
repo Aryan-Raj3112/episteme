@@ -1347,8 +1347,12 @@ internal fun PaginatedReaderContent(
                                                             onLinkClickCallback = onLinkClickCallback,
                                                             onGeneralTapCallback = onGeneralTapCallback,
                                                             userHighlights = pageUserHighlights.highlights,
-                                                            highlightRanges = pageUserHighlights.rangesForBlock(block.blockIndex),
-                                                            noteBadgeEndOffsets = pageUserHighlights.noteBadgeEndsForBlock(block.blockIndex),
+                                                            // The child owns its text, so it owns its ranges: keying the
+                                                            // lookup on the container's index found nothing and every
+                                                            // highlight inside a flex column (every paragraph of a book
+                                                            // that wraps its chapter in a column) went unpainted.
+                                                            highlightRanges = pageUserHighlights.rangesForBlock(childBlock.blockIndex),
+                                                            noteBadgeEndOffsets = pageUserHighlights.noteBadgeEndsForBlock(childBlock.blockIndex),
                                                             activeSelection = activeSelection,
                                                             onSelectionChange = { sel ->
                                                                 activeSelection =
