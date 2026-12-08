@@ -13,8 +13,8 @@ class PaginationMeasurementPolicyTest {
     fun textHeightAndMarginsPreserveAndroidRoundingAndCollapseRules() {
         assertEquals(120, measuredTextHeightForPagination(120, 119.2f))
         assertEquals(133, measuredTextHeightForPagination(120, 132.1f))
-        assertEquals(0f, effectiveTopMarginPxForPagination(true, 96f))
-        assertEquals(96f, effectiveTopMarginPxForPagination(false, 96f))
+        assertEquals(0f, effectiveTopMarginPxForPagination(isAfterPageBreak = true, currentTopMarginPx = 96f))
+        assertEquals(96f, effectiveTopMarginPxForPagination(isAfterPageBreak = false, currentTopMarginPx = 96f))
         assertEquals(0, collapsedVerticalMarginPxForPagination(-12f, -48f))
         assertEquals(20, collapsedVerticalMarginPxForPagination(14.4f, 20.2f))
     }

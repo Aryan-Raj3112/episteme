@@ -1,6 +1,7 @@
 package com.aryan.reader.paginatedreader
 
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
@@ -22,6 +23,21 @@ class HtmlParserBlockInlineTest {
             css = ".ti-first, .ti-second { display: block }"
         )
         assertEquals("Navigation:\nMap & Compass", (blocks.single() as SemanticHeader).text)
+    }
+
+    @Test
+    fun `an inline element promoted to a block keeps its own alignment`() {
+        // Standard Ebooks right-aligns an epigraph's attribution with
+        // `blockquote cite { display: block; text-align: right }`. Buffering the
+        // cite text into the blockquote's paragraph silently lost that rule.
+        val container = parse(
+            html = "<blockquote><p>verse</p><cite>Julius Caesar</cite></blockquote>",
+            css = "blockquote { margin: 1em 2.5em } blockquote cite { display: block; text-align: right }"
+        ).single() as SemanticFlexContainer
+
+        val attribution = container.children.last() as SemanticParagraph
+        assertEquals("Julius Caesar", attribution.text)
+        assertEquals(TextAlign.End, attribution.style.paragraphStyle.textAlign)
     }
 
     @Test

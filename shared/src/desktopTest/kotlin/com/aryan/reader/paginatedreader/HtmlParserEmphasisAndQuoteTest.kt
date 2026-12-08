@@ -48,6 +48,19 @@ class HtmlParserEmphasisAndQuoteTest {
     }
 
     @Test
+    fun `author paragraph margins beat the user agent`() {
+        // Standard Ebooks and plain-text conversions reset `p { margin: 0 }`.
+        // Every stylesheet numbers its own rules from zero, so the tie between
+        // that rule and the user agent's `p { margin: 1em }` has to be broken by
+        // stylesheet order; otherwise the reader adds back the spacing the book
+        // removed and paginates differently from the WebView.
+        val paragraph = parse("<p>text</p>", css = "p { margin: 0 }").single() as SemanticParagraph
+
+        assertEquals(0.dp, paragraph.style.blockStyle.margin.top)
+        assertEquals(0.dp, paragraph.style.blockStyle.margin.bottom)
+    }
+
+    @Test
     fun `class matching is case insensitive`() {
         val paragraph = parse("<p class=\"NoIndent\">text</p>", css = ".noindent { text-indent: 0 }").
             single() as SemanticParagraph

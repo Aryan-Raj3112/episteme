@@ -467,6 +467,17 @@ private class SemanticHtmlParser(
         return display?.trim()?.lowercase() in blockBreakingInlineDisplays
     }
 
+    /**
+     * Cheap guard before computing an inline element's style: only a rule or an
+     * inline style that declares `display` can promote it to a block box. Rules
+     * are cached per element, so ordinary inline runs cost one lookup here.
+     */
+    private fun Element.mayDeclareDisplay(): Boolean {
+        if (isBlock) return false
+        if (attr("style").contains("display", ignoreCase = true)) return true
+        return rulesForElement(this).any { rule -> rule.style.blockStyle.display != null }
+    }
+
     private fun Element.isEffectivelySemanticBlock(): Boolean {
         if (isInlineMathSpan()) return false
         val tagName = tagName().lowercase()
@@ -1091,7 +1102,14 @@ private class SemanticHtmlParser(
 
         element.childNodes().forEach { node ->
             if (node is Element) {
-                val isEffectivelyBlock = node.isEffectivelySemanticBlock()
+                // A stylesheet can promote an inline tag to a block box
+                // (`blockquote cite { display: block }` in every Standard Ebooks
+                // title, `<a style="display:block">` chapter links). Those carry
+                // their own alignment and margins, so buffering their text into
+                // the container's paragraph silently dropped the book's layout:
+                // an epigraph's `cite` lost its right alignment.
+                val isEffectivelyBlock = node.isEffectivelySemanticBlock() ||
+                    (node.mayDeclareDisplay() && isBlockBreakingInlineElement(node, style))
 
                 if (isEffectivelyBlock) {
                     flushTextBuffer(attachGeneratedBefore = attachInlineBefore)

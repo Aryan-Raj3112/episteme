@@ -667,7 +667,20 @@ data class OptimizedCssRules(
     @ProtoNumber(4) val otherComplex: List<CssRule> = emptyList(),
     @ProtoNumber(5) val allRules: List<CssRule> = emptyList()
 ) {
+    /**
+     * Appends [other] after this sheet, keeping stylesheet order as the cascade tie-breaker.
+     *
+     * `CssParser` numbers every stylesheet's blocks from zero, and two rules of equal
+     * specificity are resolved by that number. Appending a sheet untouched therefore makes
+     * its first rule tie with this sheet's first rule and lose to this sheet's later ones:
+     * a book's `p { margin: 0 }` (its first rule) lost to the user agent's
+     * `p { margin: 1em }`, so pagination drew paragraph spacing the publication had removed
+     * while the WebView kept it removed. Shifting the appended rules past everything merged
+     * so far makes the later sheet win the tie, which is the order the callers merge in.
+     */
     fun merge(other: OptimizedCssRules): OptimizedCssRules {
+        val appended = other.shiftedSourceOrder((toFlatList().maxOfOrNull { it.sourceOrder } ?: -1) + 1)
+
         fun mergeMap(
             m1: Map<String, List<CssRule>>,
             m2: Map<String, List<CssRule>>
@@ -688,11 +701,24 @@ data class OptimizedCssRules(
         }
 
         return OptimizedCssRules(
-            byTag = mergeMap(this.byTag, other.byTag),
-            byClass = mergeMap(this.byClass, other.byClass),
-            byId = mergeMap(this.byId, other.byId),
-            otherComplex = this.otherComplex + other.otherComplex,
-            allRules = this.toFlatList() + other.toFlatList()
+            byTag = mergeMap(this.byTag, appended.byTag),
+            byClass = mergeMap(this.byClass, appended.byClass),
+            byId = mergeMap(this.byId, appended.byId),
+            otherComplex = this.otherComplex + appended.otherComplex,
+            allRules = this.toFlatList() + appended.toFlatList()
+        )
+    }
+
+    private fun shiftedSourceOrder(delta: Int): OptimizedCssRules {
+        if (delta == 0) return this
+        fun List<CssRule>.shifted(): List<CssRule> =
+            map { rule -> rule.copy(sourceOrder = rule.sourceOrder + delta) }
+        return OptimizedCssRules(
+            byTag = byTag.mapValues { (_, rules) -> rules.shifted() },
+            byClass = byClass.mapValues { (_, rules) -> rules.shifted() },
+            byId = byId.mapValues { (_, rules) -> rules.shifted() },
+            otherComplex = otherComplex.shifted(),
+            allRules = allRules.shifted()
         )
     }
 

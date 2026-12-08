@@ -15,10 +15,19 @@ fun measuredTextHeightForPagination(
     lastLineBottomPx: Float
 ): Int = maxOf(layoutHeightPx, ceil(lastLineBottomPx.toDouble()).toInt())
 
+/**
+ * The top margin a block contributes when it is placed on a page.
+ *
+ * A page that only exists because the previous one filled up drops the margin: browsers do not
+ * carry a block's top margin across a break, and reserving it would make the measured page
+ * disagree with the rendered one. A chapter's first page is not such a break — it is the top
+ * of a new document, so its first block keeps the margin the book asked for, exactly as the
+ * WebView draws it (Exhalation's copyright page opens with the book's 10% top pad).
+ */
 fun effectiveTopMarginPxForPagination(
-    isPageStart: Boolean,
+    isAfterPageBreak: Boolean,
     currentTopMarginPx: Float
-): Float = if (isPageStart) 0f else currentTopMarginPx
+): Float = if (isAfterPageBreak) 0f else currentTopMarginPx
 
 fun collapsedVerticalMarginPxForPagination(
     previousBottomMarginPx: Float?,

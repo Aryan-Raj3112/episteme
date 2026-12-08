@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import com.aryan.reader.paginatedreader.BlockStyle
+import com.aryan.reader.paginatedreader.BlockStyleReset
 import com.aryan.reader.paginatedreader.CssStyle
 import com.aryan.reader.paginatedreader.resolveReaderLineHeight
 import com.aryan.reader.paginatedreader.sharedPublicationLineHeight
@@ -790,11 +791,11 @@ class SharedMeasuredEpubPaginator(
     ): Int {
         val current = getOrNull(index) ?: return 0
         val next = getOrNull(index + 1) ?: return 0
-        val explicitGap = maxOf(
-            current.style.blockStyle.margin.bottom.toPxIfSpecified(),
-            next.style.blockStyle.margin.top.toPxIfSpecified()
-        )
-        return explicitGap.takeIf { it != 0 } ?: settings.renderedDefaultBlockSpacingPx()
+        return measuredCollapsedGapPx(
+            current = current.style.blockStyle,
+            next = next.style.blockStyle,
+            fallbackSpacingPx = settings.renderedDefaultBlockSpacingPx()
+        ) { margin -> margin.toPxIfSpecified() }
     }
 
     private suspend fun measureMath(
@@ -1389,8 +1390,10 @@ class SharedMeasuredEpubPaginator(
     }
 
     private fun SemanticBlock.effectiveBottomMarginPx(settings: ReaderSettings): Int {
-        val explicitBottom = style.blockStyle.margin.bottom.toPxIfSpecified()
-        return explicitBottom.takeIf { it != 0 } ?: renderedDefaultBottomSpacingPx(settings)
+        return measuredBottomMarginPx(
+            blockStyle = style.blockStyle,
+            fallbackSpacingPx = renderedDefaultBottomSpacingPx(settings)
+        ) { margin -> margin.toPxIfSpecified() }
     }
 
     private fun SemanticBlock.collapsedMarginBefore(
@@ -1402,7 +1405,6 @@ class SharedMeasuredEpubPaginator(
     }
 
     private fun SemanticBlock.renderedDefaultBottomSpacingPx(settings: ReaderSettings): Int {
-        if (style.blockStyle.margin.bottom.toPxIfSpecified() != 0) return 0
         return when (this) {
             is SemanticParagraph,
             is SemanticHeader,
@@ -1428,6 +1430,44 @@ class SharedMeasuredEpubPaginator(
         return with(density) { (sharedNativeFontSizeSp() * multiplier).sp.toPx().roundToInt() }.coerceAtLeast(0)
     }
 
+}
+
+/**
+ * True when the publication itself decided this block's bottom margin.
+ *
+ * `BlockStyle` uses `0.dp` both for "no margin" and for "not declared", so only
+ * [BlockStyle.explicitZero] can tell a book's `margin: 0` from an unspaced block.
+ * The reader keeps that choice: `paragraphSpacing` scales the publication's own
+ * rhythm, it does not add back spacing a book removed (the WebView shows none).
+ */
+internal fun BlockStyle.declaresBottomMargin(): Boolean =
+    margin.bottom != 0.dp || explicitZero and BlockStyleReset.MARGIN_BOTTOM != 0L
+
+internal fun BlockStyle.declaresTopMargin(): Boolean =
+    margin.top != 0.dp || explicitZero and BlockStyleReset.MARGIN_TOP != 0L
+
+/**
+ * Space below a block: the publication's own margin when it declared one (even
+ * zero), else the reader's fallback for blocks a book left unspaced.
+ */
+internal fun measuredBottomMarginPx(
+    blockStyle: BlockStyle,
+    fallbackSpacingPx: Int,
+    toPx: (Dp) -> Int
+): Int = if (blockStyle.declaresBottomMargin()) toPx(blockStyle.margin.bottom) else fallbackSpacingPx
+
+/**
+ * Collapsed vertical gap between two stacked blocks under the same rule: a
+ * declared margin on either side wins, including an explicit zero.
+ */
+internal fun measuredCollapsedGapPx(
+    current: BlockStyle,
+    next: BlockStyle,
+    fallbackSpacingPx: Int,
+    toPx: (Dp) -> Int
+): Int {
+    if (!current.declaresBottomMargin() && !next.declaresTopMargin()) return fallbackSpacingPx
+    return maxOf(toPx(current.margin.bottom), toPx(next.margin.top))
 }
 
 internal fun SharedReaderTextAlign.toComposeTextAlign(): TextAlign {
