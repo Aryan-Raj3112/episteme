@@ -1,5 +1,6 @@
 package com.aryan.reader.shared.reader
 
+import com.aryan.reader.shared.eInkHighlightCssColor
 import com.aryan.reader.paginatedreader.SemanticBlock
 import com.aryan.reader.paginatedreader.SemanticFlexContainer
 import com.aryan.reader.paginatedreader.SemanticHeader
@@ -652,22 +653,41 @@ internal data class ReaderDocumentAppearanceCss(
     val linkColors: ReaderLinkCssColors,
     val highlight: String,
     val colorScheme: String,
-    val textureOverlayCss: String
+    val textureOverlayCss: String,
+    /** True when the document paints for an e-ink panel; drives the `reader-eink` rules. */
+    val eInk: Boolean = false
 )
 
-internal fun ReaderSettings.toDocumentAppearanceCss(textureDataUri: String?): ReaderDocumentAppearanceCss {
+internal fun ReaderSettings.toDocumentAppearanceCss(
+    textureDataUri: String?,
+    eInk: Boolean = false
+): ReaderDocumentAppearanceCss {
     val bgArgb = backgroundColorArgb ?: if (darkMode) 0xFF171A17L else 0xFFFFFCF5L
     val fgArgb = textColorArgb ?: if (darkMode) 0xFFE7E3D8L else 0xFF24231FL
     return ReaderDocumentAppearanceCss(
         background = bgArgb.toCssColor(),
         foreground = fgArgb.toCssColor(),
         linkColors = readerLinkCssColors(bgArgb, fgArgb, darkMode),
-        highlight = if (darkMode) "#675A00" else "#FFE36E",
+        // A saturated highlight is a mid-tone on a 16-level panel: it dithers, greys the
+        // text sitting in it, and leaves ghosting. Ink mode uses a flat level a step away
+        // from the page, and the document CSS adds a dotted underline so the mark does not
+        // depend on the fill reading as a colour.
+        highlight = when {
+            eInk -> eInkHighlightCssColor(darkMode)
+            darkMode -> "#675A00"
+            else -> "#FFE36E"
+        },
         colorScheme = if (darkMode) "dark" else "light",
-        textureOverlayCss = textureId
-            ?.takeIf { textureAlpha > 0.01f }
-            ?.toTextureOverlayCss(textureAlpha, darkMode, textureDataUri)
-            .orEmpty()
+        // A texture overlay is extra dithering and ghosting on this panel, not paper feel.
+        textureOverlayCss = if (eInk) {
+            ""
+        } else {
+            textureId
+                ?.takeIf { textureAlpha > 0.01f }
+                ?.toTextureOverlayCss(textureAlpha, darkMode, textureDataUri)
+                .orEmpty()
+        },
+        eInk = eInk
     )
 }
 

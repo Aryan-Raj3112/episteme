@@ -22,7 +22,8 @@ object ReaderHtmlDocumentBuilder {
         renderedChapterRange: IntRange? = null,
         virtualizedChapterChunks: Map<Int, List<String>> = emptyMap(),
         virtualizedInitialChunkIndex: Int = 0,
-        showChapterTitles: Boolean = true
+        showChapterTitles: Boolean = true,
+        eInk: Boolean = false
     ): String {
         val renderedChapterIndices = renderedChapterRange
             ?.asSequence()
@@ -98,7 +99,8 @@ object ReaderHtmlDocumentBuilder {
             cloudTtsEnabled = cloudTtsEnabled,
             externalLookupEnabled = externalLookupEnabled,
             textureDataUri = textureDataUri,
-            documentLanguage = book.language
+            documentLanguage = book.language,
+            eInk = eInk
         )
     }
 
@@ -504,7 +506,8 @@ object ReaderHtmlDocumentBuilder {
         readerAiFeaturesEnabled: Boolean = true,
         cloudTtsEnabled: Boolean = true,
         externalLookupEnabled: Boolean = true,
-        textureDataUri: String? = null
+        textureDataUri: String? = null,
+        eInk: Boolean = false
     ): String {
         val paginatedSettings = settings.copy(readingMode = ReaderReadingMode.PAGINATED)
         val pagesToRender = visiblePages.ifEmpty { listOfNotNull(page) }
@@ -543,15 +546,17 @@ object ReaderHtmlDocumentBuilder {
             cloudTtsEnabled = cloudTtsEnabled,
             externalLookupEnabled = externalLookupEnabled,
             textureDataUri = textureDataUri,
-            documentLanguage = book.language
+            documentLanguage = book.language,
+            eInk = eInk
         )
     }
 
     fun appearanceUpdateScript(
         settings: ReaderSettings,
-        textureDataUri: String? = null
+        textureDataUri: String? = null,
+        eInk: Boolean = false
     ): String {
-        val appearance = settings.toDocumentAppearanceCss(textureDataUri)
+        val appearance = settings.toDocumentAppearanceCss(textureDataUri, eInk)
         val webFontCss = settings.readerWebFontCss()
         return """
             (function () {
@@ -598,6 +603,7 @@ object ReaderHtmlDocumentBuilder {
                 document.head.appendChild(textureStyle);
               }
               textureStyle.textContent = ${appearance.textureOverlayCss.toJsStringLiteral()};
+              root.classList.toggle('reader-eink', ${appearance.eInk});
               if (window.readerAdjustAuthorColorsForContrast) {
                 window.readerAdjustAuthorColorsForContrast(
                   ${if (settings.darkMode) "true" else "false"},

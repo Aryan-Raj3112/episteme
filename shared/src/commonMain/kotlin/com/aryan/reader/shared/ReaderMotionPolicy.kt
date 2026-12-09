@@ -8,15 +8,21 @@ package com.aryan.reader.shared
  * semantics. User-facing animation preferences still decide normal behavior.
  */
 data class ReaderMotionPolicy(
+    /**
+     * True on an e-ink panel. Turning motion off app-wide must also stop the reader's page
+     * turns, highlights, and chrome, so the profile is part of the policy rather than a
+     * second switch the reader has to know about.
+     */
+    val eInk: Boolean = false,
     val reduceMotion: Boolean = false,
 ) {
     val animationsEnabled: Boolean
-        get() = !reduceMotion
+        get() = !reduceMotion && !eInk
 
     fun shouldAnimate(requested: Boolean = true): Boolean = requested && animationsEnabled
 
     fun durationMillis(normalDurationMillis: Int): Int =
-        if (reduceMotion) 0 else normalDurationMillis
+        if (animationsEnabled) normalDurationMillis else 0
 
     fun webViewScrollBehavior(requestedSmooth: Boolean = true): String =
         if (requestedSmooth && animationsEnabled) "smooth" else "auto"

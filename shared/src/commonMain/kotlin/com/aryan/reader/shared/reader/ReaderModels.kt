@@ -1,9 +1,11 @@
 package com.aryan.reader.shared.reader
 
 import com.aryan.reader.paginatedreader.SemanticBlock
+import com.aryan.reader.shared.EInkDisplayProfile
 import com.aryan.reader.shared.PageInfoMode
 import com.aryan.reader.shared.PageInfoPosition
 import com.aryan.reader.shared.SystemUiMode
+import com.aryan.reader.shared.forEInk
 import com.aryan.reader.shared.pdf.PdfReverseColorMode
 import kotlin.math.abs
 
@@ -331,6 +333,8 @@ data class ReaderAppearanceSignature(
     val backgroundColorArgb: Long?,
     val textColorArgb: Long?,
     val pdfReverseColorMode: PdfReverseColorMode = PdfReverseColorMode.RGB,
+    /** Part of the signature so toggling e-ink repaints instead of showing the old palette. */
+    val eInk: Boolean = false,
 )
 
 fun ReaderSettings.layoutSignature(): ReaderLayoutSignature {
@@ -365,6 +369,17 @@ fun ReaderSettings.appearanceSignature(): ReaderAppearanceSignature {
         pdfReverseColorMode = pdfReverseColorMode
     )
 }
+
+/**
+ * The signature of what a renderer paints with, for the reader's given e-ink profile.
+ *
+ * `forEInk` drops the texture and quantises the colours, so the mapped settings already
+ * describe the painted result; the profile only has to widen the key so switching the mode
+ * off repaints. Deriving the key here keeps every surface (WebView document, native page,
+ * PDF) comparing the same thing.
+ */
+fun ReaderSettings.appearanceSignature(eInk: Boolean): ReaderAppearanceSignature =
+    forEInk(EInkDisplayProfile(enabled = eInk)).appearanceSignature().copy(eInk = eInk)
 
 data class ReaderViewportSpec(
     val widthPx: Int,
