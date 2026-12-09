@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.pdf.SharedPdfRichLayoutDiag
 import com.aryan.reader.shared.pdf.SharedPdfRichTextController
 import com.aryan.reader.shared.pdf.SharedPdfRichTextLog
@@ -291,7 +292,10 @@ fun SharedPdfRichTextLayer(
 
             if (selection.collapsed && controller.isCursorVisible) {
                 val localStart = selection.start.coerceIn(0, textToRender.length)
-                val alpha = if (isScrolling) {
+                // A blinking caret is a repaint twice a second, forever. On an e-ink panel
+                // it sits on screen solid instead: the caret marks an insertion point, and
+                // the insertion point does not need to flash to do that.
+                val alpha = if (isScrolling || LocalEInkDisplay.current.enabled) {
                     1f
                 } else {
                     val infiniteTransition = rememberInfiniteTransition(label = "pdfRichCursor")

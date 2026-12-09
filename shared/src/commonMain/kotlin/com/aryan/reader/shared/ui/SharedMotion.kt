@@ -177,7 +177,12 @@ fun AnimatedContentTransitionScope<*>.sharedReducedMotionSwap(): ContentTransfor
  * back layer is opaque too, and route screens are opaque, so the pair has to stay rigid or the
  * background shows through the seam.
  */
-fun AnimatedContentTransitionScope<*>.sharedScreenEnter(rtl: Boolean, forward: Boolean): EnterTransition {
+fun AnimatedContentTransitionScope<*>.sharedScreenEnter(
+    rtl: Boolean,
+    forward: Boolean,
+    animationsEnabled: Boolean = true,
+): EnterTransition {
+    if (!animationsEnabled) return EnterTransition.None
     val sign = sharedAxisSign(rtl, forward)
     return slideInHorizontally(
         animationSpec = tween(SharedMotion.DurationMedium2, easing = SharedMotion.EmphasizedDecelerate)
@@ -185,9 +190,15 @@ fun AnimatedContentTransitionScope<*>.sharedScreenEnter(rtl: Boolean, forward: B
 }
 
 /** Route-level exit: the mirror of [sharedScreenEnter], same duration and easing. */
-fun AnimatedContentTransitionScope<*>.sharedScreenExit(rtl: Boolean, forward: Boolean): ExitTransition {
+fun AnimatedContentTransitionScope<*>.sharedScreenExit(
+    rtl: Boolean,
+    forward: Boolean,
+    animationsEnabled: Boolean = true,
+): ExitTransition {
+    if (!animationsEnabled) return ExitTransition.None
     val sign = -sharedAxisSign(rtl, forward)
     return slideOutHorizontally(
         animationSpec = tween(SharedMotion.DurationMedium2, easing = SharedMotion.EmphasizedDecelerate)
     ) { width -> (width * sign).toInt() }
 }
+
