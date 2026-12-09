@@ -3031,7 +3031,9 @@ final class LocalAccountController: NSObject, ObservableObject {
     }
 #endif
 
-    private enum CloudSyncError: LocalizedError {
+    /// Shared with the folder-sync executor, which must tell a missing Drive
+    /// grant (durable, needs re-auth) from a transient refresh failure.
+    enum CloudSyncError: LocalizedError {
         case googleAuthorizationRequired
         case firebaseAccountRequired
         case firestoreUnavailable

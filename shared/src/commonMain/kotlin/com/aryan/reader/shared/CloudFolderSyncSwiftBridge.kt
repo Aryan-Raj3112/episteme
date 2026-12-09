@@ -352,3 +352,22 @@ fun shouldQueueCloudFolderPullAfterRemoteChange(
     isSignedIn: Boolean,
     syncEnabled: Boolean,
 ): Boolean = hasCloudToLocalOperations && isSelected && hasBinding && isSignedIn && syncEnabled
+
+/**
+ * Whether a pull result can honestly satisfy an in-flight materialization.
+ * Port of Android `CloudFolderSyncWorker.resumePendingMaterialization`
+ * (app/src/main/java/com/aryan/reader/CloudFolderSyncWorker.kt:906-935): the
+ * remote manifest must be at or beyond the pending revision, and at the same
+ * revision both payloads must hash identically so a rewritten history is not
+ * mistaken for the transfer that was interrupted.
+ */
+fun canResumeCloudFolderMaterialization(
+    remote: CloudFolderManifest?,
+    pending: CloudFolderManifest,
+): Boolean {
+    if (remote == null) return false
+    if (remote.revision < pending.revision) return false
+    if (remote.revision != pending.revision) return true
+    return cloudFolderManifestSha256Hex(encodeCloudFolderManifest(remote)) ==
+        cloudFolderManifestSha256Hex(encodeCloudFolderManifest(pending))
+}

@@ -68,6 +68,8 @@ internal fun IosCloudFolderSyncScreen(
     onDismissIncoming: () -> Unit,
     onRemoveFromDevice: (String) -> Unit = {},
     onDeleteFromDrive: (String) -> Unit = {},
+    onAddFolder: () -> Unit = {},
+    onSyncNow: () -> Unit = {},
 ) {
     var pendingFolderAction by remember { mutableStateOf<CloudFolderSyncFolderOption?>(null) }
     IosUtilityPage(
@@ -99,6 +101,22 @@ internal fun IosCloudFolderSyncScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            // Android's folder-sync settings is where a mirror starts: pick a
+            // folder, then opt it in. iOS imports through the document picker
+            // (security-scoped bookmark) so the folder list is created the same
+            // way a library folder is.
+            if (isProUser) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onAddFolder) {
+                        Text(readerString("settings_folder_sync_add", "Add folder"))
+                    }
+                    if (isSyncEnabled && uiState.normalizedFolders.isNotEmpty()) {
+                        TextButton(onClick = onSyncNow) {
+                            Text(readerString("settings_folder_sync_now", "Sync now"))
+                        }
+                    }
+                }
             }
             if (isLoading && uiState.folders.isEmpty()) {
                 CircularProgressIndicator()

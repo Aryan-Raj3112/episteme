@@ -1,16 +1,20 @@
 package com.aryan.reader.shared
 
 /**
- * iOS launch scope. Google sign-in, Drive folder mirror, and the
- * destructive cloud-data clear stay hidden; wallet top-ups, Cloud TTS, and
- * CloudKit library sync are visible. Android remains the benchmark and is
- * unaffected: these flags are only read by iOS surfaces.
- *
- * Android remains the benchmark and is unaffected: these flags are only
- * read by iOS surfaces. Do not reuse them to gate Android behavior.
+ * iOS launch scope. Google sign-in and the destructive cloud-data clear stay
+ * hidden; wallet top-ups, Cloud TTS, CloudKit library sync, and Drive folder
+ * sync are visible. Android remains the benchmark and is unaffected: these
+ * flags are only read by iOS surfaces. Do not reuse them to gate Android
+ * behavior.
  */
 object IosFeatureGating {
-    /** Google sign-in / link buttons and Google-specific copy. Apple remains. */
+    /**
+     * Both Google buttons in the account screen. Apple remains the only way
+     * to *create* an iOS account. [SHOW_DRIVE_FOLDER_SYNC] additionally keeps
+     * the Drive-linking action visible on an existing account: the folder
+     * protocol authenticates with that grant, so hiding it would leave the
+     * feature unreachable.
+     */
     const val SHOW_GOOGLE_SIGN_IN = false
 
     /**
@@ -29,11 +33,18 @@ object IosFeatureGating {
     const val REQUIRES_GOOGLE_DRIVE_FOR_SYNC = false
 
     /**
-     * Folder backup/mirror (the Drive cloud-folder protocol). Not yet ported
-     * to CloudKit and it depends on the hidden Google/Drive auth, so it stays
-     * hidden. Flipping this true restores the folder UI + Drive executor.
+     * Folder backup/mirror (the Drive cloud-folder protocol).
+     *
+     * Folder sync has no CloudKit equivalent: the protocol is Drive content
+     * objects plus a Firestore manifest head, so it stays on its own gateway.
+     * The row and the executor are visible, but every folder action calls
+     * [CloudSyncSetupIntent] first, so an Apple-only account is asked to link
+     * Google (Android: "Link Google to enable cloud sync") instead of landing
+     * in an executor that cannot authenticate. Keep
+     * [REQUIRES_GOOGLE_DRIVE_FOR_SYNC] false: that flag gates *library* sync,
+     * which is CloudKit-only here and must not start demanding Google.
      */
-    const val SHOW_DRIVE_FOLDER_SYNC = false
+    const val SHOW_DRIVE_FOLDER_SYNC = true
 
     /**
      * Destructive "clear cloud + local data" row. Its current implementation

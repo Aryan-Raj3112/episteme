@@ -10,12 +10,29 @@ extension LocalCloudFolderSyncController {
     // MARK: - pull
 
     func pullRoot(uid: String, store: CloudFolderStore, rootId: String) async throws {
-        guard let binding = store.getBinding(rootId: rootId), includes(rootId) else { return }
+        let existingBinding = store.getBinding(rootId: rootId)
+        // An bound-but-unselected root stays inert (Android `pullRoot`
+        // returns before touching Drive).
+        if existingBinding != nil, !includes(rootId) { return }
         let refs = (try? await transport.listManifestRefs()) ?? [:]
         guard let remoteState = try await readRemoteManifest(uid: uid, store: store, rootId: rootId, ref: refs[rootId]) else {
             return
         }
         let remote = remoteState.manifest
+        if let binding = existingBinding,
+           try await resumePendingMaterialization(uid: uid, store: store, binding: binding, remote: remote) {
+            return
+        }
+        guard let binding = existingBinding else {
+            // Discovery remains metadata-only until the user makes an
+            // explicit incoming-folder choice (Android `pullRoot`).
+            store.saveManifest(remote)
+            if let bridge = bridgeProvider?() {
+                onMain { bridge.noteDiscoveredCloudFolderRoot(rootId: remote.root.rootId, revision: remote.revision) }
+            }
+            publishCurrentState()
+            return
+        }
         let mode = binding.materializationMode
         if CloudFolderSyncSwiftBridgeKt.isCloudFolderCloudOnly(mode: mode) {
             store.saveManifest(remote)
@@ -58,13 +75,24 @@ extension LocalCloudFolderSyncController {
         feedLibraryScan(rootId: rootId, rootName: folderName, dir: dir)
     }
 
+    /// A direct PULL must not overwrite edits made after the last committed
+    /// snapshot. Port of Android `verifyAppStorageIsPullSafe` /
+    /// `verifyLocalMirrorIsPullSafe` (`CloudFolderSyncWorker.kt:1200`): the
+    /// normal SYNC planner performs this check as part of its merge, this
+    /// gives explicit PULL the same protection.
     private func pullSafe(store: CloudFolderStore, binding: CloudFolderDeviceBinding, remote: CloudFolderManifest) -> Bool {
-        guard let dir = localDirForBinding(binding, rootId: binding.rootId),
-              let base = store.getManifest(rootId: binding.rootId) else { return true }
+        guard let dir = localDirForBinding(binding, rootId: binding.rootId) else { return true }
+        let fileManager = FileManager.default
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDir) else { return true }
+        guard isDir.boolValue else { return false }
+        let base = store.getManifest(rootId: binding.rootId)
         guard let scan = try? scanDirectory(
             dir: dir, rootId: binding.rootId, base: base,
             deviceId: binding.deviceId, nowMillis: Int64(Date().timeIntervalSince1970 * 1000)
         ), scan.complete else { return false }
+        // Targeted pull into a never-initialized folder: only empty is safe.
+        guard let base else { return scan.nodes.isEmpty }
         let local = CloudFolderLocalManifestKt.buildCloudFolderLocalManifest(
             base: base, scannedNodes: scan.nodes,
             nowMillis: Int64(Date().timeIntervalSince1970 * 1000), deviceId: binding.deviceId
@@ -79,6 +107,46 @@ extension LocalCloudFolderSyncController {
         }
     }
 
+    /// Finish a target that was published/materialized only partially before
+    /// an interruption. Port of Android `resumePendingMaterialization`
+    /// (`CloudFolderSyncWorker.kt:886`): the committed manifest is written
+    /// last, so a successful return is the only point that advances the local
+    /// base, and a rewritten remote history is never mistaken for the
+    /// transfer that was interrupted (see
+    /// `canResumeCloudFolderMaterialization`).
+    func resumePendingMaterialization(
+        uid: String,
+        store: CloudFolderStore,
+        binding: CloudFolderDeviceBinding,
+        remote: CloudFolderManifest?
+    ) async throws -> Bool {
+        let rootId = binding.rootId
+        guard let pending = store.getPendingMaterialization(rootId: rootId) else { return false }
+        if CloudFolderSyncSwiftBridgeKt.isCloudFolderCloudOnly(mode: binding.materializationMode) {
+            // Local materialization was removed while a transfer was pending;
+            // no local bytes are required in this mode.
+            store.clearPendingMaterialization(rootId: rootId)
+            return false
+        }
+        guard CloudFolderSyncSwiftBridgeKt.canResumeCloudFolderMaterialization(remote: remote, pending: pending) else {
+            return false
+        }
+        guard let dir = localDirForBinding(binding, rootId: rootId) else { return false }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        _ = try materialize(
+            manifest: pending,
+            base: store.getManifest(rootId: rootId),
+            dir: dir,
+            mirrorSource: mirrorSourceForBinding(binding)
+        )
+        store.saveManifest(pending)
+        store.clearPendingMaterialization(rootId: rootId)
+        saveBindingAck(store: store, binding: binding, revision: pending.revision)
+        feedLibraryScanForBinding(binding: binding, rootId: rootId, dir: dir)
+        publishCurrentState()
+        return true
+    }
+
     // MARK: - sync
 
     func syncRoot(uid: String, store: CloudFolderStore, rootId: String, direction: Direction) async throws {
@@ -86,6 +154,15 @@ extension LocalCloudFolderSyncController {
         let deviceId = binding.deviceId
         let now = { Int64(Date().timeIntervalSince1970 * 1000) }
         saveProgress(store: store, rootId: rootId, phase: "SCANNING", totalFiles: 0, totalBytes: 0)
+        if CloudFolderSyncSwiftBridgeKt.isCloudFolderKeepOffline(mode: binding.materializationMode),
+           direction == .pull {
+            // KEEP_OFFLINE pulls are handled by the materializer; PUSH/SYNC
+            // below use the same three-way planner and CAS as mirror folders
+            // (Android `syncRoot`).
+            try await pullRoot(uid: uid, store: store, rootId: rootId)
+            saveProgress(store: store, rootId: rootId, phase: "SUCCEEDED", totalFiles: 0, totalBytes: 0)
+            return
+        }
         if CloudFolderSyncSwiftBridgeKt.isCloudFolderCloudOnly(mode: binding.materializationMode) {
             if let remoteState = try? await readRemoteManifest(uid: uid, store: store, rootId: rootId) {
                 store.saveManifest(remoteState.manifest)
@@ -105,6 +182,13 @@ extension LocalCloudFolderSyncController {
             base: base, scannedNodes: scan.nodes, nowMillis: now(), deviceId: deviceId
         )
         let remoteState = try? await readRemoteManifest(uid: uid, store: store, rootId: rootId)
+        if try await resumePendingMaterialization(uid: uid, store: store, binding: binding, remote: remoteState?.manifest) {
+            let progress = store.getProgress(rootId: rootId)
+            saveProgress(store: store, rootId: rootId, phase: "SUCCEEDED",
+                         totalFiles: Int(progress?.totalFiles ?? 0), totalBytes: progress?.totalBytes ?? 0,
+                         completedFiles: Int(progress?.totalFiles ?? 0))
+            return
+        }
         let remote = remoteState?.manifest ?? base
         let remoteMissing = remoteState == nil
         var plan = CloudFolderSyncKt.planCloudFolderSync(
@@ -527,6 +611,39 @@ extension LocalCloudFolderSyncController {
         }
     }
 
+    /// Persist this device's materialization decision for a discovered root,
+    /// mirroring Android `recordIncomingCloudFolderChoice`, which saves the
+    /// binding before queueing the pull. A CLOUD_ONLY binding keeps the root
+    /// in the inventory without a local target, so discovery stops
+    /// re-prompting for it.
+    ///
+    /// `revision` is the manifest revision the choice was made against:
+    /// CLOUD_ONLY transfers nothing, so it acknowledges that revision up front
+    /// and never looks like a stalled transfer. Materializing modes keep
+    /// acknowledging 0 until their first complete pull commits.
+    func ensureMaterializationBinding(rootId: String, modeRaw: String, revision: Int64) {
+        guard let uid = currentUid(), let store = store(for: uid), let account = localAccount else { return }
+        let existing = store.getBinding(rootId: rootId)
+        let mode = CloudFolderSyncSwiftBridgeKt.cloudFolderMaterializationForRaw(raw: modeRaw)
+        let cloudOnly = CloudFolderSyncSwiftBridgeKt.isCloudFolderCloudOnly(mode: mode)
+        let keepLocalUri = existing.map {
+            CloudFolderSyncSwiftBridgeKt.isCloudFolderLocalMirror(mode: $0.materializationMode)
+        } ?? false
+        store.saveBinding(CloudFolderSyncSwiftBridgeKt.makeCloudFolderBinding(
+            rootId: rootId,
+            deviceId: existing?.deviceId ?? account.folderSyncDeviceID(),
+            localUri: keepLocalUri ? existing?.localUri : nil,
+            permissionRaw: existing == nil ? "UNKNOWN" : "GRANTED",
+            materializationRaw: mode.name,
+            lastAcknowledgedRevision: cloudOnly
+                ? revision
+                : (existing?.lastAcknowledgedRevision ?? 0),
+            lastScanAt: existing?.lastScanAt ?? 0,
+            lastError: nil
+        ))
+        publishCurrentState()
+    }
+
     func resolveConflict(uid: String, rootId: String, conflictId: String, resolutionRaw: String) {
         guard let store = store(for: uid) else { return }
         var records = store.getConflictRecords(rootId: rootId)
@@ -557,7 +674,7 @@ extension LocalCloudFolderSyncController {
         )
     }
 
-    private func localDirForBinding(_ binding: CloudFolderDeviceBinding, rootId: String) -> URL? {
+    func localDirForBinding(_ binding: CloudFolderDeviceBinding, rootId: String) -> URL? {
         let mode = binding.materializationMode
         if CloudFolderSyncSwiftBridgeKt.isCloudFolderKeepOffline(mode: mode) {
             return offlineDirURL(rootId: rootId)
@@ -575,7 +692,7 @@ extension LocalCloudFolderSyncController {
         return sourceBookmarkURL(folderName: name)
     }
 
-    private func folderNameForBinding(_ binding: CloudFolderDeviceBinding) -> String? {
+    func folderNameForBinding(_ binding: CloudFolderDeviceBinding) -> String? {
         // localUri spelling owned by ensureLocalFolderBinding above.
         binding.localUri?.replacingOccurrences(of: "ios-local-folder://", with: "").nilIfEmpty
     }
@@ -651,15 +768,19 @@ extension LocalCloudFolderSyncController {
             sizes.append(String(values.fileSize ?? 0))
             mtimes.append(String(Int64((values.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000)))
         }
-        bridge.logFolderScanDiagnostic(
-            message: "cloud_mirror.scan folder=\(rootName) files=\(names.count)"
-        )
-        bridge.recordImportedFolder(
-            folderName: rootName, fileNames: names, filePaths: paths, contentIds: ids,
-            relativePaths: relatives, fileSizes: sizes,
-            lastModifiedTimestamps: mtimes, scanSucceeded: true,
-            scanStatusRaw: "COMPLETE", scanDetail: "cloud_mirror"
-        )
+        // The scan result becomes Compose state (`importedFiles`,
+        // `pendingFolderScans`), so it is published from the main thread.
+        onMain {
+            bridge.logFolderScanDiagnostic(
+                message: "cloud_mirror.scan folder=\(rootName) files=\(names.count)"
+            )
+            bridge.recordImportedFolder(
+                folderName: rootName, fileNames: names, filePaths: paths, contentIds: ids,
+                relativePaths: relatives, fileSizes: sizes,
+                lastModifiedTimestamps: mtimes, scanSucceeded: true,
+                scanStatusRaw: "COMPLETE", scanDetail: "cloud_mirror"
+            )
+        }
     }
 }
 

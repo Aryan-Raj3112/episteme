@@ -52,6 +52,18 @@ final class LocalCloudFolderSyncController {
         submit(Request(direction: .pull, rootId: nil, replace: replace))
     }
 
+    /// Compose snapshot state must be written from the main thread. The
+    /// executor runs on its own serial queue, so every bridge publish hops
+    /// here; main-thread callers (UI handlers) stay synchronous so a state
+    /// publish is visible before the next UI action.
+    func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
     /// Publish executor state to Compose through the bridge. Called after
     /// every pass and every direct store mutation.
     func publishCurrentState() {
@@ -67,10 +79,23 @@ final class LocalCloudFolderSyncController {
         let conflicts = store.getAllConflictRecords().map {
             CloudFolderSyncCodecKt.encodeCloudFolderConflictRecord(record: $0)
         }
-        bridge.publishCloudFolderSyncState(
-            rootsJson: rootsJson, bindingsJson: bindingsJson,
-            progressJson: progressJson, conflictRecordJsons: conflicts
-        )
+        // Folders whose bytes this device owns. Android reads them straight
+        // from app storage; iOS registers their roots so folder-book sidecars
+        // resolve without asking for a picker bookmark.
+        var localRoots: [String: String] = [:]
+        for (b, root) in bindings {
+            guard let name = folderNameForBinding(root),
+                  let dir = localDirForBinding(root, rootId: b) else { continue }
+            localRoots[name] = dir.path
+        }
+        let localRootsJson = jsonString(localRoots)
+        onMain {
+            bridge.publishCloudFolderSyncState(
+                rootsJson: rootsJson, bindingsJson: bindingsJson,
+                progressJson: progressJson, conflictRecordJsons: conflicts
+            )
+            bridge.publishCloudFolderLocalRoots(json: localRootsJson)
+        }
     }
 
     private func jsonString(_ value: Any) -> String {
@@ -331,10 +356,15 @@ final class LocalCloudFolderSyncController {
         let token: String
         do {
             token = try await account.folderSyncAccessToken()
+        } catch LocalAccountController.CloudSyncError.googleAuthorizationRequired {
+            // The Drive grant was revoked or never issued. That is a durable
+            // state, not a network blip: retrying cannot fix it, and backing
+            // off forever would hide the re-authorization the user must do
+            // (Android's `ensureAccountStillActive` fails the same way).
+            throw AbortSync(transient: false)
         } catch {
             throw AbortSync(transient: true)
         }
-        _ = token
         return (uid, store, token, deviceId)
     }
 
@@ -378,8 +408,10 @@ final class LocalCloudFolderSyncController {
     // MARK: - run
 
     private func run(_ request: Request) async throws {
-        let (uid, store, _, _) = try await context()
+        // Gate before touching the account: an unarmed executor must not
+        // refresh a Drive token it is not allowed to use.
         guard isEligible() else { return }
+        let (uid, store, _, _) = try await context()
         store.resetRunningOutbox()
         do {
             if let rootId = request.rootId {
@@ -409,7 +441,9 @@ final class LocalCloudFolderSyncController {
         guard let bridge = bridgeProvider?() else { return false }
         // Swift mirrors Android's account + Pro + sync gates; the snapshot of
         // these flags is read from the bridge at run start (a second line of
-        // defence like Android's in-worker re-gate).
+        // defence like Android's in-worker re-gate). Folder sync talks to
+        // Drive, so the Google link is part of the gate: an unlinked account
+        // must fail here instead of inside the first transport call.
         return bridge.cloudFolderSyncEligible()
     }
 
@@ -427,7 +461,10 @@ final class LocalCloudFolderSyncController {
             if store.getBinding(rootId: rootId) != nil { continue }
             guard let remote = try? await readRemoteManifest(uid: uid, store: store, rootId: rootId, ref: ref) else { continue }
             store.saveManifest(remote.manifest)
-            bridgeProvider?()?.noteDiscoveredCloudFolderRoot(rootId: rootId, revision: remote.manifest.revision)
+            let revision = remote.manifest.revision
+            if let bridge = bridgeProvider?() {
+                onMain { bridge.noteDiscoveredCloudFolderRoot(rootId: rootId, revision: revision) }
+            }
         }
     }
 

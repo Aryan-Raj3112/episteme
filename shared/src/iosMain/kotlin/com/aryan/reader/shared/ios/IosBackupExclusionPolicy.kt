@@ -89,6 +89,16 @@ internal object IosBackupExclusionPolicy {
         return marked
     }
 
+    /** Marks one path (and, for a directory, everything under it) as non-backed-up. */
+    fun exclude(path: String) {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return
+        val fileManager = NSFileManager.defaultManager
+        if (!fileManager.fileExistsAtPath(trimmed)) return
+        setBackupExclusion(trimmed)
+        if (isDirectory(trimmed)) excludeDirectoryContents(fileManager, trimmed)
+    }
+
     private fun setBackupExclusion(path: String): Boolean {
         val url = NSURL.fileURLWithPath(path) ?: return false
         return url.setResourceValue(true, forKey = NSURLIsExcludedFromBackupKey, error = null)

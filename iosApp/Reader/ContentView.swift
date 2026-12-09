@@ -437,6 +437,12 @@ struct ContentView: View {
                     deviceId: localAccount.folderSyncDeviceID()
                 )
             }
+            bridge.setCloudFolderMaterializationHandler { [cloudFolderSync] rootId, modeRaw, revision in
+                // Kotlin function-type parameters box `Long`.
+                cloudFolderSync.ensureMaterializationBinding(
+                    rootId: rootId, modeRaw: modeRaw, revision: revision.int64Value
+                )
+            }
             bridge.setCloudFolderConflictResolveHandler { [cloudFolderSync, localAccount] rootId, conflictId, resolution in
                 guard let uid = localAccount.folderSyncAccountID() else { return }
                 cloudFolderSync.resolveConflict(uid: uid, rootId: rootId, conflictId: conflictId, resolutionRaw: resolution)

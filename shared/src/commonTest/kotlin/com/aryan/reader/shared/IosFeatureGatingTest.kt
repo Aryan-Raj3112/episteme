@@ -21,7 +21,9 @@ class IosFeatureGatingTest {
         assertTrue(IosFeatureGating.SHOW_CLOUD_SYNC)
         // CloudKit authenticates with iCloud; Google/Drive must not gate sync.
         assertFalse(IosFeatureGating.REQUIRES_GOOGLE_DRIVE_FOR_SYNC)
-        assertFalse(IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC)
+        // Folder sync has its own Drive gateway, but its presence must never
+        // make *library* sync require Google: that stays CloudKit-only.
+        assertTrue(IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC)
         assertFalse(IosFeatureGating.SHOW_CLOUD_DATA_CLEAR)
         assertTrue(IosFeatureGating.SHOW_WALLET_TOPUP)
         assertTrue(IosFeatureGating.SHOW_CLOUD_TTS)
@@ -66,7 +68,7 @@ class IosFeatureGatingTest {
     }
 
     @Test
-    fun `library sync row shows while drive folder and clear rows stay hidden`() {
+    fun `library and folder sync rows show while the destructive clear stays hidden`() {
         val model = sharedSettingsHubModel(
             SharedSettingsHubInput(
                 platform = SharedSettingsPlatform.IOS,
@@ -89,7 +91,7 @@ class IosFeatureGatingTest {
         }
 
         assertTrue(SharedSettingsAction.CLOUD_SYNC in actions)
-        assertFalse(SharedSettingsAction.FOLDER_SYNC in actions)
+        assertTrue(SharedSettingsAction.FOLDER_SYNC in actions)
         assertFalse(SharedSettingsAction.CLEAR_CLOUD_LOCAL_DATA in actions)
         assertTrue(SharedSettingsAction.SIGN_OUT in actions)
     }
