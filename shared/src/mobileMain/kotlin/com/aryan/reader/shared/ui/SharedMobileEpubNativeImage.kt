@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import com.aryan.reader.paginatedreader.SemanticImage
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.reader.parseSharedEpubResourceUrl
 import com.aryan.reader.shared.reader.resolveSharedEpubResourceBytes
 import kotlinx.coroutines.Dispatchers
@@ -144,6 +145,7 @@ fun SharedMobileEpubNativeImage(
         }
     }
 
+    val eInk = LocalEInkDisplay.current.monochromeContent
     val currentBitmap = bitmap
     val isDecorative = image.altText != null && image.altText.isBlank()
     if (currentBitmap != null) {
@@ -154,7 +156,7 @@ fun SharedMobileEpubNativeImage(
                 ?: if (isDecorative) null else "Image from EPUB",
             modifier = modifier,
             contentScale = image.sharedNativeImageContentScale(),
-            colorFilter = image.sharedNativeImageColorFilter()
+            colorFilter = image.sharedNativeImageColorFilter(eInk)
         )
     } else if (isDecorative) {
         Spacer(modifier = modifier)

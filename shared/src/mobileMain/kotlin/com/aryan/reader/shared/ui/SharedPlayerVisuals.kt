@@ -1,5 +1,6 @@
 package com.aryan.reader.shared.ui
 
+import com.aryan.reader.shared.readerShadowColor
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -234,8 +235,14 @@ internal fun SharedPlayerHero(
                 .shadow(
                     elevation = 22.dp,
                     shape = SharedHeroShape,
-                    ambientColor = accent.copy(alpha = 0.25f),
-                    spotColor = accent.copy(alpha = 0.45f),
+                    // The accent glow is a colour effect: on an e-ink panel the shadow colour
+                    // is transparent, so it turns into nothing rather than a grey blob.
+                    ambientColor = readerShadowColor().let {
+                        if (it == Color.Transparent) it else accent.copy(alpha = 0.25f)
+                    },
+                    spotColor = readerShadowColor().let {
+                        if (it == Color.Transparent) it else accent.copy(alpha = 0.45f)
+                    },
                 )
                 .clip(SharedHeroShape)
                 .background(Brush.linearGradient(listOf(palette.primary, palette.secondary))),

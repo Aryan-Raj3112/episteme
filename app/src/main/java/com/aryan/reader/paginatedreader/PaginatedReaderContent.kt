@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import com.aryan.reader.shared.LocalEInkImageColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
@@ -148,6 +149,20 @@ import kotlin.math.roundToInt
 import com.aryan.reader.shared.reader.SharedPlaybackFragment
 import com.aryan.reader.shared.reader.withPlaybackFragmentBackground
 
+
+/**
+ * The filter a content image is drawn with.
+ *
+ * An e-ink panel dithers any colour it is handed. Greying the bitmap at the image, rather
+ * than the whole page, keeps the already-painted chrome at its exact palette levels; and
+ * desaturation wins over a book's `invert(100%)`, because inverting first would only draw
+ * the negative of a picture on a page meant to read as print.
+ */
+internal fun imageColorFilterFor(invert: Boolean, eInkFilter: ColorFilter?): ColorFilter? = when {
+    eInkFilter != null -> eInkFilter
+    invert -> ColorFilter.colorMatrix(ColorMatrix(nativeInvertColorMatrix()))
+    else -> null
+}
 
 @Suppress("unused")
 @SuppressLint("UnusedBoxWithConstraintsScope", "BinaryOperationInTimber")
@@ -1030,7 +1045,8 @@ internal fun PaginatedReaderContent(
                                                 model = if (backgroundFile.exists()) backgroundFile else backgroundImagePath,
                                                 contentDescription = null,
                                                 modifier = Modifier.matchParentSize(),
-                                                contentScale = imageContentScale(block.style)
+                                                contentScale = imageContentScale(block.style),
+                                                colorFilter = LocalEInkImageColorFilter.current
                                             )
                                         }
 
@@ -1568,14 +1584,10 @@ internal fun PaginatedReaderContent(
 
                                         is ImageBlock -> if (!hideImages) {
                                             val style = block.style
-                                            val colorFilter =
-                                                if (block.style.filter == "invert(100%)") {
-                                                    ColorFilter.colorMatrix(
-                                                        ColorMatrix(nativeInvertColorMatrix())
-                                                    )
-                                                } else {
-                                                    null
-                                                }
+                                            val colorFilter = imageColorFilterFor(
+                                                invert = block.style.filter == "invert(100%)",
+                                                eInkFilter = LocalEInkImageColorFilter.current,
+                                            )
                                             val context = LocalContext.current
                                             val imageRequest =
                                                 Builder(context).data(File(block.path))
@@ -1925,7 +1937,8 @@ internal fun PaginatedReaderContent(
                                                                                     block = blockInCell,
                                                                                     density = density,
                                                                                     imageSizeMultiplier = imageSizeMultiplier
-                                                                                )
+                                                                                ),
+                                                                                colorFilter = LocalEInkImageColorFilter.current
                                                                             )
                                                                         }
 
@@ -2889,9 +2902,10 @@ internal fun RenderFlexChildBlock(
         is TextContentBlock -> renderTextBlock(childBlock)
         is ImageBlock -> if (!hideImages) {
             val style = childBlock.style
-            val colorFilter = if (childBlock.style.filter == "invert(100%)") {
-                ColorFilter.colorMatrix(ColorMatrix(nativeInvertColorMatrix()))
-            } else null
+            val colorFilter = imageColorFilterFor(
+                invert = childBlock.style.filter == "invert(100%)",
+                eInkFilter = LocalEInkImageColorFilter.current,
+            )
 
             BoxWithConstraints(contentAlignment = imageBlockContentAlignment(style)) {
                 val scaledSize = computeImageRenderSizeDp(
@@ -3058,7 +3072,8 @@ internal fun RenderFlexChildBlock(
                                                 block = blockInCell,
                                                 density = density,
                                                 imageSizeMultiplier = imageSizeMultiplier
-                                            )
+                                            ),
+                                            colorFilter = LocalEInkImageColorFilter.current
                                         )
                                     }
                                 }

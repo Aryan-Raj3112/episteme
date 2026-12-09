@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +25,7 @@ import com.aryan.reader.pdf.MagnifierTileSource
 import com.aryan.reader.pdf.calculateMagnifierSampleGeometry
 import com.aryan.reader.pdf.magnifierTileIndexAt
 import com.aryan.reader.pdf.mapContentBoundsToMagnifier
+import com.aryan.reader.shared.readerShadowColor
 import com.aryan.reader.shared.pdf.PdfZoomTileRequest
 import kotlin.math.roundToInt
 
@@ -84,7 +86,12 @@ fun SharedPdfMagnifier(
         modifier = modifier
             .width(magnifierWidth)
             .height(magnifierHeight)
-            .shadow(4.dp, stadiumShape)
+            .shadow(
+                4.dp,
+                stadiumShape,
+                ambientColor = readerShadowColor(),
+                spotColor = readerShadowColor(),
+            )
             .clip(stadiumShape)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {

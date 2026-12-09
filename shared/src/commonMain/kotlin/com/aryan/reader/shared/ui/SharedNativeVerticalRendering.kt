@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
+import com.aryan.reader.shared.eInkImageColorMatrix
 import com.aryan.reader.paginatedreader.EpubChapterTextIndex
 import com.aryan.reader.paginatedreader.CssStyle
 import com.aryan.reader.paginatedreader.BlockStyle
@@ -1467,8 +1468,17 @@ internal fun SemanticImage.sharedNativeImageColorMatrix(): FloatArray? {
     return nativeInvertColorMatrix()
 }
 
-internal fun SemanticImage.sharedNativeImageColorFilter(): ColorFilter? {
-    val matrix = sharedNativeImageColorMatrix() ?: return null
+/**
+ * The filter a native image is drawn with.
+ *
+ * An e-ink panel dithers any colour it is handed, so a mono profile greys the bitmap
+ * itself rather than tinting the whole surface (a root colour matrix would also grey the
+ * reader's chrome and the page chrome it is told to draw). Desaturation wins over the
+ * book's invert filter: the image is being flattened either way, and inverting first
+ * would just turn a photograph into its negative on a resting page.
+ */
+internal fun SemanticImage.sharedNativeImageColorFilter(eInk: Boolean = false): ColorFilter? {
+    val matrix = if (eInk) eInkImageColorMatrix() else sharedNativeImageColorMatrix() ?: return null
     return ColorFilter.colorMatrix(ColorMatrix(matrix))
 }
 

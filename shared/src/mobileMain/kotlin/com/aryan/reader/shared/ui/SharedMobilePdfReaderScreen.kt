@@ -177,6 +177,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import com.aryan.reader.shared.readerShadowColor
 import com.aryan.reader.shared.SearchResult
 import com.aryan.reader.shared.ui.SharedReaderSearchResultsPanel
 import com.aryan.reader.shared.ui.formatAndroidString
@@ -6954,7 +6955,14 @@ fun SharedMobilePdfSearchNavigationPill(
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = modifier
-            .shadow(6.dp, RoundedCornerShape(50))
+            .shadow(
+                6.dp,
+                RoundedCornerShape(50),
+                // No shadow on an e-ink panel: the dock keeps its outline instead of a
+                // dithered black halo.
+                ambientColor = readerShadowColor(),
+                spotColor = readerShadowColor(),
+            )
             .height(56.dp)
     ) {
         Row(

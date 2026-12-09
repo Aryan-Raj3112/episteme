@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.aryan.reader.data.RecentFileItem
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.LocalEInkImageColorFilter
 import java.io.File
 import kotlin.math.absoluteValue
 
@@ -64,15 +66,24 @@ fun ThemedBookCover(
         }
     }
 
+    val eInk = LocalEInkDisplay.current.monochromeContent
     Box(modifier = modifier) {
         // Generated art is only a fallback: composing it under an opaque
         // cover wastes a full gradient + text draw on every card.
         if (coverRequest != null) {
+            // While a nearby cover decodes, Coil draws nothing and the gradient flashes
+            // through. A flat placeholder keeps the panel still and needs no repaint.
+            val placeholder = if (eInk) {
+                Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+            } else {
+                Modifier
+            }
             AsyncImage(
                 model = coverRequest,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().then(placeholder),
+                colorFilter = LocalEInkImageColorFilter.current,
             )
         } else {
             GeneratedBookCover(item = item, modifier = Modifier.fillMaxSize())
@@ -86,6 +97,13 @@ private fun GeneratedBookCover(
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    // A generated cover is a full-page gradient with a coloured spine; on a monochrome
+    // panel that dithers into noise, so it is drawn as a plain printed card instead.
+    val eInk = LocalEInkDisplay.current.monochromeContent
+    if (eInk) {
+        GeneratedEInkBookCover(item = item, modifier = modifier)
+        return
+    }
     val seed = remember(item.bookId, item.displayName) { item.coverColorSeed() }
     val base = generatedBookCoverColor(item)
     val accent = remember(colorScheme, seed) {
@@ -178,6 +196,76 @@ private fun GeneratedBookCover(
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The generated cover as a monochrome panel should draw it: one flat surface, a hairline
+ * frame and a spine rule, with no gradient, no translucent layers and no accent hue.
+ */
+@Composable
+private fun GeneratedEInkBookCover(
+    item: RecentFileItem,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val title = remember(item.customName, item.title, item.displayName) { item.coverTitle() }
+    val author = remember(item.author) { item.coverAuthor() }
+    BoxWithConstraints(
+        modifier = modifier
+            .background(colorScheme.surfaceVariant)
+            .border(1.dp, colorScheme.outline)
+    ) {
+        val compact = maxWidth < 80.dp
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(if (compact) 6.dp else 9.dp)
+                .background(colorScheme.onSurface)
+                .align(Alignment.CenterStart)
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = if (compact) 12.dp else 18.dp,
+                    top = if (compact) 10.dp else 18.dp,
+                    end = if (compact) 8.dp else 14.dp,
+                    bottom = if (compact) 10.dp else 16.dp,
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = title,
+                color = colorScheme.onSurface,
+                fontSize = if (compact) 12.sp else 17.sp,
+                lineHeight = if (compact) 14.sp else 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (author != null && !compact) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(1.dp)
+                        .background(colorScheme.outline),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = author,
+                    color = colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

@@ -244,6 +244,8 @@ import com.aryan.reader.shared.generated.resources.grey_wash_wall
 import com.aryan.reader.shared.generated.resources.light_veneer
 import com.aryan.reader.shared.generated.resources.retina_wood
 import com.aryan.reader.shared.generated.resources.retro_intro
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.LocalEInkImageColorFilter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -254,6 +256,7 @@ import org.jetbrains.compose.resources.imageResource
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 
+@Composable
 internal fun sharedMobilePdfThumbnailColorFilter(
     theme: ReaderTheme,
     reverseColorMode: PdfReverseColorMode = PdfReverseColorMode.RGB,
@@ -294,10 +297,14 @@ internal fun sharedMobilePdfPageTextColor(theme: ReaderTheme): Color {
     }
 }
 
+@Composable
 internal fun sharedMobilePdfColorFilter(
     theme: ReaderTheme,
     reverseColorMode: PdfReverseColorMode = PdfReverseColorMode.RGB,
 ): ColorFilter? {
+    // A monochrome e-ink panel must never receive a colour page: desaturating first keeps
+    // the reverse-theme mapping below operating on greys, so it stays a pure tone curve.
+    if (LocalEInkDisplay.current.monochromeContent) return LocalEInkImageColorFilter.current
     if (theme.id == "no_theme" || theme.id == "system") return null
     // Nonlinear Okular modes are applied once by the platform bitmap renderer.
     if (theme.id == "reverse" && reverseColorMode != PdfReverseColorMode.RGB) return null
@@ -3066,6 +3073,8 @@ internal fun SharedMobilePdfPageSurface(
     ) {
         Box(Modifier.fillMaxSize()) {
             if (pageRender.bitmap != null) {
+                // Read once here: the tile Canvas below is not a composable scope.
+                val tileColorFilter = sharedMobilePdfColorFilter(activeTheme, reverseColorMode)
                 Image(
                     bitmap = pageRender.bitmap,
                     contentDescription = book.displayName,
@@ -3086,7 +3095,7 @@ internal fun SharedMobilePdfPageSurface(
                                 dstOffset = IntOffset(left, top),
                                 dstSize = IntSize((right - left).coerceAtLeast(1), (bottom - top).coerceAtLeast(1)),
                                 colorFilter = if (tile.rasterizedReverseColorMode == null) {
-                                    sharedMobilePdfColorFilter(activeTheme, reverseColorMode)
+                                    tileColorFilter
                                 } else {
                                     null
                                 }

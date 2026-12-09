@@ -1,11 +1,13 @@
 package com.aryan.reader.shared.ui
 
+import com.aryan.reader.shared.readerShadowColor
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,7 +46,12 @@ internal fun SharedTextMagnifier(
         modifier = modifier
             .width(magnifierWidth)
             .height(magnifierHeight)
-            .shadow(4.dp, lensShape)
+            .shadow(
+                4.dp,
+                lensShape,
+                ambientColor = readerShadowColor(),
+                spotColor = readerShadowColor(),
+            )
             .clip(lensShape)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
