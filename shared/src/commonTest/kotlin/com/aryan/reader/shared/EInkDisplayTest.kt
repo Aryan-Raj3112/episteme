@@ -214,9 +214,8 @@ class EInkDisplayTest {
         controller.setEnabled(true)
         controller.setPanel(EInkPanelType.COLOR)
         controller.setAppearance(EInkAppearance.INK)
-        controller.setGhostRefreshIntervalPages(20)
 
-        assertEquals(EInkDisplayProfile(true, EInkPanelType.COLOR, EInkAppearance.INK, 20), saved)
+        assertEquals(EInkDisplayProfile(true, EInkPanelType.COLOR, EInkAppearance.INK), saved)
     }
 
     @Test
@@ -229,12 +228,19 @@ class EInkDisplayTest {
     }
 
     @Test
-    fun `ghost refresh interval never goes negative`() {
-        val controller = EInkDisplayController()
-        controller.setGhostRefreshIntervalPages(10)
-        assertEquals(10, controller.profile.ghostRefreshIntervalPages)
-        controller.setGhostRefreshIntervalPages(-5)
-        assertEquals(0, controller.profile.ghostRefreshIntervalPages)
+    fun `the refresh cadence is a saved preference and survives a relaunch`() {
+        // The cadence belongs to the reader, so it lives with the other settings and comes
+        // back after a restart; availability is the device's and never is persisted.
+        var saved = EInkDisplayProfile()
+        val controller = EInkDisplayController(persist = { profile -> saved = profile })
+        controller.setEnabled(true)
+        controller.update { it.copy(ghostRefreshIntervalPages = 20) }
+
+        assertEquals(20, saved.ghostRefreshIntervalPages)
+        assertEquals(0, saved.ghostRefreshIntervalPages % 10)
+        val relaunched = EInkDisplayController(saved)
+        assertEquals(20, relaunched.profile.ghostRefreshIntervalPages)
+        assertFalse(relaunched.fullRefreshAvailable)
     }
 
     @Test
@@ -277,6 +283,39 @@ class EInkDisplayTest {
             assertEquals(lumaRow, matrix.drop(row * 5).take(3))
         }
         assertEquals(floatArrayOf(0f, 0f, 0f, 1f, 0f).toList(), matrix.drop(15))
+    }
+
+    @Test
+    fun `full refresh fires on the interval and not between`() {
+        assertTrue(shouldFullRefresh(turnedPages = 10, intervalPages = 10))
+        assertTrue(shouldFullRefresh(turnedPages = 30, intervalPages = 10))
+        assertFalse(shouldFullRefresh(turnedPages = 11, intervalPages = 10))
+        // The first page turn must not be treated as a refresh: a reader that sits on one
+        // page should never see a flash, and 0 % n == 0 would.
+        assertFalse(shouldFullRefresh(turnedPages = 0, intervalPages = 10))
+        assertFalse(shouldFullRefresh(turnedPages = 10, intervalPages = 0))
+    }
+
+    @Test
+    fun `panel availability is published by the host and never saved`() {
+        var saved = EInkDisplayProfile()
+        val controller = EInkDisplayController(persist = { profile -> saved = profile })
+        controller.setEnabled(true)
+        // No driver in this build, so nothing offers a refresh and nothing is scheduled
+        // however the reader has configured the cadence.
+        assertFalse(controller.fullRefreshAvailable)
+        controller.reportFullRefreshAvailability(true)
+        assertTrue(controller.fullRefreshAvailable)
+        assertEquals(0, saved.ghostRefreshIntervalPages)
+    }
+
+    @Test
+    fun `a refresh request survives being raised twice before it is serviced`() {
+        val controller = EInkDisplayController()
+        assertEquals(0, controller.fullRefreshRequests)
+        controller.requestFullRefresh()
+        controller.requestFullRefresh()
+        assertEquals(2, controller.fullRefreshRequests)
     }
 
     private fun assertTextColorsAreGrey(settings: ReaderSettings) {

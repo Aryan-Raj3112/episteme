@@ -15,6 +15,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -83,6 +84,30 @@ class EInkDisplayController(
     var profile by mutableStateOf(initial)
         private set
 
+    /**
+     * Counts the full-panel refreshes that have been requested since the process started.
+     *
+     * A clean refresh is the panel's job, not the app's: the app cannot paint one, and on
+     * most e-ink hardware it cannot even ask for one. What it can do is make the request
+     * visible in composition, so the one surface that *does* have the vendor hook (the
+     * reader host) can service it, and so the reader's own page counter can drive the
+     * schedule. A counter rather than a flag means a request raised while the previous one
+     * is still settling is not lost.
+     */
+    var fullRefreshRequests by mutableIntStateOf(0)
+        private set
+
+    /**
+     * Whether this device can be asked for a full refresh at all.
+     *
+     * Published by the host, not by the profile: it is a property of the panel driver the
+     * app was built for, not of the reader's settings, so it is never persisted. The
+     * cadence the reader picked stays in [EInkDisplayProfile.ghostRefreshIntervalPages] and
+     * simply has nothing to drive while this is false.
+     */
+    var fullRefreshAvailable by mutableStateOf(false)
+        private set
+
     fun update(transform: (EInkDisplayProfile) -> EInkDisplayProfile) {
         val next = transform(profile)
         if (next == profile) return
@@ -90,14 +115,21 @@ class EInkDisplayController(
         persist(next)
     }
 
+    /** Asks the panel for a full refresh: the next host to observe this will service it. */
+    fun requestFullRefresh() {
+        fullRefreshRequests += 1
+    }
+
+    /** Reports whether the platform driver this build ships can clean the panel. */
+    fun reportFullRefreshAvailability(available: Boolean) {
+        fullRefreshAvailable = available
+    }
+
     fun setEnabled(enabled: Boolean) = update { it.copy(enabled = enabled) }
 
     fun setPanel(panel: EInkPanelType) = update { it.copy(panel = panel) }
 
     fun setAppearance(appearance: EInkAppearance) = update { it.copy(appearance = appearance) }
-
-    fun setGhostRefreshIntervalPages(pages: Int) =
-        update { it.copy(ghostRefreshIntervalPages = pages.coerceAtLeast(0)) }
 }
 
 val LocalEInkDisplayController = staticCompositionLocalOf { EInkDisplayController() }
@@ -363,6 +395,41 @@ fun SharedEInkTheme(
         )
     }
 }
+
+/**
+ * A hardware hook that can ask the panel for a clean, full-screen refresh.
+ *
+ * Android exposes no public API for this; every vendor patches it in differently (Onyx
+ * `EpdController`, Boyue/Rockchip `requestEpdMode`, Freescale `postInvalidateDelayed`), so
+ * the app ships no driver of its own and the contract lives here for the platforms that
+ * grow one. Nothing on a device without a driver changes: there is no control, no
+ * schedule, and no request is ever serviced.
+ */
+interface EInkFullRefreshDriver {
+    /** False when the panel is absent or the hook is not available on this build. */
+    val isAvailable: Boolean
+
+    /** Requests a full-panel refresh. Must be safe to call from the main thread. */
+    fun requestFullRefresh()
+
+    companion object {
+        val None: EInkFullRefreshDriver = object : EInkFullRefreshDriver {
+            override val isAvailable: Boolean = false
+            override fun requestFullRefresh() = Unit
+        }
+    }
+}
+
+/**
+ * Schedules a full refresh every [intervalPages] turns once [turnedPages] crosses one.
+ *
+ * Pure so the schedule is testable without a panel. [turnedPages] is a running count, not
+ * a page index: the counter has to survive back-and-forth navigation, because whether the
+ * screen *looks* dirty depends on how many times it was repainted, not on where the reader
+ * is. Zero (or negative) disables it.
+ */
+fun shouldFullRefresh(turnedPages: Int, intervalPages: Int): Boolean =
+    intervalPages > 0 && turnedPages > 0 && turnedPages % intervalPages == 0
 
 private object EInkNoIndication : IndicationNodeFactory {
     override fun create(interactionSource: androidx.compose.foundation.interaction.InteractionSource): DelegatableNode =

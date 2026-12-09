@@ -212,6 +212,8 @@ import com.aryan.reader.saveReaderThemeId
 import com.aryan.reader.saveTtsReplacementPreferences
 import com.aryan.reader.shared.AiDefinitionResult
 import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.LocalEInkDisplayController
+import com.aryan.reader.shared.shouldFullRefresh
 import com.aryan.reader.shared.eInkHighlightCssColor
 import com.aryan.reader.shared.reader.readerEInkDocumentCss
 import com.aryan.reader.shared.EpubBlockPosition
@@ -445,6 +447,18 @@ internal fun EpubReaderRenderSurfaces(
     val eInkProfile = LocalEInkDisplay.current
     val eInk = eInkProfile.monochromeContent
     val eInkCss = remember(eInk) { if (eInk) readerEInkDocumentCss() else "" }
+    // The schedule is only as long as the panel can honour it: a device with no refresh
+    // driver installs nothing, so the interval stays 0 and nothing is requested here.
+    val eInkController = LocalEInkDisplayController.current
+    // Only a build with a panel driver has anything to ask for, so a build without one
+    // never schedules a refresh it could not service.
+    val eInkRefreshInterval =
+        if (eInkProfile.enabled && eInkController.fullRefreshAvailable) eInkProfile.ghostRefreshIntervalPages else 0
+    val eInkTurns = remember { mutableIntStateOf(0) }
+    var eInkTurnsAtLastRefresh by remember { mutableIntStateOf(0) }
+    // A page turn is a viewport-sized scroll; a running count of the viewport height the
+    // reader has passed is what separates "turned a page" from "scrolled a line".
+    var eInkScrollBucket by remember(eInkProfile.enabled) { mutableIntStateOf(0) }
     var isRecapLoading by isRecapLoadingState
     var isRequestingRecapCfi by isRequestingRecapCfiState
     var isSavingAndExiting by isSavingAndExitingState
@@ -1292,6 +1306,21 @@ internal fun EpubReaderRenderSurfaces(
                                                     currentScrollYPosition = scrollY
                                                     currentScrollHeightValue = scrollHeight
                                                     currentClientHeightValue = clientHeight
+                                                    if (eInkProfile.enabled && eInkRefreshInterval > 0 && clientHeight > 0) {
+                                                        // Bucketing the scroll position rather than counting
+                                                        // callbacks means a slow drag and a hard flick of the same
+                                                        // distance both count as one turn, and scrolling back
+                                                        // within the page does not.
+                                                        val bucket = scrollY / clientHeight
+                                                        if (bucket != eInkScrollBucket) {
+                                                            eInkScrollBucket = bucket
+                                                            eInkTurns.intValue += 1
+                                                            if (shouldFullRefresh(eInkTurns.intValue - eInkTurnsAtLastRefresh, eInkRefreshInterval)) {
+                                                                eInkTurnsAtLastRefresh = eInkTurns.intValue
+                                                                eInkController.requestFullRefresh()
+                                                            }
+                                                        }
+                                                    }
 
                                                     if (navigation.activeFragmentId != fragId) {
                                                         Timber.tag("FRAG_NAV_DEBUG").d("State updated to: $fragId")

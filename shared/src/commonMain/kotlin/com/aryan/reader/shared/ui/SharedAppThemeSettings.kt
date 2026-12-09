@@ -7,6 +7,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -48,7 +49,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -508,12 +511,31 @@ fun SharedAppThemeControls(
  * panel they are forced, and a switch that silently does nothing would be worse than
  * saying so.
  */
+/** The refresh cadence offered to panels that can be cleaned; 0 is off. */
+private val EInkRefreshIntervals = listOf(0, 10, 20, 30)
+
+/**
+ * The actions that reach beyond the preference and into the panel.
+ *
+ * Both default to no-ops so a platform without a driver — and every preview and test — can
+ * host these controls unchanged. The interval is a saved preference, so the host writes it
+ * through the controller like any other setting; only the immediate refresh is a panel call.
+ */
+@Immutable
+class EInkPanelActions(
+    val onFullRefreshIntervalChange: (Int) -> Unit = {},
+    val onFullRefreshNow: () -> Unit = {},
+)
+
+val LocalEInkPanelActions = staticCompositionLocalOf { EInkPanelActions() }
+
 @Composable
 fun SharedEInkDisplayControls(
     modifier: Modifier = Modifier,
 ) {
     val controller = LocalEInkDisplayController.current
     val profile = LocalEInkDisplay.current
+    val eInkSettings = LocalEInkPanelActions.current
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -576,6 +598,39 @@ fun SharedEInkDisplayControls(
                 },
                 onValueSelected = controller::setAppearance
             )
+
+            // Only offered where the panel can actually be cleaned: a control that
+            // silently does nothing on most hardware is worse than not having it.
+            if (controller.fullRefreshAvailable) {
+                SettingsLabel(readerString("eink_full_refresh", "Full refresh"))
+                SegmentedControl(
+                    values = EInkRefreshIntervals,
+                    selectedValue = profile.ghostRefreshIntervalPages,
+                    label = {
+                        if (it == 0) {
+                            readerString("eink_refresh_off", "Off")
+                        } else {
+                            readerString("eink_refresh_pages", "%d pages", it)
+                        }
+                    },
+                    onValueSelected = { eInkSettings.onFullRefreshIntervalChange(it) }
+                )
+                Text(
+                    readerString(
+                        "eink_refresh_summary",
+                        "A full refresh clears the grey shadow that builds up as pages turn.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(
+                    onClick = { eInkSettings.onFullRefreshNow() },
+                    modifier = Modifier.align(Alignment.Start),
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(readerString("eink_refresh_now", "Refresh now"))
+                }
+            }
 
             Text(
                 readerString(
