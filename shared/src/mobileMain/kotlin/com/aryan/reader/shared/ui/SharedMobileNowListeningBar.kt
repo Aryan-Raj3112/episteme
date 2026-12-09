@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -33,7 +32,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -317,41 +315,4 @@ fun SharedMobileNowListeningBarHost(
             )
         }
     }
-}
-
-/**
- * Explains why read-aloud is unavailable and offers the one-tap way out.
- *
- * The alternative - greying the button and doing nothing - leaves the user guessing whether the
- * app is broken. Stopping the listen session is destructive, so it is the *primary* action only
- * because the user just asked to start speaking; "Keep listening" is offered right beside it.
- */
-@Composable
-fun SharedMobileReadAloudListenDialog(
-    listening: SharedNowListeningBarState,
-    onDismiss: () -> Unit,
-    onStopListeningAndReadAloud: () -> Unit,
-) {
-    val title = listening.title
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(readerString("listen_conflict_title", "Listening is active")) },
-        text = {
-            Text(
-                readerString("listen_conflict_body", "Read aloud can't start while") +
-                    " \u201C$title\u201D " +
-                    readerString("listen_conflict_body_suffix", "is playing.")
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onStopListeningAndReadAloud) {
-                Text(readerString("listen_conflict_stop_and_read", "Stop listening and read aloud"))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(readerString("listen_conflict_keep_listening", "Keep listening"))
-            }
-        },
-    )
 }

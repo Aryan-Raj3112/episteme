@@ -52,13 +52,11 @@ class EpubReaderListenUi(
         get() = availability == SharedReaderTtsAvailability.BLOCKED_BY_LISTEN
 
     /**
-     * The exact read-aloud start the user asked for while listening, replayed after they confirm
-     * stopping the audio. An action, not a flag: "read aloud from here" must stay a selection
-     * start after the dialog.
+     * Entering the book must not look like the audio stopped; chrome starts hidden.
+     *
+     * This is the only state the holder owns now: the read-aloud conflict is answered in the
+     * chrome itself (muted and inert), so there is no deferred start waiting on a dialog.
      */
-    var pendingReadAloudStart by mutableStateOf<(() -> Unit)?>(null)
-
-    /** Entering the book must not look like the audio stopped; chrome starts hidden. */
     var revealBar by mutableStateOf(session != null)
 
     fun togglePlayback() = togglePlaybackState.value()

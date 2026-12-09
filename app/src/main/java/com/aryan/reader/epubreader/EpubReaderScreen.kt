@@ -296,7 +296,6 @@ import com.aryan.reader.shared.SharedNowListeningBarState
 import com.aryan.reader.shared.sharedReaderTtsAvailability
 import com.aryan.reader.shared.ui.SharedMobileEpubLoading
 import com.aryan.reader.shared.ui.SharedMobileNowListeningBarHost
-import com.aryan.reader.shared.ui.SharedMobileReadAloudListenDialog
 import com.aryan.reader.shared.reader.MobileEpubReaderBackAction
 import com.aryan.reader.shared.reader.MobileEpubTocChapterRef
 import com.aryan.reader.shared.reader.mobileEpubTocFallbackRows
@@ -1920,13 +1919,12 @@ fun EpubReaderHost(
         }
     }
 
-    // `userChoseReadAloud` is the dialog's confirm: the user has just accepted stopping the
-    // listen session, so the stale state that still reports it must not re-open the dialog.
-    fun startTts(userChoseReadAloud: Boolean = false) {
-        if (!userChoseReadAloud && listenUi.readAloudBlocked) {
-            listenUi.pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
-            return
-        }
+    // A live listen session owns the audio, so read-aloud simply does not start here: asking the
+    // reader to confirm stopping it was one tap too many, and the listen bar's stop button is the
+    // visible way out. The chrome renders this same state as unavailable, so the press is never a
+    // surprise.
+    fun startTts() {
+        if (listenUi.readAloudBlocked) return
         // BYOK TTS never spends credits, so it bypasses the balance gate.
         if (BuildConfig.FLAVOR != "oss" && prefs.currentTtsMode == TtsPlaybackManager.TtsMode.CLOUD && !hasSpendableBalance(credits, walletMicros) && !isByokTtsReady(context)) {
             navigation.showInsufficientCreditsDialog = true
@@ -2124,14 +2122,8 @@ fun EpubReaderHost(
         baseCfi: String,
         startOffset: Int,
         chapterIndexOverride: Int? = null,
-        userChoseReadAloud: Boolean = false,
     ) {
-        if (!userChoseReadAloud && listenUi.readAloudBlocked) {
-            listenUi.pendingReadAloudStart = {
-                startTtsFromSelectionPaginated(baseCfi, startOffset, chapterIndexOverride, userChoseReadAloud = true)
-            }
-            return
-        }
+        if (listenUi.readAloudBlocked) return
         // BYOK TTS never spends credits, so it bypasses the balance gate.
         if (BuildConfig.FLAVOR != "oss" && prefs.currentTtsMode == TtsPlaybackManager.TtsMode.CLOUD && !hasSpendableBalance(credits, walletMicros) && !isByokTtsReady(context)) {
             navigation.showInsufficientCreditsDialog = true
@@ -4360,18 +4352,14 @@ fun EpubReaderHost(
     val isTtsSessionActive =
         (ttsState.currentText != null || ttsState.isLoading) && ttsState.playbackSource == "READER"
     val readAloudAvailability = listenUi.availability
-    val onReadAloudBlocked: () -> Unit = {
-        listenUi.pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
-    }
     val onToggleReadAloud: () -> Unit = {
         if (isTtsSessionActive) {
             Timber.d("TTS button clicked: Stopping TTS")
             userStoppedTts = true
             ttsController.stop()
         } else if (listenUi.readAloudBlocked) {
-            // Before the notification prompt: the answer does not depend on permission, and
-            // asking for it first would be a detour.
-            listenUi.pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
+            // Muted and inert while a listen session owns the audio: the chrome already says why,
+            // and the listen bar's stop button is how the reader frees read-aloud.
         } else {
             when {
                 ContextCompat.checkSelfPermission(
@@ -6232,7 +6220,6 @@ fun EpubReaderHost(
                         navigation.showFormatAdjustmentBars = false
                     },
                     readAloudAvailability = readAloudAvailability,
-                    onReadAloudBlocked = onReadAloudBlocked,
                     onToggleTts = onToggleReadAloud,
                     onOpenFileInfo = { navigation.showFileInfoDialog = true },
                     onToggleReflow = if (onToggleReflow != null) {
@@ -6598,7 +6585,6 @@ fun EpubReaderHost(
                         navigation.showFormatAdjustmentBars = false
                     },
                     readAloudAvailability = readAloudAvailability,
-                    onReadAloudBlocked = onReadAloudBlocked,
                     onToggleTts = onToggleReadAloud,
                     // Paint the navigation-bar strip inside the toolbar surface so
                     // the bar's colour reaches the screen edge; the nav-bar scrims
@@ -6729,24 +6715,6 @@ fun EpubReaderHost(
 
                 if (navigation.isNavigatingToPosition && currentRenderMode == RenderMode.PAGINATED) {
                     SharedMobileEpubLoading(label = stringResource(R.string.navigating_to_position))
-                }
-
-                val listenConflict = listenSession
-                val pendingStart = listenUi.pendingReadAloudStart
-                if (pendingStart != null && listenConflict != null) {
-                    SharedMobileReadAloudListenDialog(
-                        listening = listenConflict,
-                        onDismiss = { listenUi.pendingReadAloudStart = null },
-                        onStopListeningAndReadAloud = {
-                            listenUi.pendingReadAloudStart = null
-                            // Ordered on purpose: the listen session is told to stop first, then
-                            // the start the user actually asked for (chapter, selection or the
-                            // toolbar toggle) runs with the gate bypassed. The two surfaces run on
-                            // separate engines, so the start cannot be cut short by the stop.
-                            listenUi.stop()
-                            pendingStart()
-                        },
-                    )
                 }
 
                 if (showPermissionRationaleDialog) {

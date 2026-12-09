@@ -312,9 +312,8 @@ fun EpubReaderTopBar(
     onToggleSearch: () -> Unit,
     onOpenAiHub: () -> Unit,
     onToggleTts: () -> Unit,
-    /** Read-aloud availability, so the shared control can explain a listen conflict. */
+    /** Read-aloud availability, so the shared control can say why it is unavailable. */
     readAloudAvailability: SharedReaderTtsAvailability = SharedReaderTtsAvailability.AVAILABLE,
-    onReadAloudBlocked: () -> Unit = {},
     onToggleMediaOverlay: () -> Unit = {},
     onOpenFileInfo: () -> Unit,
     searchFocusRequester: androidx.compose.ui.focus.FocusRequester,
@@ -457,7 +456,6 @@ fun EpubReaderTopBar(
                 // overflow sheet (the shared bar's cloud path is the iOS reader's).
                 cloudTtsAvailable = false,
                 readAloudAvailability = readAloudAvailability,
-                onReadAloudBlocked = onReadAloudBlocked,
                 keepScreenOn = isKeepScreenOn,
                 onKeepScreenOnChange = onToggleKeepScreenOn,
                 // Android starts auto-scroll through the overflow row's callback; it has no separate
@@ -550,9 +548,8 @@ fun EpubReaderBottomBar(
     onOpenThemeSettings: () -> Unit,
     onOpenBrightness: () -> Unit,
     onToggleTts: () -> Unit,
-    /** Read-aloud availability, so the shared control can explain a listen conflict. */
+    /** Read-aloud availability, so the shared control can say why it is unavailable. */
     readAloudAvailability: SharedReaderTtsAvailability = SharedReaderTtsAvailability.AVAILABLE,
-    onReadAloudBlocked: () -> Unit = {},
     onOpenScreenOrientation: () -> Unit,
     onOpenPerceptionLines: () -> Unit,
     perceptionLinesVisible: Boolean,
@@ -611,7 +608,6 @@ fun EpubReaderBottomBar(
                 onLocalTtsToggle = onToggleTts,
                 onLocalTtsStop = onToggleTts,
                 readAloudAvailability = readAloudAvailability,
-                onReadAloudBlocked = onReadAloudBlocked,
                 bottomInset = bottomInset,
                 isSliderActive = isSliderActive,
             )

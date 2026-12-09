@@ -591,12 +591,6 @@ fun SharedMobileEpubReaderScreen(
     // pending start; leaving the reader cancels via the screen scope.
     var ttsPlanJob by remember(book.id) { mutableStateOf<Job?>(null) }
 
-    // Read-aloud is unavailable while a listen session owns the audio. The dialog is the whole
-    // point of keeping the control tappable: it names the session and offers to stop it, so the
-    // "disabled" state is never a dead end.
-    // The start the user asked for is kept, not just a "blocked" flag: the dialog's confirm replays
-    // exactly that request after stopping the audio, so a selection start stays a selection start.
-    var pendingReadAloudStart by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Entering the reader must not look like "the audio stopped". Chrome is hidden on entry, so
     // the listen bar shows itself for a few seconds and then gets out of the way.
     var listenBarReveal by remember { mutableStateOf(nowListening != null) }
@@ -614,13 +608,12 @@ fun SharedMobileEpubReaderScreen(
      * Routes a read-aloud start through the listen gate.
      *
      * Every chrome entry point (top bar, bottom bar, overflow rows, voice sheets) funnels through
-     * here, so the rule cannot be forgotten by a new one.
+     * here, so the rule cannot be forgotten by a new one. While a listen session owns the audio the
+     * start is dropped rather than queued: the chrome shows read-aloud as unavailable, and the
+     * listen bar's stop button is the reader's way to free it.
      */
     fun requestReadAloudStart(action: () -> Unit) {
-        if (sharedReaderTtsAvailability(nowListening) == SharedReaderTtsAvailability.BLOCKED_BY_LISTEN) {
-            pendingReadAloudStart = action
-            return
-        }
+        if (sharedReaderTtsAvailability(nowListening) == SharedReaderTtsAvailability.BLOCKED_BY_LISTEN) return
         action()
     }
 
@@ -3687,7 +3680,6 @@ fun SharedMobileEpubReaderScreen(
                         cloudTtsState = cloudTtsState,
                         cloudTtsAvailable = cloudTtsAvailable,
                         readAloudAvailability = sharedReaderTtsAvailability(nowListening),
-                        onReadAloudBlocked = { pendingReadAloudStart = { startReadAloudFromPage() } },
                         onCloudTtsToggle = ::toggleCloudTts,
                         onCloudTtsStop = cloudTts?.let { controller -> { cancelTtsPlanning(); controller.stop() } } ?: {},
                         keepScreenOn = keepScreenOn,
@@ -3823,7 +3815,6 @@ fun SharedMobileEpubReaderScreen(
                             cloudTtsState = cloudTtsState,
                             cloudTtsAvailable = cloudTtsAvailable,
                             readAloudAvailability = sharedReaderTtsAvailability(nowListening),
-                            onReadAloudBlocked = { pendingReadAloudStart = { startReadAloudFromPage() } },
                             onCloudTtsToggle = ::toggleCloudTts,
                             onLocalTtsStop = {
                             cancelTtsPlanning(); localTts.stop()
@@ -4470,22 +4461,6 @@ fun SharedMobileEpubReaderScreen(
                 }
             },
             onDismiss = { showFormatSheet = false }
-        )
-    }
-    val listenConflict = nowListening
-    val pendingStart = pendingReadAloudStart
-    if (pendingStart != null && listenConflict != null) {
-        SharedMobileReadAloudListenDialog(
-            listening = listenConflict,
-            onDismiss = { pendingReadAloudStart = null },
-            onStopListeningAndReadAloud = {
-                pendingReadAloudStart = null
-                // Ordered on purpose: the listen session is told to stop first, then the exact
-                // start the user asked for runs. Both hosts run the two surfaces on separate
-                // engines, so the start cannot be cut short by the stop landing.
-                onNowListeningStop()
-                pendingStart()
-            },
         )
     }
     if (showJustifyWarningDialog) {

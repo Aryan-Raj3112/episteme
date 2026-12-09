@@ -294,12 +294,11 @@ fun SharedMobileEpubTopBar(
      * Whether read-aloud may start at all.
      *
      * [SharedReaderTtsAvailability.BLOCKED_BY_LISTEN] keeps the control visible but muted: a
-     * listen session owns the audio, so starting speech would mean two voices. The tap is still
-     * delivered - to [onReadAloudBlocked] - because a control that silently ignores a press is
-     * indistinguishable from a bug, and the explanation is where the user learns how to proceed.
+     * listen session owns the audio, so starting speech would mean two voices. The press does
+     * nothing and its label says why - the listen bar's stop button is the way to free it, and a
+     * confirmation dialog on top of an answer the reader already made was one tap too many.
      */
     readAloudAvailability: SharedReaderTtsAvailability = SharedReaderTtsAvailability.AVAILABLE,
-    onReadAloudBlocked: () -> Unit = {},
     keepScreenOn: Boolean,
     onKeepScreenOnChange: (Boolean) -> Unit,
     autoScroll: Boolean,
@@ -430,7 +429,7 @@ fun SharedMobileEpubTopBar(
                     ReaderTool.SEARCH -> onSearch()
                     ReaderTool.SLIDER -> onOpenSlider()
                     ReaderTool.TTS_CONTROLS -> when {
-                        readAloud.blocked -> onReadAloudBlocked()
+                        readAloud.blocked -> Unit
                         readAloud.active -> onReadAloudStop()
                         else -> onLocalTtsToggle()
                     }
@@ -597,7 +596,7 @@ fun SharedMobileEpubTopBar(
                                 description = readAloud.description,
                                 onClick = {
                                     when {
-                                        readAloud.blocked -> onReadAloudBlocked()
+                                        readAloud.blocked -> Unit
                                         readAloud.active -> onReadAloudStop()
                                         else -> onReadAloudToggle()
                                     }
@@ -917,9 +916,8 @@ fun SharedMobileEpubBottomBar(
     cloudTtsAvailable: Boolean = false,
     onCloudTtsToggle: () -> Unit = {},
     onCloudTtsStop: () -> Unit = {},
-    /** Same rule as the top bar: muted, explained, and still tappable to [onReadAloudBlocked]. */
+    /** Same rule as the top bar: muted, labelled, and inert while a listen session holds the audio. */
     readAloudAvailability: SharedReaderTtsAvailability = SharedReaderTtsAvailability.AVAILABLE,
-    onReadAloudBlocked: () -> Unit = {},
     /** System-bar space the bar must paint below its 45.dp tool row; 0.dp when bars are hidden. */
     bottomInset: Dp = 0.dp,
     /** Android benchmark: the slider tool turns primary while the page slider is up. */
@@ -1131,7 +1129,7 @@ fun SharedMobileEpubBottomBar(
                             description = readAloud.description,
                             onClick = {
                                 when {
-                                    readAloud.blocked -> onReadAloudBlocked()
+                                    readAloud.blocked -> Unit
                                     readAloud.active -> onReadAloudStop()
                                     else -> onReadAloudToggle()
                                 }
@@ -3225,8 +3223,8 @@ internal fun SharedMobileEpubBookReplacementEditor(
 /**
  * The read-aloud entry's label, glyph and state, resolved once for both chrome bars.
  *
- * @property blocked true when a listen session owns the audio. The control stays tappable so the
- *   host can explain the conflict; [tint] keeps it visibly inert until then.
+ * @property blocked true when a listen session owns the audio. The control stays visible with its
+ *   explanation in [text] and [description]; [tint] keeps it visibly inert until the session ends.
  */
 private class SharedReadAloudChromeState(
     val active: Boolean,
