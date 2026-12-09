@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.BuiltInReaderThemes
 import com.aryan.reader.shared.CustomFontItem
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.forEInk
 import com.aryan.reader.shared.fontFaceSummary
 import com.aryan.reader.shared.groupByFamily
 import com.aryan.reader.shared.hasVariableWeightFace
@@ -525,6 +527,7 @@ fun SharedReaderFormatControls(
     }
 }
 
+
 @Composable
 fun SharedReaderThemeControls(
     settings: ReaderSettings,
@@ -541,9 +544,15 @@ fun SharedReaderThemeControls(
 ) {
     val activeCustomThemes = remember(customThemes) { customThemes.sanitizeCustomReaderThemes() }
     val allThemes = remember(builtInThemes, activeCustomThemes) { builtInThemes + activeCustomThemes }
-    val selectedTheme = allThemes.firstOrNull { it.id == settings.themeId }
-    var textured by remember(settings.themeId, settings.textureId, builtInThemes, activeCustomThemes) {
-        mutableStateOf((selectedTheme?.textureId ?: settings.textureId) != null)
+    // Everything the user picks on this screen is previewed through the same mapping the
+    // reader paints with, so a panel that cannot show colour never advertises one. The
+    // saved settings are untouched; selection is still compared against the real value.
+    val eInkProfile = LocalEInkDisplay.current
+    val eInk = eInkProfile.enabled
+    val renderSettings = remember(settings, eInkProfile) { settings.forEInk(eInkProfile) }
+    val selectedTheme = allThemes.firstOrNull { it.id == renderSettings.themeId }
+    var textured by remember(settings.themeId, settings.textureId, builtInThemes, activeCustomThemes, eInk) {
+        mutableStateOf(!eInk && (selectedTheme?.textureId ?: settings.textureId) != null)
     }
     var editingColorTarget by remember { mutableStateOf<ReaderThemeColorTarget?>(null) }
     var themeBuilderState by remember { mutableStateOf<ReaderCustomThemeBuilderState?>(null) }
@@ -560,24 +569,27 @@ fun SharedReaderThemeControls(
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         SharedReaderPanelSection(readerString("reading_themes", "Reading Themes")) {
-            SharedReaderChoiceRow {
-                FilterChip(
-                    selected = !textured,
-                    onClick = { textured = false },
-                    label = { Text(readerString("desktop_solid", "Solid")) }
-                )
-                FilterChip(
-                    selected = textured,
-                    onClick = { textured = true },
-                    label = { Text(readerString("theme_textured", "Textured")) }
-                )
+            if (!eInk) {
+                SharedReaderChoiceRow {
+                    FilterChip(
+                        selected = !textured,
+                        onClick = { textured = false },
+                        label = { Text(readerString("desktop_solid", "Solid")) }
+                    )
+                    FilterChip(
+                        selected = textured,
+                        onClick = { textured = true },
+                        label = { Text(readerString("theme_textured", "Textured")) }
+                    )
+                }
             }
             activeBuiltInThemes.chunked(3).forEach { rowThemes ->
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     rowThemes.forEach { theme ->
                         SharedReaderThemeChoice(
                             theme = theme,
-                            selected = settings.themeId == theme.id || (settings.themeId == null && theme.id == "system"),
+                            selected = renderSettings.themeId == theme.id ||
+                                (renderSettings.themeId == null && theme.id == "system"),
                             onSelected = { onSettingsChange(theme.toReaderSettings(settings)) },
                             modifier = Modifier.weight(1f)
                         )
@@ -670,8 +682,8 @@ fun SharedReaderThemeControls(
         }
 
         SharedReaderPanelSection(readerString("desktop_custom_colors", "Custom colors")) {
-            val backgroundColor = settings.readerBackgroundColor(allThemes)
-            val textColor = settings.readerTextColor(allThemes)
+            val backgroundColor = renderSettings.readerBackgroundColor(allThemes)
+            val textColor = renderSettings.readerTextColor(allThemes)
             Surface(
                 modifier = Modifier.fillMaxWidth().height(76.dp),
                 color = backgroundColor,
@@ -703,7 +715,7 @@ fun SharedReaderThemeControls(
             }
         }
 
-        if (textured) {
+        if (textured && !eInk) {
             SharedReaderPanelSection(readerString("theme_texture", "Texture")) {
                 val textureChoices = buildList {
                     add(SharedReaderTextureChoiceModel(textureId = null, label = readerString("label_none", "None")))

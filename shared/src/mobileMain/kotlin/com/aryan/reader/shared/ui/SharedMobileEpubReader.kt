@@ -83,6 +83,8 @@ import com.aryan.reader.shared.SystemUiMode
 import com.aryan.reader.shared.isReaderOwnedTtsSession
 import com.aryan.reader.shared.Tag
 import com.aryan.reader.shared.CustomFontItem
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.forEInk
 import com.aryan.reader.shared.ReaderLocator
 import com.aryan.reader.shared.reader.logSharedReaderDiagnostic
 import com.aryan.reader.paginatedreader.EpubChapterTextIndex
@@ -527,6 +529,11 @@ fun SharedMobileEpubReaderScreen(
     // render) uses uncapped settings so iOS fills viewport width like Android
     // instead of letterboxing at the persisted/desktop pageWidth (760 default).
     // Pagination and rendering share this instance so they stay identical.
+    // E-ink is a display profile, not a setting: the saved theme stays untouched and only
+    // what gets rendered is mapped, so switching the mode off restores the reader exactly.
+    val eInkProfile = LocalEInkDisplay.current
+    val eInkEnabled = eInkProfile.enabled
+    val renderSettings = remember(settings, eInkProfile) { settings.forEInk(eInkProfile) }
     val paginatedSettings = remember(settings) { settings.withUncappedPageWidth() }
     // Measurement and rendering must share one real typeface (notably the
     // bundled Lato/Lexend files, plus imported custom fonts) or pagination
@@ -2533,7 +2540,7 @@ fun SharedMobileEpubReaderScreen(
                             ).mapNotNull(pages::getOrNull)
                             val paginatedRenderPlan = ReaderContentRenderPlan.NativePaginatedPages(
                                 visiblePages = visiblePages,
-                                settings = paginatedSettings,
+                                settings = paginatedSettings.forEInk(eInkProfile),
                                 searchQuery = searchQuery,
                                 searchOptions = ReaderSearchOptions(),
                                 highlightPalette = readerHighlightPalette,
@@ -3046,7 +3053,7 @@ fun SharedMobileEpubReaderScreen(
                                 book = loadedBook,
                                 pages = pages,
                                 currentPageIndex = currentPageIndex,
-                                settings = settings,
+                                settings = renderSettings,
                                 searchQuery = searchQuery,
                                 searchOptions = ReaderSearchOptions(),
                                 highlightPalette = readerHighlightPalette,
@@ -3155,12 +3162,15 @@ fun SharedMobileEpubReaderScreen(
                         val initialHtml = remember(
                             loadedBook.id,
                             currentChapterIndex,
-                            chapterChunks
+                            chapterChunks,
+                            // The document root carries the panel class, so the flag is
+                            // part of the document's identity, not just a style script.
+                            eInkEnabled
                         ) {
                             val htmlMark = sharedEpubOpenTraceMark()
                             val html = ReaderHtmlDocumentBuilder.verticalDocument(
                                 book = loadedBook,
-                                settings = settings,
+                                settings = renderSettings,
                                 highlights = emptyList(),
                                 highlightPalette = readerHighlightPalette,
                                 navigationLocator = currentLocator,
@@ -3174,7 +3184,8 @@ fun SharedMobileEpubReaderScreen(
                                 renderedChapterRange = currentChapterIndex..currentChapterIndex,
                                 virtualizedChapterChunks = mapOf(currentChapterIndex to chapterChunks),
                                 virtualizedInitialChunkIndex = initialVirtualChunkIndex,
-                                showChapterTitles = false
+                                showChapterTitles = false,
+                                eInk = eInkEnabled
                             )
                             sharedEpubOpenTrace {
                                 "readerScreen verticalDocument chapterIndex=$currentChapterIndex chars=${html.length} " +
@@ -3182,8 +3193,8 @@ fun SharedMobileEpubReaderScreen(
                             }
                             html
                         }
-                        val appearanceScript = remember(settings, pages, currentChapterIndex, loadedBook.id) {
-                            ReaderHtmlDocumentBuilder.appearanceUpdateScript(settings) + "\n" +
+                        val appearanceScript = remember(renderSettings, pages, currentChapterIndex, loadedBook.id) {
+                            ReaderHtmlDocumentBuilder.appearanceUpdateScript(renderSettings, eInk = eInkEnabled) + "\n" +
                                 ReaderHtmlDocumentBuilder.pageAnchorsUpdateScript(pages) + "\n" +
                                 sharedMobileEpubActiveTocScript(loadedBook, currentChapterIndex) + "\n" +
                                 "window.readerIosPullEnabled=${settings.pullToTurnEnabled};" +

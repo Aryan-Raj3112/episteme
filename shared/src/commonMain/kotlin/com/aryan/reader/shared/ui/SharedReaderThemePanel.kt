@@ -26,8 +26,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.ReaderTheme
 import com.aryan.reader.shared.pdf.PdfReverseColorMode
+import com.aryan.reader.shared.toEInkGrey
 import kotlin.math.roundToInt
 
 data class SharedReaderThemePanelLabels(
@@ -92,14 +94,20 @@ fun SharedReaderThemePanel(
     modeLabels: SharedReaderThemeModeLabels = SharedReaderThemeModeLabels(),
 ) {
     if (!isVisible) return
+    // A texture is dithering on a mono panel, so the whole textured half of this panel is
+    // withheld rather than offered and then ignored. Nothing is written: the saved theme
+    // keeps its texture for when the display profile is switched off again.
+    val eInk = LocalEInkDisplay.current.enabled
     var showBuilder by remember { mutableStateOf(false) }
     var builderIsTextured by remember { mutableStateOf(false) }
     var editingTheme by remember { mutableStateOf<ReaderTheme?>(null) }
-    var selectedTabIndex by remember(currentThemeId, builtInThemes, customThemes) {
+    var selectedTabIndex by remember(currentThemeId, builtInThemes, customThemes, eInk) {
         mutableIntStateOf(
             if (
-                builtInThemes.find { it.id == currentThemeId }?.textureId != null ||
-                customThemes.find { it.id == currentThemeId }?.textureId != null
+                !eInk && (
+                    builtInThemes.find { it.id == currentThemeId }?.textureId != null ||
+                        customThemes.find { it.id == currentThemeId }?.textureId != null
+                    )
             ) 1 else 0,
         )
     }
@@ -209,12 +217,14 @@ fun SharedReaderThemePanel(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    TabRow(selectedTabIndex = selectedTabIndex, containerColor = Color.Transparent, divider = {}) {
-                        Tab(selectedTabIndex == 0, { selectedTabIndex = 0 }) {
-                            Text(labels.solidColors, modifier = Modifier.padding(12.dp))
-                        }
-                        Tab(selectedTabIndex == 1, { selectedTabIndex = 1 }) {
-                            Text(labels.textured, modifier = Modifier.padding(12.dp))
+                    if (!eInk) {
+                        TabRow(selectedTabIndex = selectedTabIndex, containerColor = Color.Transparent, divider = {}) {
+                            Tab(selectedTabIndex == 0, { selectedTabIndex = 0 }) {
+                                Text(labels.solidColors, modifier = Modifier.padding(12.dp))
+                            }
+                            Tab(selectedTabIndex == 1, { selectedTabIndex = 1 }) {
+                                Text(labels.textured, modifier = Modifier.padding(12.dp))
+                            }
                         }
                     }
                     Spacer(Modifier.height(16.dp))
@@ -356,8 +366,11 @@ private fun SharedReaderThemeGridItem(
     texturePreview: @Composable (String, Float, Modifier) -> Unit,
 ) {
     val selected = currentThemeId == theme.id
-    val background = if (theme.id == "system") MaterialTheme.colorScheme.surfaceVariant else theme.backgroundColor
-    val foreground = if (theme.id == "system") MaterialTheme.colorScheme.onSurfaceVariant else theme.textColor
+    // The swatch promises what the page will look like. On a mono panel that is the grey
+    // the theme maps to, so showing the saved hue would be a lie the panel cannot deliver.
+    val eInk = LocalEInkDisplay.current.monochromeContent
+    val background = if (theme.id == "system") MaterialTheme.colorScheme.surfaceVariant else theme.backgroundColor.let { if (eInk) it.toEInkGrey() else it }
+    val foreground = if (theme.id == "system") MaterialTheme.colorScheme.onSurfaceVariant else theme.textColor.let { if (eInk) it.toEInkGrey() else it }
     val border = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
@@ -369,7 +382,7 @@ private fun SharedReaderThemeGridItem(
                 .clickable { onThemeSelected(theme.id) },
             contentAlignment = Alignment.Center,
         ) {
-            theme.textureId?.let { texturePreview(it, textureAlpha, Modifier.matchParentSize()) }
+            if (!eInk) theme.textureId?.let { texturePreview(it, textureAlpha, Modifier.matchParentSize()) }
             Text(labels.preview, color = foreground, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(8.dp))
