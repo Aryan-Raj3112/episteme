@@ -392,6 +392,9 @@ fun SharedMobileEpubReaderScreen(
     onNowListeningTogglePlayback: () -> Unit = {},
     onNowListeningSkipBack: () -> Unit = {},
     onNowListeningSkipForward: () -> Unit = {},
+    /** One spoken passage either way; only a generated narration offers these. */
+    onNowListeningSkipChunkBack: () -> Unit = {},
+    onNowListeningSkipChunkForward: () -> Unit = {},
     onNowListeningStop: () -> Unit = {},
     /**
      * Library inside-files hit to land on. The reader opens at the hit's
@@ -3998,6 +4001,8 @@ fun SharedMobileEpubReaderScreen(
                     onTogglePlayback = onNowListeningTogglePlayback,
                     onSkipBack = onNowListeningSkipBack,
                     onSkipForward = onNowListeningSkipForward,
+                    onSkipChunkBack = onNowListeningSkipChunkBack,
+                    onSkipChunkForward = onNowListeningSkipChunkForward,
                     onStop = onNowListeningStop,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)

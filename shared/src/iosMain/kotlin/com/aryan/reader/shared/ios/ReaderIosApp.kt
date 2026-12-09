@@ -7489,6 +7489,16 @@ private fun ReaderIosApp(
                     ttsListenController.nextChapter()
                 }
             },
+            onNowListeningSkipChunkBack = {
+                if (nowListening?.activity == SharedListeningActivity.LISTEN_TTS) {
+                    ttsListenController.previousChunk()
+                }
+            },
+            onNowListeningSkipChunkForward = {
+                if (nowListening?.activity == SharedListeningActivity.LISTEN_TTS) {
+                    ttsListenController.nextChunk()
+                }
+            },
             onNowListeningStop = {
                 when (nowListening?.activity) {
                     SharedListeningActivity.IMPORTED_AUDIOBOOK -> audiobookPlayer.stop()

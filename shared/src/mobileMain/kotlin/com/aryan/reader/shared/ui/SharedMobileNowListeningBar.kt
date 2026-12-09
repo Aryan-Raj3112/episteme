@@ -65,11 +65,20 @@ fun SharedMobileNowListeningBar(
     onTogglePlayback: () -> Unit,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
+    onSkipChunkBack: () -> Unit,
+    onSkipChunkForward: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val canSkipBack = SharedNowListeningAction.SKIP_BACK in state.actions
     val canSkipForward = SharedNowListeningAction.SKIP_FORWARD in state.actions
+    val canSkipChunkBack = SharedNowListeningAction.SKIP_CHUNK_BACK in state.actions
+    val canSkipChunkForward = SharedNowListeningAction.SKIP_CHUNK_FORWARD in state.actions
+    // A generated narration can be jumped a chapter or a single passage, and the reader needs both
+    // without leaving the page: chapter jumps for structure, passages for "just this bit of it".
+    // The choice is made per source rather than per bound, so the row never reshapes itself under
+    // the reader's finger while the session moves.
+    val hasPassageTransport = canSkipChunkBack || canSkipChunkForward
     val title = state.title
     val subtitle = state.subtitle?.takeIf { it.isNotBlank() } ?: when (state.activity) {
         SharedListeningActivity.IMPORTED_AUDIOBOOK -> readerString("now_listening_audiobook", "Audiobook")
@@ -84,7 +93,52 @@ fun SharedMobileNowListeningBar(
     }
     val skipBackDescription = readerString("content_desc_listen_skip_back", "Previous chapter")
     val skipForwardDescription = readerString("content_desc_listen_skip_forward", "Next chapter")
+    val skipChunkBackDescription = readerString("audiobooks_previous_passage", "Previous spoken passage")
+    val skipChunkForwardDescription = readerString("audiobooks_next_passage", "Next spoken passage")
     val stopDescription = readerString("content_desc_stop_listening", "Stop listening")
+
+    // Shared by both shapes: the audiobook row puts it beside the title, a narration row centres it
+    // under it. One definition keeps the two identical in size and semantics.
+    @Composable
+    fun PlaybackButton() {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp)) {
+            FilledIconButton(
+                onClick = onTogglePlayback,
+                modifier = Modifier
+                    .size(44.dp)
+                    .semantics { contentDescription = toggleDescription },
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            ) {
+                Icon(
+                    if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            if (state.isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(48.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+    }
+
+    @Composable
+    fun StopButton() {
+        IconButton(onClick = onStop, modifier = Modifier.size(40.dp)) {
+            Icon(
+                SharedReaderIcons.Close,
+                contentDescription = stopDescription,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+
     Surface(
         modifier = modifier.testTag("NowListeningBar"),
         shape = RoundedCornerShape(24.dp),
@@ -109,8 +163,13 @@ fun SharedMobileNowListeningBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 64.dp)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .then(if (hasPassageTransport) Modifier else Modifier.heightIn(min = 64.dp))
+                    .padding(
+                        start = 8.dp,
+                        end = 4.dp,
+                        top = if (hasPassageTransport) 4.dp else 8.dp,
+                        bottom = if (hasPassageTransport) 0.dp else 8.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(
@@ -136,56 +195,90 @@ fun SharedMobileNowListeningBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (canSkipBack) {
-                    Spacer(Modifier.width(4.dp))
-                    IconButton(onClick = onSkipBack, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            Icons.Default.SkipPrevious,
-                            contentDescription = skipBackDescription,
-                            modifier = Modifier.size(24.dp),
-                        )
+                if (hasPassageTransport) {
+                    // The chapter and passage controls move to their own row; the title keeps the
+                    // one control that belongs to the session as a whole.
+                    StopButton()
+                } else {
+                    if (canSkipBack) {
+                        Spacer(Modifier.width(4.dp))
+                        IconButton(onClick = onSkipBack, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Default.SkipPrevious,
+                                contentDescription = skipBackDescription,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
+                    PlaybackButton()
+                    if (canSkipForward) {
+                        IconButton(onClick = onSkipForward, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Default.SkipNext,
+                                contentDescription = skipForwardDescription,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                    StopButton()
                 }
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp)) {
-                    FilledIconButton(
-                        onClick = onTogglePlayback,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .semantics { contentDescription = toggleDescription },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
+            }
+            if (hasPassageTransport) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 2.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Two grains, same ordering as the Listen sheet: chapter, then passage, on
+                    // each side of play. Disabled rather than hidden at the edges of the session,
+                    // so the controls stay where the reader last saw them.
+                    IconButton(
+                        onClick = onSkipBack,
+                        enabled = canSkipBack,
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
-                            if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = null,
+                            SharedReaderIcons.FastRewind,
+                            contentDescription = skipBackDescription,
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    if (state.isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(48.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            strokeWidth = 2.dp,
+                    IconButton(
+                        onClick = onSkipChunkBack,
+                        enabled = canSkipChunkBack,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.SkipPrevious,
+                            contentDescription = skipChunkBackDescription,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
-                }
-                if (canSkipForward) {
-                    IconButton(onClick = onSkipForward, modifier = Modifier.size(40.dp)) {
+                    PlaybackButton()
+                    IconButton(
+                        onClick = onSkipChunkForward,
+                        enabled = canSkipChunkForward,
+                        modifier = Modifier.size(40.dp),
+                    ) {
                         Icon(
                             Icons.Default.SkipNext,
-                            contentDescription = skipForwardDescription,
-                            modifier = Modifier.size(24.dp),
+                            contentDescription = skipChunkForwardDescription,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
-                }
-                IconButton(onClick = onStop, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        SharedReaderIcons.Close,
-                        contentDescription = stopDescription,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    IconButton(
+                        onClick = onSkipForward,
+                        enabled = canSkipForward,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            SharedReaderIcons.FastForward,
+                            contentDescription = skipForwardDescription,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }
@@ -200,6 +293,8 @@ fun SharedMobileNowListeningBarHost(
     onTogglePlayback: () -> Unit,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
+    onSkipChunkBack: () -> Unit,
+    onSkipChunkForward: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -215,6 +310,8 @@ fun SharedMobileNowListeningBarHost(
                 onTogglePlayback = onTogglePlayback,
                 onSkipBack = onSkipBack,
                 onSkipForward = onSkipForward,
+                onSkipChunkBack = onSkipChunkBack,
+                onSkipChunkForward = onSkipChunkForward,
                 onStop = onStop,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -241,8 +338,8 @@ fun SharedMobileReadAloudListenDialog(
         title = { Text(readerString("listen_conflict_title", "Listening is active")) },
         text = {
             Text(
-                readerString("listen_conflict_body", "Read aloud can't start while ") +
-                    "\u201C$title\u201D " +
+                readerString("listen_conflict_body", "Read aloud can't start while") +
+                    " \u201C$title\u201D " +
                     readerString("listen_conflict_body_suffix", "is playing.")
             )
         },

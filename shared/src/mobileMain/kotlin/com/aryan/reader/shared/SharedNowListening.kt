@@ -30,7 +30,25 @@ enum class SharedListeningActivity {
 }
 
 /** Transport actions the in-reader bar can offer, so a host never renders a dead control. */
-enum class SharedNowListeningAction { TOGGLE_PLAYBACK, SKIP_BACK, SKIP_FORWARD, STOP }
+enum class SharedNowListeningAction {
+    TOGGLE_PLAYBACK,
+
+    /** Chapter-level jump: the whole chapter either way. */
+    SKIP_BACK,
+    SKIP_FORWARD,
+
+    /**
+     * One spoken passage (TTS chunk) either way.
+     *
+     * A generated chapter can run for a long time, so a bar that only offers chapter jumps is
+     * useless for the thing a reader actually reaches for mid-chapter: skip this passage and
+     * carry on. The Listen sheet already exposes both grains; the in-reader bar is the same
+     * session seen from the reader, so it offers both as well.
+     */
+    SKIP_CHUNK_BACK,
+    SKIP_CHUNK_FORWARD,
+    STOP,
+}
 
 /**
  * The listen session as the reader renders it.
@@ -136,7 +154,7 @@ fun sharedNowListeningBarState(
             isPlaying = tts.isPlaying,
             isLoading = tts.isLoading,
             progress = tts.listenChunkProgressFraction,
-            actions = sharedListenTtsActions,
+            actions = sharedListenTtsActions(tts),
         )
     }
 
@@ -225,12 +243,30 @@ private val sharedImportedAudiobookActions: Set<SharedNowListeningAction> = setO
     SharedNowListeningAction.STOP,
 )
 
-private val sharedListenTtsActions: Set<SharedNowListeningAction> = setOf(
-    SharedNowListeningAction.TOGGLE_PLAYBACK,
-    SharedNowListeningAction.SKIP_BACK,
-    SharedNowListeningAction.SKIP_FORWARD,
-    SharedNowListeningAction.STOP,
-)
+/**
+ * Transport a live Listen TTS session can honour right now.
+ *
+ * Bounds, not just capabilities: the bar renders a fixed set of slots for the session so nothing
+ * jumps around mid-playback, and each slot is enabled only where the engine can actually go. A
+ * null chapter/chunk position means "the engine has not reported one yet", which is treated as
+ * available rather than guessed at.
+ */
+private fun sharedListenTtsActions(
+    tts: SharedTtsPlaybackSnapshot,
+): Set<SharedNowListeningAction> = buildSet {
+    add(SharedNowListeningAction.TOGGLE_PLAYBACK)
+    add(SharedNowListeningAction.STOP)
+    val chapter = tts.chapterIndex
+    if (chapter == null || chapter > 0) add(SharedNowListeningAction.SKIP_BACK)
+    val chapterCount = tts.totalChapters
+    if (chapter == null || chapterCount == null || chapter < chapterCount - 1) {
+        add(SharedNowListeningAction.SKIP_FORWARD)
+    }
+    if (tts.currentChunkIndex > 0) add(SharedNowListeningAction.SKIP_CHUNK_BACK)
+    if (tts.totalChunks > 0 && tts.currentChunkIndex in 0 until tts.totalChunks - 1) {
+        add(SharedNowListeningAction.SKIP_CHUNK_FORWARD)
+    }
+}
 
 private val sharedListenNarrationActions: Set<SharedNowListeningAction> = setOf(
     SharedNowListeningAction.TOGGLE_PLAYBACK,

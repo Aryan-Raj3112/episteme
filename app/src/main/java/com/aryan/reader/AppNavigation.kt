@@ -556,6 +556,8 @@ fun AppNavigation(
                                 onNowListeningTogglePlayback = nowListeningHost::togglePlayback,
                                 onNowListeningSkipBack = nowListeningHost::skipBack,
                                 onNowListeningSkipForward = nowListeningHost::skipForward,
+                                onNowListeningSkipChunkBack = nowListeningHost::skipChunkBack,
+                                onNowListeningSkipChunkForward = nowListeningHost::skipChunkForward,
                                 onNowListeningStop = nowListeningHost::stop,
                             )
 

@@ -3,6 +3,7 @@ package com.aryan.reader.shared
 import com.aryan.reader.shared.reader.SharedMediaOverlayPlaybackState
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -38,14 +39,20 @@ class SharedNowListeningTest {
         isPlaying: Boolean = true,
         sessionFinished: Boolean = false,
         sessionEndedByStop: Boolean = false,
+        chapterIndex: Int? = null,
+        totalChapters: Int? = null,
+        currentChunkIndex: Int = 4,
+        totalChunks: Int = 10,
     ) = SharedTtsPlaybackSnapshot(
         playbackSource = playbackSource,
         bookId = bookId,
         bookTitle = "The Book",
         isPlaying = isPlaying,
         chapterTitle = "Chapter 2",
-        currentChunkIndex = 4,
-        totalChunks = 10,
+        chapterIndex = chapterIndex,
+        totalChapters = totalChapters,
+        currentChunkIndex = currentChunkIndex,
+        totalChunks = totalChunks,
         sessionFinished = sessionFinished,
         sessionEndedByStop = sessionEndedByStop,
     )
@@ -132,6 +139,10 @@ class SharedNowListeningTest {
         assertEquals(0.5f, state.progress)
         assertTrue(SharedNowListeningAction.SKIP_BACK in state.actions)
         assertTrue(SharedNowListeningAction.SKIP_FORWARD in state.actions)
+        // Mid-chapter, so both grains are offered: a chapter jump is too coarse for "skip this
+        // passage", which is what a reader reaches for while following along.
+        assertTrue(SharedNowListeningAction.SKIP_CHUNK_BACK in state.actions)
+        assertTrue(SharedNowListeningAction.SKIP_CHUNK_FORWARD in state.actions)
 
         assertNull(
             sharedNowListeningBarState(null, listenTts(sessionEndedByStop = true), narration = null)
@@ -139,6 +150,49 @@ class SharedNowListeningTest {
         assertNull(
             sharedNowListeningBarState(null, listenTts(sessionFinished = true), narration = null)
         )
+    }
+
+    @Test
+    fun listenTransportStopsAtTheEndsOfTheSession() {
+        // First passage of the first chapter: there is nothing behind it, so the bar must not
+        // offer a control that would do nothing.
+        val start = sharedNowListeningBarState(
+            audiobook = null,
+            listenTts = listenTts(
+                chapterIndex = 0,
+                totalChapters = 8,
+                currentChunkIndex = 0,
+                totalChunks = 10,
+            ),
+            narration = null,
+        )!!
+        assertFalse(SharedNowListeningAction.SKIP_BACK in start.actions)
+        assertFalse(SharedNowListeningAction.SKIP_CHUNK_BACK in start.actions)
+        assertTrue(SharedNowListeningAction.SKIP_FORWARD in start.actions)
+        assertTrue(SharedNowListeningAction.SKIP_CHUNK_FORWARD in start.actions)
+
+        val end = sharedNowListeningBarState(
+            audiobook = null,
+            listenTts = listenTts(
+                chapterIndex = 7,
+                totalChapters = 8,
+                currentChunkIndex = 9,
+                totalChunks = 10,
+            ),
+            narration = null,
+        )!!
+        assertTrue(SharedNowListeningAction.SKIP_BACK in end.actions)
+        assertTrue(SharedNowListeningAction.SKIP_CHUNK_BACK in end.actions)
+        assertFalse(SharedNowListeningAction.SKIP_FORWARD in end.actions)
+        assertFalse(SharedNowListeningAction.SKIP_CHUNK_FORWARD in end.actions)
+
+        // A single-passage chapter cannot step passages either way, but the chapter jumps remain.
+        val single = sharedNowListeningBarState(
+            audiobook = null,
+            listenTts = listenTts(currentChunkIndex = 0, totalChunks = 1),
+            narration = null,
+        )!!
+        assertFalse(SharedNowListeningAction.SKIP_CHUNK_FORWARD in single.actions)
     }
 
     @Test

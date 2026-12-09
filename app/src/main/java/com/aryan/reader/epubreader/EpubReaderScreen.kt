@@ -141,7 +141,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.util.UnstableApi
 import com.aryan.reader.shared.AiDefinitionResult
-import com.aryan.reader.shared.SharedListeningActivity
 import com.aryan.reader.BuildConfig
 import com.aryan.reader.copyPlainTextToClipboard
 import com.aryan.reader.BookWordReplacementsSheet
@@ -294,7 +293,6 @@ import com.aryan.reader.shared.ui.sharedMobileEpubMediaOverlayBottomPadding
 import com.aryan.reader.shared.ui.sharedMobileEpubPageInfoBarContentHeight
 import com.aryan.reader.shared.ui.sharedMobileEpubPageInfoCornerClearance
 import com.aryan.reader.shared.SharedNowListeningBarState
-import com.aryan.reader.shared.SharedReaderTtsAvailability
 import com.aryan.reader.shared.sharedReaderTtsAvailability
 import com.aryan.reader.shared.ui.SharedMobileEpubLoading
 import com.aryan.reader.shared.ui.SharedMobileNowListeningBarHost
@@ -371,9 +369,35 @@ fun EpubReaderScreen(
     onNowListeningTogglePlayback: () -> Unit = {},
     onNowListeningSkipBack: () -> Unit = {},
     onNowListeningSkipForward: () -> Unit = {},
+    /** One spoken passage either way; only a generated narration offers these. */
+    onNowListeningSkipChunkBack: () -> Unit = {},
+    onNowListeningSkipChunkForward: () -> Unit = {},
     onNowListeningStop: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    // One object for the whole listen surface. It is created here, above the reader body, so the
+    // body captures a single value: see [EpubReaderListenUi] for why the capture count matters.
+    // The transport is boxed in `State`s so the object survives recomposition (it owns the deferred
+    // read-aloud start) while still seeing the latest session and callbacks.
+    val listenSessionState = rememberUpdatedState(nowListening)
+    val listenToggleState = rememberUpdatedState(onNowListeningTogglePlayback)
+    val listenSkipBackState = rememberUpdatedState(onNowListeningSkipBack)
+    val listenSkipForwardState = rememberUpdatedState(onNowListeningSkipForward)
+    val listenSkipChunkBackState = rememberUpdatedState(onNowListeningSkipChunkBack)
+    val listenSkipChunkForwardState = rememberUpdatedState(onNowListeningSkipChunkForward)
+    val listenStopState = rememberUpdatedState(onNowListeningStop)
+    val listenUi = remember {
+        EpubReaderListenUi(
+            sessionState = listenSessionState,
+            togglePlaybackState = listenToggleState,
+            skipBackState = listenSkipBackState,
+            skipForwardState = listenSkipForwardState,
+            skipChunkBackState = listenSkipChunkBackState,
+            skipChunkForwardState = listenSkipChunkForwardState,
+            stopState = listenStopState,
+        )
+    }
 
     val isReflowFile = uiState.selectedBookId?.endsWith("_reflow") == true
     val originalBookId = if (isReflowFile) uiState.selectedBookId!!.removeSuffix("_reflow") else null
@@ -456,11 +480,7 @@ fun EpubReaderScreen(
         } else null,
         stableBookId = uiState.selectedBookId,
         viewModel = viewModel,
-        nowListening = nowListening,
-        onNowListeningTogglePlayback = onNowListeningTogglePlayback,
-        onNowListeningSkipBack = onNowListeningSkipBack,
-        onNowListeningSkipForward = onNowListeningSkipForward,
-        onNowListeningStop = onNowListeningStop,
+        listenUi = listenUi,
     )
 }
 
@@ -494,11 +514,7 @@ fun EpubReaderHost(
     onDeleteReflow: (() -> Unit)? = null,
     stableBookId: String? = null,
     viewModel: MainViewModel,
-    nowListening: SharedNowListeningBarState? = null,
-    onNowListeningTogglePlayback: () -> Unit = {},
-    onNowListeningSkipBack: () -> Unit = {},
-    onNowListeningSkipForward: () -> Unit = {},
-    onNowListeningStop: () -> Unit = {},
+    listenUi: EpubReaderListenUi,
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -1893,37 +1909,22 @@ fun EpubReaderHost(
         }
     }
 
-    // Publisher narration is this route's own listening surface: the reader chrome already shows
-    // its transport, so a second bar would duplicate it and a conflict dialog would only add a tap
-    // to a switch the user can already make. The same exclusion exists on iOS, where the reader
-    // host passes no narration into the shared projection at all.
-    val listenSession = nowListening?.takeUnless {
-        it.activity == SharedListeningActivity.LISTEN_NARRATION
-    }
+    val listenSession = listenUi.session
     // The read-aloud gate is the whole rule: a live listen session owns the audio, so starting
     // speech would put two voices over the same book. The dialog keeps that escapable from here.
-    // It stores the exact start the user asked for, deferred until they confirm stopping the
-    // audio: storing the action (not a flag) keeps "read aloud from here" starting from the
-    // selection rather than silently degrading to the chapter start after the dialog.
-    var pendingReadAloudStart by remember { mutableStateOf<(() -> Unit)?>(null) }
-    // Entering the reader must not look like the audio stopped: chrome starts hidden, so the
-    // listen bar shows itself for a few seconds and then gets out of the way.
-    var listenBarReveal by remember { mutableStateOf(listenSession != null) }
     LaunchedEffect(listenSession != null) {
         if (listenSession != null) {
-            listenBarReveal = true
+            listenUi.revealBar = true
             kotlinx.coroutines.delay(4_000)
-            listenBarReveal = false
+            listenUi.revealBar = false
         }
     }
-    fun readAloudBlockedByListen(): Boolean =
-        sharedReaderTtsAvailability(listenSession) == SharedReaderTtsAvailability.BLOCKED_BY_LISTEN
 
     // `userChoseReadAloud` is the dialog's confirm: the user has just accepted stopping the
     // listen session, so the stale state that still reports it must not re-open the dialog.
     fun startTts(userChoseReadAloud: Boolean = false) {
-        if (!userChoseReadAloud && readAloudBlockedByListen()) {
-            pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
+        if (!userChoseReadAloud && listenUi.readAloudBlocked) {
+            listenUi.pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
             return
         }
         // BYOK TTS never spends credits, so it bypasses the balance gate.
@@ -2125,8 +2126,8 @@ fun EpubReaderHost(
         chapterIndexOverride: Int? = null,
         userChoseReadAloud: Boolean = false,
     ) {
-        if (!userChoseReadAloud && readAloudBlockedByListen()) {
-            pendingReadAloudStart = {
+        if (!userChoseReadAloud && listenUi.readAloudBlocked) {
+            listenUi.pendingReadAloudStart = {
                 startTtsFromSelectionPaginated(baseCfi, startOffset, chapterIndexOverride, userChoseReadAloud = true)
             }
             return
@@ -4352,6 +4353,38 @@ fun EpubReaderHost(
         return false
     }
 
+    // Read-aloud entry point, built once for both reading modes. Hoisted out of the page chrome
+    // on purpose: that code lives in lambdas that already sit at the JVM method-size ceiling and
+    // close to the 255-argument dex cap, and an inline copy of the permission dance costs both.
+    // One copy also keeps the horizontal and vertical modes from drifting apart.
+    val isTtsSessionActive =
+        (ttsState.currentText != null || ttsState.isLoading) && ttsState.playbackSource == "READER"
+    val readAloudAvailability = listenUi.availability
+    val onReadAloudBlocked: () -> Unit = {
+        listenUi.pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
+    }
+    val onToggleReadAloud: () -> Unit = {
+        if (isTtsSessionActive) {
+            Timber.d("TTS button clicked: Stopping TTS")
+            userStoppedTts = true
+            ttsController.stop()
+        } else if (listenUi.readAloudBlocked) {
+            // Before the notification prompt: the answer does not depend on permission, and
+            // asking for it first would be a detour.
+            listenUi.pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
+        } else {
+            when {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED -> startTts()
+                activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true ->
+                    showPermissionRationaleDialog = true
+                else -> permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     SharedMobileReaderDrawer(
         drawerState = drawerState,
         gesturesEnabled = drawerState.isOpen,
@@ -4777,8 +4810,6 @@ fun EpubReaderHost(
             )
         }
     ) {
-        val isTtsSessionActive = (ttsState.currentText != null || ttsState.isLoading) && ttsState.playbackSource == "READER"
-
         val audioManager = remember(context) {
             context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         }
@@ -6200,34 +6231,9 @@ fun EpubReaderHost(
                         showBars = true
                         navigation.showFormatAdjustmentBars = false
                     },
-                    readAloudAvailability = sharedReaderTtsAvailability(listenSession),
-                    onReadAloudBlocked = { pendingReadAloudStart = { startTts(userChoseReadAloud = true) } },
-                    onToggleTts = {
-                        if (isTtsSessionActive) {
-                            Timber.d("TTS button clicked: Stopping TTS")
-                            userStoppedTts = true
-                            ttsController.stop()
-                        } else if (readAloudBlockedByListen()) {
-                            // Before the notification prompt: the answer does not depend on
-                            // permission, and asking for it first would be a detour.
-                            pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
-                        } else {
-                            when {
-                                ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.POST_NOTIFICATIONS
-                                ) == PackageManager.PERMISSION_GRANTED -> {
-                                    startTts()
-                                }
-                                activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true -> {
-                                    showPermissionRationaleDialog = true
-                                }
-                                else -> {
-                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            }
-                        }
-                    },
+                    readAloudAvailability = readAloudAvailability,
+                    onReadAloudBlocked = onReadAloudBlocked,
+                    onToggleTts = onToggleReadAloud,
                     onOpenFileInfo = { navigation.showFileInfoDialog = true },
                     onToggleReflow = if (onToggleReflow != null) {
                         {
@@ -6538,12 +6544,14 @@ fun EpubReaderHost(
                 // The listen transport, stacked above the toolbar. Its stop button is the way
                 // out of the read-aloud block without leaving the book.
                 SharedMobileNowListeningBarHost(
-                    visible = showBars || listenBarReveal,
+                    visible = showBars || listenUi.revealBar,
                     state = listenSession,
-                    onTogglePlayback = onNowListeningTogglePlayback,
-                    onSkipBack = onNowListeningSkipBack,
-                    onSkipForward = onNowListeningSkipForward,
-                    onStop = onNowListeningStop,
+                    onTogglePlayback = { listenUi.togglePlayback() },
+                    onSkipBack = { listenUi.skipBack() },
+                    onSkipForward = { listenUi.skipForward() },
+                    onSkipChunkBack = { listenUi.skipChunkBack() },
+                    onSkipChunkForward = { listenUi.skipChunkForward() },
+                    onStop = { listenUi.stop() },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(
@@ -6589,34 +6597,9 @@ fun EpubReaderHost(
                         showBars = true
                         navigation.showFormatAdjustmentBars = false
                     },
-                    readAloudAvailability = sharedReaderTtsAvailability(listenSession),
-                    onReadAloudBlocked = { pendingReadAloudStart = { startTts(userChoseReadAloud = true) } },
-                    onToggleTts = {
-                        if (isTtsSessionActive) {
-                            Timber.d("TTS button clicked: Stopping TTS")
-                            userStoppedTts = true
-                            ttsController.stop()
-                        } else if (readAloudBlockedByListen()) {
-                            // Before the notification prompt: the answer does not depend on
-                            // permission, and asking for it first would be a detour.
-                            pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
-                        } else {
-                            when {
-                                ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.POST_NOTIFICATIONS
-                                ) == PackageManager.PERMISSION_GRANTED -> {
-                                    startTts()
-                                }
-                                activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true -> {
-                                    showPermissionRationaleDialog = true
-                                }
-                                else -> {
-                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            }
-                        }
-                    },
+                    readAloudAvailability = readAloudAvailability,
+                    onReadAloudBlocked = onReadAloudBlocked,
+                    onToggleTts = onToggleReadAloud,
                     // Paint the navigation-bar strip inside the toolbar surface so
                     // the bar's colour reaches the screen edge; the nav-bar scrims
                     // below remain for the chrome-hidden state.
@@ -6749,18 +6732,18 @@ fun EpubReaderHost(
                 }
 
                 val listenConflict = listenSession
-                val pendingStart = pendingReadAloudStart
+                val pendingStart = listenUi.pendingReadAloudStart
                 if (pendingStart != null && listenConflict != null) {
                     SharedMobileReadAloudListenDialog(
                         listening = listenConflict,
-                        onDismiss = { pendingReadAloudStart = null },
+                        onDismiss = { listenUi.pendingReadAloudStart = null },
                         onStopListeningAndReadAloud = {
-                            pendingReadAloudStart = null
+                            listenUi.pendingReadAloudStart = null
                             // Ordered on purpose: the listen session is told to stop first, then
                             // the start the user actually asked for (chapter, selection or the
                             // toolbar toggle) runs with the gate bypassed. The two surfaces run on
                             // separate engines, so the start cannot be cut short by the stop.
-                            onNowListeningStop()
+                            listenUi.stop()
                             pendingStart()
                         },
                     )

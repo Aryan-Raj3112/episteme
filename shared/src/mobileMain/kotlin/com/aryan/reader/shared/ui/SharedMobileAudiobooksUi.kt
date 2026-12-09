@@ -1499,7 +1499,7 @@ fun SharedMobileAudiobookPlayerSheet(
                         enabled = isActive,
                     ) {
                         Icon(
-                            FastRewindIcon,
+                            SharedReaderIcons.FastRewind,
                             contentDescription = readerString("audiobooks_rewind_30_seconds", "Rewind 30 seconds"),
                             modifier = Modifier.size(27.dp),
                         )
@@ -1526,7 +1526,7 @@ fun SharedMobileAudiobookPlayerSheet(
                         enabled = isActive,
                     ) {
                         Icon(
-                            FastForwardIcon,
+                            SharedReaderIcons.FastForward,
                             contentDescription = readerString("audiobooks_forward_30_seconds", "Forward 30 seconds"),
                             modifier = Modifier.size(27.dp),
                         )
@@ -2141,30 +2141,6 @@ private fun ImageVector.Builder.addIconPath(pathData: String) {
     addPath(pathData = nodes, fill = SolidColor(Color.Black))
 }
 
-private val FastRewindIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "FastRewind",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 960f,
-        viewportHeight = 960f,
-    ).apply {
-        addIconPath("M860,720L500,480L860,240L860,720ZM460,720L100,480L460,240L460,720ZM380,480L380,480L380,480ZM780,480L780,480L780,480ZM380,570L380,390L244,480L380,570ZM780,570L780,390L644,480L780,570Z")
-    }.build()
-}
-
-private val FastForwardIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "FastForward",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 960f,
-        viewportHeight = 960f,
-    ).apply {
-        addIconPath("M100,720L100,240L460,480L100,720ZM500,720L500,240L860,480L500,720ZM180,480L180,480L180,480ZM580,480L580,480L580,480ZM180,570L316,480L180,390L180,570ZM580,570L716,480L580,390L580,570Z")
-    }.build()
-}
-
 private val SpeedIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "Speed",
@@ -2435,7 +2411,7 @@ fun SharedMobileTtsPlayerSheet(
                     onClick = { onSeekChapter(playback.chapterIndex - 1) },
                     enabled = isActive && playback.chapterIndex > 0,
                 ) {
-                    Icon(FastRewindIcon, contentDescription = readerString("audiobooks_previous_chapter", "Previous chapter"), modifier = Modifier.size(30.dp))
+                    Icon(SharedReaderIcons.FastRewind, contentDescription = readerString("audiobooks_previous_chapter", "Previous chapter"), modifier = Modifier.size(30.dp))
                 }
                 IconButton(
                     onClick = { onSeekChunk(playback.chunkIndex - 1) },
@@ -2466,7 +2442,7 @@ fun SharedMobileTtsPlayerSheet(
                     onClick = { onSeekChapter(playback.chapterIndex + 1) },
                     enabled = isActive && playback.chapterCount > 0 && playback.chapterIndex < playback.chapterCount - 1,
                 ) {
-                    Icon(FastForwardIcon, contentDescription = readerString("audiobooks_next_chapter", "Next chapter"), modifier = Modifier.size(30.dp))
+                    Icon(SharedReaderIcons.FastForward, contentDescription = readerString("audiobooks_next_chapter", "Next chapter"), modifier = Modifier.size(30.dp))
                 }
             }
 

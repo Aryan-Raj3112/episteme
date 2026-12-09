@@ -2901,7 +2901,7 @@
     <string name="read_aloud_unavailable_listening_desc">Stop the audiobook to read this book aloud</string>
     <string name="content_desc_read_aloud_blocked">Read aloud unavailable while listening</string>
     <string name="listen_conflict_title">Listening is active</string>
-    <string name="listen_conflict_body">Read aloud can\'t start while </string>
+    <string name="listen_conflict_body">Read aloud can\'t start while</string>
     <string name="listen_conflict_body_suffix">is playing.</string>
     <string name="listen_conflict_stop_and_read">Stop listening and read aloud</string>
     <string name="listen_conflict_keep_listening">Keep listening</string>

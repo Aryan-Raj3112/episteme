@@ -96,6 +96,15 @@ class NowListeningHost(
         if (state.value?.activity == SharedListeningActivity.LISTEN_TTS) listenTtsController.nextChapter()
     }
 
+    /** One spoken passage either way; only the in-articulation sources have passages. */
+    fun skipChunkBack() {
+        if (state.value?.activity == SharedListeningActivity.LISTEN_TTS) listenTtsController.previousChunk()
+    }
+
+    fun skipChunkForward() {
+        if (state.value?.activity == SharedListeningActivity.LISTEN_TTS) listenTtsController.nextChunk()
+    }
+
     /**
      * Stops whichever surface owns the audio. This is the reader's escape hatch: a live session
      * blocks read-aloud, so closing it has to be reachable without leaving the book.

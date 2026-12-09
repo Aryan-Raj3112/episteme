@@ -48,6 +48,8 @@ class SharedMobileNowListeningBarTest {
                     onTogglePlayback = {},
                     onSkipBack = {},
                     onSkipForward = {},
+                    onSkipChunkBack = {},
+                    onSkipChunkForward = {},
                     onStop = { stops++ },
                 )
             }
@@ -57,6 +59,49 @@ class SharedMobileNowListeningBarTest {
         composeTestRule.onNodeWithContentDescription("Pause listening").assertExists()
         composeTestRule.onNodeWithContentDescription("Stop listening").performClick()
         composeTestRule.runOnIdle { assertThat(stops).isEqualTo(1) }
+    }
+
+    @Test
+    fun generatedNarrationStepsChaptersAndPassagesSeparately() {
+        // A generated chapter can run for an hour, so the bar has to move by the passage the
+        // reader is following, not only by chapter. Both grains are visible, and each control
+        // drives its own transport rather than being an alias of the other.
+        val narration = audiobook.copy(
+            activity = SharedListeningActivity.LISTEN_TTS,
+            subtitle = "Chapter 2",
+            actions = setOf(
+                SharedNowListeningAction.TOGGLE_PLAYBACK,
+                SharedNowListeningAction.SKIP_BACK,
+                SharedNowListeningAction.SKIP_FORWARD,
+                SharedNowListeningAction.SKIP_CHUNK_BACK,
+                SharedNowListeningAction.SKIP_CHUNK_FORWARD,
+                SharedNowListeningAction.STOP,
+            ),
+        )
+        var chapterSteps = 0
+        var passageSteps = 0
+        composeTestRule.setContent {
+            MaterialTheme {
+                SharedMobileNowListeningBar(
+                    state = narration,
+                    onTogglePlayback = {},
+                    onSkipBack = { chapterSteps-- },
+                    onSkipForward = { chapterSteps++ },
+                    onSkipChunkBack = { passageSteps-- },
+                    onSkipChunkForward = { passageSteps++ },
+                    onStop = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithContentDescription("Next spoken passage").performClick()
+        composeTestRule.onNodeWithContentDescription("Previous spoken passage").performClick()
+        composeTestRule.onNodeWithContentDescription("Next chapter").performClick()
+
+        composeTestRule.runOnIdle {
+            assertThat(passageSteps).isEqualTo(0)
+            assertThat(chapterSteps).isEqualTo(1)
+        }
     }
 
     @Test
