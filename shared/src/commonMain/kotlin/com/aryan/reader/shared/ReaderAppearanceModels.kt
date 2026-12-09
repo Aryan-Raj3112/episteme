@@ -135,7 +135,9 @@ enum class ReaderTexture(val id: String, val displayName: String, val assetPath:
     RETRO_INTRO("asset:retro_intro.webp", "Retro Intro", "textures/retro_intro.webp"),
     PAPER("paper", "Paper", "textures/texture_paper.png"),
     CANVAS("canvas", "Canvas", "textures/texture_canvas.png"),
-    EINK("eink", "E-Ink", "textures/texture_eink.webp"),
+    // Named for what it looks like, not the panel: this is a paper-grain texture, not a
+    // rendering mode, and the id/key stay so saved themes keep resolving.
+    EINK("eink", "Newsprint", "textures/texture_eink.webp"),
     SLATE("slate", "Slate", "textures/texture_slate.png")
 }
 
