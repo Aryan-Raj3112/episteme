@@ -12,7 +12,7 @@ extension LocalCloudFolderSyncController {
     func pullRoot(uid: String, store: CloudFolderStore, rootId: String) async throws {
         let existingBinding = store.getBinding(rootId: rootId)
         // An bound-but-unselected root stays inert (Android `pullRoot`
-        // returns before touching Drive).
+        // returns before touching the remote).
         if existingBinding != nil, !includes(rootId) { return }
         let refs = (try? await transport.listManifestRefs()) ?? [:]
         guard let remoteState = try await readRemoteManifest(uid: uid, store: store, rootId: rootId, ref: refs[rootId]) else {
@@ -244,7 +244,7 @@ extension LocalCloudFolderSyncController {
         if shouldPublish {
             target = try await publishManifest(uid: uid, store: store, rootId: rootId, published: published, initialRemote: remote,
                                                  initialHeadRevision: remoteState?.headRevision, initialHeadHash: remoteState?.headHash,
-                                                 initialDriveFileId: remoteState?.driveFileId)
+                                                 initialObjectIdId: remoteState?.objectIdId)
         } else if !shouldMaterialize {
             store.saveManifest(local)
         }
@@ -312,16 +312,16 @@ extension LocalCloudFolderSyncController {
             throw UploadSkipped()
         }
         let (hash, size) = try sha256HexOfFile(source)
-        guard CloudFolderDriveProtocol.canonicalHash(hash) == CloudFolderDriveProtocol.canonicalHash(row.contentHash),
+        guard CloudFolderObjectNaming.canonicalHash(hash) == CloudFolderObjectNaming.canonicalHash(row.contentHash),
               size == row.sizeBytes else {
             throw AbortSync(transient: true)
         }
-        let expectedName = CloudFolderDriveProtocol.contentName(
+        let expectedName = CloudFolderObjectNaming.contentName(
             rootID: row.rootId, nodeID: row.nodeId,
             contentHash: hash, revision: row.revision
         )
         if let existing = (try? await transport.findContentObjects(name: expectedName))?.first(where: {
-            CloudFolderDriveProtocol.metadataMatches($0.properties, rootID: row.rootId, nodeID: row.nodeId,
+            CloudFolderObjectNaming.metadataMatches($0.properties, rootID: row.rootId, nodeID: row.nodeId,
                                                      revision: row.revision, contentHash: hash, sizeBytes: size)
         }) {
             return existing.fileId
@@ -329,7 +329,7 @@ extension LocalCloudFolderSyncController {
         return try await transport.uploadContentFromFile(
             name: expectedName, fileURL: source,
             mimeType: mimeType(for: source.lastPathComponent),
-            metadata: CloudFolderDriveProtocol.contentMetadata(
+            metadata: CloudFolderObjectNaming.contentMetadata(
                 rootID: row.rootId, nodeID: row.nodeId, revision: row.revision,
                 contentHash: hash, sizeBytes: size
             )
@@ -363,7 +363,7 @@ extension LocalCloudFolderSyncController {
         uid: String, store: CloudFolderStore, rootId: String,
         published: CloudFolderManifest, initialRemote: CloudFolderManifest?,
         initialHeadRevision: Int64? = nil, initialHeadHash: String? = nil,
-        initialDriveFileId: String? = nil
+        initialObjectIdId: String? = nil
     ) async throws -> CloudFolderManifest {
         guard CloudFolderSyncSwiftBridgeKt.isValidCloudFolderManifest(manifest: published) else {
             throw AbortSync(transient: false)
@@ -375,7 +375,7 @@ extension LocalCloudFolderSyncController {
             let current = try? await heads.getHead(uid: uid, rootId: rootId)
             guard current?.revision == initialHeadRevision,
                   current?.manifestHash == initialHeadHash,
-                  current?.driveFileId == initialDriveFileId else {
+                  current?.objectIdId == initialObjectIdId else {
                 throw AbortSync(transient: true)
             }
         }
@@ -392,16 +392,16 @@ extension LocalCloudFolderSyncController {
         }
         let json = CloudFolderSyncCodecKt.encodeCloudFolderManifest(manifest: published)
         guard let data = json.data(using: .utf8) else { throw AbortSync(transient: false) }
-        let hash = "sha256:\(CloudFolderDriveProtocol.sha256Hex(data))"
-        let name = CloudFolderDriveProtocol.manifestName(rootID: rootId, revision: published.revision, manifestHash: hash)
+        let hash = "sha256:\(CloudFolderObjectNaming.sha256Hex(data))"
+        let name = CloudFolderObjectNaming.manifestName(rootID: rootId, revision: published.revision, manifestHash: hash)
         do {
             let fileId = try await transport.uploadManifest(
                 name: name, data: data,
-                metadata: CloudFolderDriveProtocol.manifestMetadata(
+                metadata: CloudFolderObjectNaming.manifestMetadata(
                     rootID: rootId, revision: published.revision, manifestHash: hash, sizeBytes: data.count
                 )
             )
-            try await heads.commit(uid: uid, lease: lease, driveFileId: fileId, hash: hash)
+            try await heads.commit(uid: uid, lease: lease, objectIdId: fileId, hash: hash)
         } catch {
             await heads.release(uid: uid, lease: lease)
             throw AbortSync(transient: true)
@@ -435,7 +435,7 @@ extension LocalCloudFolderSyncController {
                   let expectedHash = node.contentHash else { continue }
             if fileMatches(url: target, hash: expectedHash, size: node.sizeBytes) { continue }
             let temp = dir.deletingLastPathComponent()
-                .appendingPathComponent(".cloud-folder-\(CloudFolderDriveProtocol.segment(node.nodeId).prefix(16)).part")
+                .appendingPathComponent(".cloud-folder-\(CloudFolderObjectNaming.segment(node.nodeId).prefix(16)).part")
             try? fileManager.removeItem(at: temp)
             let semaphore = DispatchSemaphore(value: 0)
             var downloadError: Error?
@@ -503,7 +503,7 @@ extension LocalCloudFolderSyncController {
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
               Int64(values.fileSize ?? -1) == size else { return false }
         guard let hashed = try? sha256HexOfFile(url) else { return false }
-        return CloudFolderDriveProtocol.canonicalHash(hashed.hash) == CloudFolderDriveProtocol.canonicalHash(hash)
+        return CloudFolderObjectNaming.canonicalHash(hashed.hash) == CloudFolderObjectNaming.canonicalHash(hash)
     }
 
     // MARK: - delete + GC
@@ -526,7 +526,7 @@ extension LocalCloudFolderSyncController {
             )
             _ = try? await publishManifest(uid: uid, store: store, rootId: rootId, published: tombstoned, initialRemote: remote,
                                                  initialHeadRevision: remoteState.headRevision, initialHeadHash: remoteState.headHash,
-                                                 initialDriveFileId: remoteState.driveFileId)
+                                                 initialObjectIdId: remoteState.objectIdId)
         } else {
             await heads.deleteHead(uid: uid, rootId: rootId)
         }
@@ -550,11 +550,11 @@ extension LocalCloudFolderSyncController {
     }
 
     func runGarbageCollection(uid: String, store: CloudFolderStore) async {
-        guard let objects = try? await transport.listFiles(query: "trashed=false") else { return }
+        guard let objects = try? await transport.listFolderObjects() else { return }
         let folderObjects = objects.filter {
-            $0.properties[CloudFolderDriveProtocol.keySchema] == "1" &&
-            !($0.properties[CloudFolderDriveProtocol.keyRootID] ?? "").isEmpty &&
-            !($0.properties[CloudFolderDriveProtocol.keyNodeID] ?? "").isEmpty
+            $0.properties[CloudFolderObjectNaming.keySchema] == "1" &&
+            !($0.properties[CloudFolderObjectNaming.keyRootID] ?? "").isEmpty &&
+            !($0.properties[CloudFolderObjectNaming.keyNodeID] ?? "").isEmpty
         }
         var referenced = Set<String>()
         for root in store.getRoots() {
@@ -569,22 +569,22 @@ extension LocalCloudFolderSyncController {
         let candidates = CloudFolderSyncGcPlanKt.planSharedCloudFolderGarbageCollection(
             objects: folderObjects.map {
                 CloudFolderStoredObjectRef(
-                    driveFileId: $0.fileId, name: $0.name,
-                    rootId: $0.properties[CloudFolderDriveProtocol.keyRootID] ?? "",
-                    nodeId: $0.properties[CloudFolderDriveProtocol.keyNodeID] ?? "",
-                    revision: Int64($0.properties[CloudFolderDriveProtocol.keyRevision] ?? "") ?? 0,
+                    objectIdId: $0.fileId, name: $0.name,
+                    rootId: $0.properties[CloudFolderObjectNaming.keyRootID] ?? "",
+                    nodeId: $0.properties[CloudFolderObjectNaming.keyNodeID] ?? "",
+                    revision: Int64($0.properties[CloudFolderObjectNaming.keyRevision] ?? "") ?? 0,
                     modifiedTimeMillis: $0.modifiedTimeMillis,
                     properties: $0.properties
                 )
             },
-            referencedDriveFileIds: referenced,
+            referencedObjectIdIds: referenced,
             nowMillis: Int64(Date().timeIntervalSince1970 * 1000),
             retentionMillis: CloudFolderSyncGcPlanKt.SHARED_CLOUD_FOLDER_GC_RETENTION_MILLIS
         )
         for candidate in candidates {
             let ref = candidate.objectRef
-            let expected = CloudFolderDriveObject(
-                fileId: ref.driveFileId, name: ref.name,
+            let expected = CloudFolderObject(
+                fileId: ref.objectIdId, name: ref.name,
                 modifiedTimeMillis: ref.modifiedTimeMillis,
                 sizeBytes: nil, properties: ref.properties
             )

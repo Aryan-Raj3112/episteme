@@ -63,7 +63,7 @@ final class CloudFolderStore {
     private let queue = DispatchQueue(label: "com.aryan.reader.cloudfolder.store")
 
     init?(accountId: String) {
-        let digest = CloudFolderDriveProtocol.segment(accountId)
+        let digest = CloudFolderObjectNaming.segment(accountId)
         guard let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
@@ -131,7 +131,7 @@ final class CloudFolderStore {
 
     private func manifestURL(_ rootId: String) -> URL {
         directory.appendingPathComponent("manifests", isDirectory: true)
-            .appendingPathComponent("\(CloudFolderDriveProtocol.segment(rootId)).json")
+            .appendingPathComponent("\(CloudFolderObjectNaming.segment(rootId)).json")
     }
 
     // MARK: - manifests (roots + nodes + tombstones)

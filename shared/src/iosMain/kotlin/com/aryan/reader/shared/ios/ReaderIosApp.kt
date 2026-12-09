@@ -2156,33 +2156,18 @@ class ReaderIosBridge internal constructor(
     private var cloudFolderConflictResolveHandler: ((String, String, String) -> Unit)? = null
     private var cloudFolderDeleteHandler: ((String, Boolean) -> Unit)? = null
 
+    /**
+     * Arms [cloudFolderSyncEligible] with Android's account + Pro + sync
+     * gates. The app composes every part when it calls this, so Swift only
+     * ever reads one plain boolean and never touches Compose state from the
+     * executor queue.
+     */
     fun armFolderSyncExecution(eligible: Boolean) {
         folderSyncExecutionArmed = eligible
     }
 
     /** Second line of defence read by the Swift executor before every run. */
     fun cloudFolderSyncEligible(): Boolean = folderSyncExecutionArmed
-
-    /**
-     * Whether the Google link the Drive protocol authenticates with is usable.
-     *
-     * Pro and the sync toggle are already part of [folderSyncExecutionArmed]
-     * (the app composes them when it arms this bridge), so only the account
-     * half is evaluated here. Holding the entitlement constant keeps this from
-     * silently becoming a second, weaker entitlement check.
-     */
-    fun cloudFolderDriveSetupReady(): Boolean =
-        resolveCloudSyncSetupIntent(
-            isProUser = true,
-            providers = accountState.providers,
-            hasGoogleDrivePermission = accountState.googleDriveAuthorized,
-            requiresGoogle = true,
-        ) == CloudSyncSetupIntent.READY
-
-    // The executor's own gate is [cloudFolderSyncEligible]: Android's account
-    // + Pro + sync gates plus the Drive link the protocol requires. The app
-    // composes every part when it arms this bridge, so Swift reads one plain
-    // boolean and never touches Compose state from the executor queue.
 
     fun setCloudFolderSyncRequestHandler(handler: (String, String?, Boolean) -> Unit) {
         cloudFolderSyncRequestHandler = handler
@@ -2251,7 +2236,7 @@ class ReaderIosBridge internal constructor(
         cloudFolderDeleteHandler = handler
     }
 
-    /** deleteEverywhere=true removes the Drive copy account-wide; false detaches this device only. */
+    /** deleteEverywhere=true removes the cloud copy account-wide; false detaches this device only. */
     fun requestCloudFolderDelete(rootId: String, deleteEverywhere: Boolean) {
         cloudFolderDeleteHandler?.invoke(rootId, deleteEverywhere)
     }
@@ -4283,8 +4268,8 @@ private fun ReaderIosApp(
     val appReduceMotion = rememberReaderMotionPolicy().reduceMotion
     var settingsDestination by remember { mutableStateOf(SharedSettingsDestination.ROOT) }
     var pendingCloudSyncSetup by remember { mutableStateOf(false) }
-    // Folder sync has its own gateway (Drive), so it resumes on its own
-    // surface: the library-sync setup effect must not open a folder screen
+    // Folder sync keeps its own surface even though it shares the CloudKit
+    // backend: the library-sync setup effect must not open a folder screen
     // that cannot transfer yet, and folder setup must not toggle library sync.
     var pendingFolderSyncSetup by remember { mutableStateOf(false) }
     var languageReturnScreen by remember { mutableStateOf<IosUtilityScreen?>(null) }
@@ -4301,14 +4286,14 @@ private fun ReaderIosApp(
     }
     var cloudFolderIncomingPrompt by remember { mutableStateOf<CloudFolderIncomingFolderPrompt?>(null) }
     var pendingFolderBindPrompt by remember { mutableStateOf<CloudFolderIncomingFolderPrompt?>(null) }
-    // Folder sync is a separate gateway (Drive) from library sync (CloudKit):
-    // its setup intent is evaluated with Google forced on, so an Apple-only
-    // account is asked to link Google before the folder screen opens.
+    // Folder sync rides the same CloudKit backend as library sync, so its
+    // only setup gate is the Pro entitlement: there is no second identity to
+    // link and no Drive grant to collect.
     fun folderSyncSetupIntent(): CloudSyncSetupIntent = resolveCloudSyncSetupIntent(
         isProUser = state.isProUser,
         providers = bridge.accountState.providers,
-        hasGoogleDrivePermission = bridge.accountState.googleDriveAuthorized,
-        requiresGoogle = true,
+        hasGoogleDrivePermission = false,
+        requiresGoogle = false,
     )
 
     fun navigateIosSettingsUp() {
@@ -5458,18 +5443,13 @@ private fun ReaderIosApp(
     }
 
     /**
-     * Resume a folder-sync open that was interrupted by the Google link.
-     * Android's folder settings are usable as soon as the account, Pro, and
-     * Google link exist; folder transfers still need library sync turned on,
+     * Resume a folder-sync open that was interrupted by the Pro paywall.
+     * Android's folder settings are usable as soon as the account and Pro
+     * entitlement exist; folder transfers still need library sync turned on,
      * which the folder screen states plainly, so this must not flip the
      * library toggle the way [pendingCloudSyncSetup] does.
      */
-    LaunchedEffect(
-        pendingFolderSyncSetup,
-        state.isProUser,
-        bridge.accountState.providers,
-        bridge.accountState.googleDriveAuthorized,
-    ) {
+    LaunchedEffect(pendingFolderSyncSetup, state.isProUser) {
         if (!pendingFolderSyncSetup) return@LaunchedEffect
         if (folderSyncSetupIntent() != CloudSyncSetupIntent.READY) return@LaunchedEffect
         pendingFolderSyncSetup = false
@@ -5477,7 +5457,7 @@ private fun ReaderIosApp(
         utilityScreen = IosUtilityScreen.FOLDER_SYNC
         showMessage(
             stringResolver.string(
-                "account_google_drive_folder_ready",
+                "account_icloud_folder_ready",
                 "Folder sync is available.",
             )
         )
@@ -5498,7 +5478,7 @@ private fun ReaderIosApp(
         // A selection must never be a no-op: re-register each local folder's
         // logical root before scheduling (Android registerLocalCloudFolders
         // inside setCloudFolderSyncSelection), so a root row lost to an
-        // earlier "Delete from Drive" is restored from the persisted folder.
+        // earlier "Delete from iCloud" is restored from the persisted folder.
         state.syncedFolders
             .filterNot { it.isCloudPlaceholder }
             .mapNotNull { folder ->
@@ -5607,21 +5587,21 @@ private fun ReaderIosApp(
     }
 
     /**
-     * Delete a synced folder from Drive account-wide, mirroring Android's
+     * Delete a synced folder account-wide, mirroring Android's
      * `deleteCloudFolderFromDrive`: the executor publishes a tombstone so
-     * other devices observe the deletion.
+     * other devices observe the deletion. Storage is the CloudKit folder
+     * zone here, not Drive.
      */
-    fun deleteIosCloudFolderFromDrive(rootId: String) {
+    fun deleteIosCloudFolderEverywhere(rootId: String) {
         val normalized = rootId.trim().takeIf { it.isNotBlank() } ?: return
         bridge.requestCloudFolderDelete(normalized, true)
         refreshIosCloudFolderSyncState()
     }
 
     /**
-     * Open the folder surface. A Drive folder action cannot work without the
-     * Google link the protocol authenticates with, so an unlinked account goes
-     * to the account screen first (Android's "Link Google to enable cloud
-     * sync") instead of opening a screen whose transfers would all fail.
+     * Open the folder surface. The Pro entitlement is the only setup gate
+     * (Android's is identical for folders), so a non-Pro account goes to the
+     * account screen first instead of opening a screen that cannot transfer.
      */
     fun openIosFolderSync() {
         if (folderSyncSetupIntent() != CloudSyncSetupIntent.READY) {
@@ -5645,9 +5625,8 @@ private fun ReaderIosApp(
         if (!bridge.appLifecycleState.isActive) return@LaunchedEffect
         refreshIosCloudFolderSyncState()
         requestCloudSyncIfEligible()
-        // Drive folder mirror is not ported to CloudKit and it owns its own
-        // gateway, so it runs only when that gateway is actually usable
-        // (account + Pro + Google link + sync on, composed in the arm effect
+        // Folder sync has its own surface and gate, so it runs only when that
+        // gate is armed (account + Pro + sync on, composed in the arm effect
         // above). The executor re-checks the same gate before every pass.
         if (bridge.cloudFolderSyncEligible()) {
             bridge.requestCloudFolderSync("pull", null, false)
@@ -5675,23 +5654,21 @@ private fun ReaderIosApp(
         refreshIosCloudFolderSyncState()
     }
 
-    // Arm the executor's second-line eligibility gate (account + Pro + sync +
-    // the Google link Drive needs), mirroring Android's in-worker re-gate
-    // before every run. Everything is composed here, on the main thread, so
-    // the executor only ever reads one plain boolean.
+    // Arm the executor's second-line eligibility gate (account + Pro + sync),
+    // mirroring Android's in-worker re-gate before every run. Everything is
+    // composed here, on the main thread, so the executor only ever reads one
+    // plain boolean; the iCloud account itself is checked by Swift before the
+    // first CloudKit call.
     LaunchedEffect(
         iosAccountId,
         state.isProUser,
         state.isSyncEnabled,
-        bridge.accountState.providers,
-        bridge.accountState.googleDriveAuthorized,
     ) {
-        val armed = IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC &&
-            iosAccountId != null && state.isProUser && state.isSyncEnabled &&
-            bridge.cloudFolderDriveSetupReady()
+        val armed = IosFeatureGating.SHOW_FOLDER_SYNC &&
+            iosAccountId != null && state.isProUser && state.isSyncEnabled
         bridge.armFolderSyncExecution(armed)
         // Arming is itself a reason to sync (Android enqueues a pull when the
-        // toggle flips, the app links Drive, or the account re-enters scope).
+        // toggle flips or the account re-enters scope).
         // The foreground effect covers later resumes; this covers the moment
         // the gates first open, including a cold start that begins armed.
         if (armed) bridge.requestCloudFolderSync("pull", null, false)
@@ -5709,20 +5686,17 @@ private fun ReaderIosApp(
     }
     // Register every local folder as a logical root + LOCAL_MIRROR binding
     // (Android `registerLocalCloudFolders` parity). Registration is not
-    // selection: unselected roots stay inert until the user opts in. It needs
-    // the same account + Pro + Google gateway as every other folder action;
-    // binding without a Drive link would only produce failed passes.
+    // selection: unselected roots stay inert until the user opts in, so like
+    // Android it only needs a signed-in account - the Pro and sync gates
+    // guard every transfer, not the local bookkeeping.
     LaunchedEffect(
         state.syncedFolders,
         iosAccountId,
-        state.isProUser,
-        bridge.accountState.providers,
-        bridge.accountState.googleDriveAuthorized,
     ) {
-        if (!IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC) return@LaunchedEffect
-        if (iosAccountId == null || !bridge.cloudFolderDriveSetupReady()) return@LaunchedEffect
+        if (!IosFeatureGating.SHOW_FOLDER_SYNC) return@LaunchedEffect
+        if (iosAccountId == null) return@LaunchedEffect
         state.syncedFolders
-            .filterNot { it.isCloudPlaceholder }
+            .filterNot { it.isAppManaged || it.isCloudPlaceholder }
             .mapNotNull { folder ->
                 folder.cloudRootId?.trim()?.takeIf { it.isNotBlank() }?.let { it to folder.name }
             }
@@ -5740,11 +5714,10 @@ private fun ReaderIosApp(
             action()
             closeDrawer()
         }
-        // Intentional temporary iOS scope (IosFeatureGating): Google sign-in,
-        // cloud sync, credits purchase, and cloud TTS are hidden from the UI
-        // while their logic/data stays intact for later. Only Apple sign-in
-        // and Pro purchase remain visible for now. Flip the gating flags back
-        // to restore the hidden options.
+        // Intentional temporary iOS scope (IosFeatureGating): Google sign-in
+        // is hidden while its logic stays intact for later. CloudKit library
+        // and folder sync, credits purchase, and cloud TTS stay visible. Flip
+        // the gating flags back to restore the hidden options.
         SharedMobileAppDrawerContent(
             account = MobileAccountPresentation(
                 currentUser = state.currentUser,
@@ -5793,10 +5766,10 @@ private fun ReaderIosApp(
             drawerCapabilities = capabilities,
             topInset = topInset,
             modifier = modifier,
-            // Library sync (CloudKit) is visible; the Drive folder row stays
-            // hidden until that backend is ported (IosFeatureGating).
+            // Library and folder sync both run on CloudKit and are visible
+            // (IosFeatureGating).
             showSyncControls = IosFeatureGating.SHOW_CLOUD_SYNC,
-            showFolderSyncControls = IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC,
+            showFolderSyncControls = IosFeatureGating.SHOW_FOLDER_SYNC,
             // Wallet balance badge next to Pro status.
             showCreditsBalance = IosFeatureGating.SHOW_WALLET_TOPUP,
             isSyncEnabled = state.isSyncEnabled,
@@ -6397,7 +6370,7 @@ private fun ReaderIosApp(
                     uriString = "ios-local-folder://${scan.folderName.normalizedId()}",
                     name = scan.folderName,
                     lastScanTime = 0L,
-                    // A folder that already belongs to a Drive root must adopt
+                    // A folder that already belongs to a cloud root must adopt
                     // that root id instead of minting one, or the same content
                     // would publish twice under two roots (Android binds the
                     // prompt's rootId to the SAF tree and mints nothing):
@@ -8619,10 +8592,6 @@ private fun ReaderIosApp(
                     when (screen) {
                         IosUtilityScreen.ACCOUNT -> IosAccountScreen(
                             account = bridge.accountState,
-                            // An Apple-only account cannot reach Drive, so
-                            // say why it was sent here instead of letting
-                            // the generic sync copy stand in for it.
-                            googleRequiredForFolderSync = pendingFolderSyncSetup,
                             onBack = {
                                 // Setup intents are one-shot: leaving the
                                 // account screen abandons the interrupted
@@ -8719,7 +8688,7 @@ private fun ReaderIosApp(
                                     syncAvailable = IosFeatureGating.SHOW_CLOUD_SYNC,
                                     cloudSyncSetupIntent = cloudSyncSetupIntent,
                                     // Drive folder mirror is not ported to CloudKit.
-                                    folderSyncAvailable = IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC,
+                                    folderSyncAvailable = IosFeatureGating.SHOW_FOLDER_SYNC,
                                     aiSettingsAvailable = true,
                                     ttsSettingsAvailable = true,
                                     bookCacheMaintenanceAvailable = true,
@@ -9248,7 +9217,7 @@ private fun ReaderIosApp(
                                 onIncomingChoice = ::recordIosIncomingCloudFolderChoice,
                                 onDismissIncoming = ::dismissIosIncomingCloudFolderPrompt,
                                 onRemoveFromDevice = ::removeIosCloudFolderFromDevice,
-                                onDeleteFromDrive = ::deleteIosCloudFolderFromDrive,
+                                onDeleteEverywhere = ::deleteIosCloudFolderEverywhere,
                                 onAddFolder = onImportFolder,
                                 onSyncNow = {
                                     // An explicit pass: same entry point the
@@ -10043,7 +10012,6 @@ private fun IosConfirmationDialog(
 @Composable
 private fun IosAccountScreen(
     account: IosAccountState,
-    googleRequiredForFolderSync: Boolean = false,
     onBack: () -> Unit,
     onAuthenticate: (String) -> Unit,
     onSignOut: () -> Unit,
@@ -10071,15 +10039,12 @@ private fun IosAccountScreen(
                     }
                 )
             }
-            // Intentional temporary iOS scope: Google *sign-in* is hidden from
-            // the UI (auth/linking logic kept for later); Apple remains the
-            // only way to create an account. Linking Google to an existing
-            // account is still how Drive gets authorized, and folder sync has
-            // no CloudKit equivalent, so that one action stays reachable.
+            // Intentional temporary iOS scope: no Google identity is offered
+            // here at all (auth/linking logic kept for later); Apple remains
+            // the only way in. Nothing on iOS needs a Google account any
+            // more: library and folder sync both run on CloudKit.
             // To restore full Google sign-in: remove this `if` gate.
-            val showGoogleLink = IosFeatureGating.SHOW_GOOGLE_SIGN_IN ||
-                (IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC && account.uid != null)
-            if (showGoogleLink) {
+            if (IosFeatureGating.SHOW_GOOGLE_SIGN_IN) {
                 TextButton(onClick = { onAuthenticate("GOOGLE") }) {
                     Text(
                         when {
@@ -10094,7 +10059,9 @@ private fun IosAccountScreen(
             }
             // Intentional temporary iOS scope: linking copy only makes sense
             // with a second provider visible, so it is hidden with Google.
-            if (showGoogleLink && account.uid != null && AccountAuthProvider.GOOGLE !in account.providers) {
+            if (IosFeatureGating.SHOW_GOOGLE_SIGN_IN && account.uid != null &&
+                AccountAuthProvider.GOOGLE !in account.providers
+            ) {
                 Text(
                     readerString(
                         "account_linking_desc",
@@ -10103,15 +10070,7 @@ private fun IosAccountScreen(
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
-            if (googleRequiredForFolderSync && AccountAuthProvider.GOOGLE !in account.providers) {
-                Text(
-                    readerString(
-                        "account_google_required_for_folder_sync",
-                        "Folder sync uploads to Google Drive, so it needs a linked Google account.",
-                    ),
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            }
+
             // Sync status copy follows the active backend: the CloudKit path never
             // mentions Google, the Drive path keeps the benchmark strings.
             if (IosFeatureGating.SHOW_CLOUD_SYNC) {

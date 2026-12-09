@@ -778,7 +778,7 @@ private fun SharedSettingsHubInput.syncAndAccountCategory(): SharedSettingsCateg
                 item(
                     action = SharedSettingsAction.FOLDER_SYNC,
                     title = t("folder_sync_title", "Folder backup and sync"),
-                    summary = t("folder_sync_summary", "Choose which local folders back up to Drive"),
+                    summary = t("folder_sync_summary", "Choose which local folders sync to your cloud"),
                     kind = SharedSettingsItemKind.CONTROL,
                     keywords = listOf("folder", "drive", "backup")
                 )

@@ -2322,9 +2322,6 @@ final class LocalAccountController: NSObject, ObservableObject {
         }
     }
 
-    /// Shared with the folder-sync executor (Drive transport auth).
-    func folderSyncAccessToken() async throws -> String { try await googleDriveAccessToken() }
-
     private func googleDriveAccessToken() async throws -> String {
         guard googleDriveAuthorized, let user = GIDSignIn.sharedInstance.currentUser else {
             throw CloudSyncError.googleAuthorizationRequired

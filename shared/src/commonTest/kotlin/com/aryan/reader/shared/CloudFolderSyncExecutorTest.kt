@@ -250,11 +250,11 @@ class CloudFolderSyncExecutorTest {
         val unknownTime = CloudFolderStoredObjectRef("id-unknown", rootId = "r", nodeId = "n", modifiedTimeMillis = 0L)
         val plan = planSharedCloudFolderGarbageCollection(
             objects = listOf(recentUnreferenced, referenced, unknownTime, oldUnreferenced),
-            referencedDriveFileIds = setOf("id-ref"),
+            referencedObjectIdIds = setOf("id-ref"),
             nowMillis = 10_000L,
             retentionMillis = 5_000L,
         )
-        assertEquals(listOf("id-old"), plan.map { it.objectRef.driveFileId })
+        assertEquals(listOf("id-old"), plan.map { it.objectRef.objectIdId })
     }
 }
 
