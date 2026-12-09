@@ -25,6 +25,21 @@
         <item name="android:textColorHighlight">#FF333333</item>
     </style>
 
+    <!--
+      The application theme, used for the window the system draws before the first frame of
+      Compose. It follows the e-ink profile the same way the app palette does: an e-ink
+      reader opens on white paper or on black ink, never on the platform's dark theme,
+      because a wrong-polarity starting window is a full-panel flash on every cold start.
+      The flag is read in MainActivity and only ever changes which of these two is applied.
+    -->
+    <style name="Theme.Reader.EInkApplication.Paper" parent="Theme.Reader">
+        <item name="android:windowBackground">#FFFFFFFF</item>
+    </style>
+
+    <style name="Theme.Reader.EInkApplication.Ink" parent="Theme.Reader">
+        <item name="android:windowBackground">#FF000000</item>
+    </style>
+
     <!-- Modern Splash Screen Theme -->
     <style name="Theme.App.Starting" parent="Theme.SplashScreen">
         <!-- You can specify a background color here if needed, otherwise it defaults to the system's window background -->

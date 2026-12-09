@@ -47,6 +47,8 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.rememberNavController
 import com.aryan.reader.data.PlatformFeaturesRepository
+import com.aryan.reader.shared.EInkAppearance
+import com.aryan.reader.shared.readAndroidEInkDisplayProfile
 import com.aryan.reader.shared.ui.DebugMarketingTheme
 import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import com.aryan.reader.ui.theme.AppTheme
@@ -92,6 +94,19 @@ open class MainActivity : AppCompatActivity() {
     @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The window the system draws before Compose exists takes its background from the
+        // Activity theme, and the theme is chosen here, before anything is attached: an
+        // e-ink reader must not open on the platform's dark surface and then repaint to
+        // paper (or the other way round), which is a full-panel flash on every launch.
+        val eInkProfile = readAndroidEInkDisplayProfile(applicationContext)
+        if (eInkProfile.enabled) {
+            setTheme(
+                when (eInkProfile.appearance) {
+                    EInkAppearance.INK -> R.style.Theme_Reader_EInkApplication_Ink
+                    EInkAppearance.PAPER -> R.style.Theme_Reader_EInkApplication_Paper
+                }
+            )
+        }
         // Splash stays until the library DB emits (first projected library
         // available) or a 3s timeout, whichever comes first. Removes the
         // empty-Home flash at the cost of a slightly longer splash on slow DBs.
