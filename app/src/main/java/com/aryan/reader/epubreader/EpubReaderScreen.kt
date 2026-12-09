@@ -141,6 +141,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.util.UnstableApi
 import com.aryan.reader.shared.AiDefinitionResult
+import com.aryan.reader.shared.EInkAppearance
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.toEInkGrey
 import com.aryan.reader.BuildConfig
 import com.aryan.reader.copyPlainTextToClipboard
 import com.aryan.reader.BookWordReplacementsSheet
@@ -1402,25 +1405,35 @@ fun EpubReaderHost(
     }
 
     val systemIsDark = isSystemInDarkTheme()
-    val isDarkTheme = if (activeTheme.id == "system") systemIsDark else activeTheme.isDark
-
-    val effectiveBg = remember(activeTheme, systemIsDark) {
-        if (activeTheme.id == "system") {
-            if (systemIsDark) Color(0xFF121212) else Color(0xFFFFFFFF)
-        } else activeTheme.backgroundColor
+    val eInkProfile = LocalEInkDisplay.current
+    val eInkInk = eInkProfile.appearance == EInkAppearance.INK
+    // An explicit reader theme is the reader's choice and is mapped, not replaced. The
+    // "system" theme has no colour of its own, so paper/ink decides its polarity.
+    val isDarkTheme = when {
+        eInkProfile.enabled && activeTheme.id == "system" -> eInkInk
+        else -> if (activeTheme.id == "system") systemIsDark else activeTheme.isDark
     }
-    val effectiveText = remember(activeTheme, systemIsDark) {
-        if (activeTheme.id == "system") {
-            if (systemIsDark) Color(0xFFE0E0E0) else Color(0xFF000000)
+
+    val effectiveBg = remember(activeTheme, activeTheme.id, systemIsDark, eInkProfile) {
+        val saved = if (activeTheme.id == "system") {
+            if (isDarkTheme) Color(0xFF000000) else Color(0xFFFFFFFF)
+        } else activeTheme.backgroundColor
+        if (eInkProfile.monochromeContent) saved.toEInkGrey() else saved
+    }
+    val effectiveText = remember(activeTheme, activeTheme.id, systemIsDark, eInkProfile) {
+        val saved = if (activeTheme.id == "system") {
+            if (isDarkTheme) Color(0xFFFFFFFF) else Color(0xFF000000)
         } else activeTheme.textColor
+        if (eInkProfile.monochromeContent) saved.toEInkGrey() else saved
     }
     val epubReaderSliderColors = readerSliderChromeColors(
         pageBackground = effectiveBg,
         pageText = effectiveText,
         themePrimary = MaterialTheme.colorScheme.primary
     )
-    val activeTextureId = activeTheme.textureId
-    val activeTextureAlpha = 1f - globalTextureTransparency
+    // A texture is extra dithering and ghosting on this panel, not paper feel.
+    val activeTextureId = if (eInkProfile.enabled) null else activeTheme.textureId
+    val activeTextureAlpha = if (eInkProfile.enabled) 0f else 1f - globalTextureTransparency
     val activeTextureBitmap = remember(activeTextureId) {
         loadReaderTextureBitmap(context, activeTextureId)
     }

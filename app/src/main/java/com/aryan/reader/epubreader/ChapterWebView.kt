@@ -72,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import android.view.ContextThemeWrapper
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -91,7 +92,10 @@ import com.aryan.reader.ReaderFontDiagnosticsTag
 import com.aryan.reader.copyPlainTextToClipboard
 import com.aryan.reader.getReaderTextureDataUri
 import com.aryan.reader.readerFontDiagnosticSummary
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.debugMarketingHighlightFillCssOrNull
+import com.aryan.reader.shared.eInkHighlightCssColor
+import com.aryan.reader.shared.reader.readerEInkDocumentCss
 import com.aryan.reader.shared.fillCssColor
 import com.aryan.reader.shared.highlightFillCss
 import com.aryan.reader.shared.detectFontVariant
@@ -103,6 +107,7 @@ import com.aryan.reader.shared.pdf.HIGHLIGHT_NOTE_BADGE_END_OVERHANG_FRACTION
 import com.aryan.reader.shared.pdf.HIGHLIGHT_NOTE_BADGE_HEIGHT_FRACTION
 import com.aryan.reader.shared.pdf.HIGHLIGHT_NOTE_BADGE_LIFT_FRACTION
 import com.aryan.reader.shared.pdf.HIGHLIGHT_NOTE_BADGE_PROTRUSION_FRACTION
+import com.aryan.reader.shared.readerPaletteSwatchColor
 import com.aryan.reader.shared.ui.SharedSelectionMenuRect
 import com.aryan.reader.shared.ui.SharedSelectionMenuSize
 import com.aryan.reader.shared.ui.SharedSelectionMenuViewport
@@ -515,6 +520,22 @@ private fun buildCustomFontCssForWebView(customFontPath: String?, phase: String)
         "webview.$phase.customCss.done faceCount=$faceCount cssLength=${css.length}"
     )
     return css
+}
+
+/**
+ * The one JavaScript call that switches the chapter WebView's e-ink rules on or off.
+ *
+ * `css` empty means "not a mono panel": the page then sheds the class and the style block,
+ * which is what makes turning the display profile off restore the previous appearance
+ * exactly instead of leaving greyed images behind.
+ */
+internal fun readerEInkScript(css: String, textHex: String, darkPage: Boolean): String {
+    val enabled = css.isNotEmpty()
+    return "javascript:window.applyReaderEInk(" +
+        enabled + ", " +
+        org.json.JSONObject.quote(css) + ", " +
+        org.json.JSONObject.quote(textHex) + ", " +
+        org.json.JSONObject.quote(eInkHighlightCssColor(darkPage)) + ");"
 }
 
 private const val TxtFormatTraceTag = "TxtFormatTrace"
@@ -949,6 +970,13 @@ fun ChapterWebView(
     val density = LocalDensity.current
     var localWebViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    // This WebView builds its own document shell, so the panel class and the desaturation
+    // rules are pushed into the page instead of arriving in the initial HTML.
+    val eInkProfile = LocalEInkDisplay.current
+    val eInkCss = remember(eInkProfile.monochromeContent) {
+        if (eInkProfile.monochromeContent) readerEInkDocumentCss() else ""
+    }
+
     var customMenuState by remember { mutableStateOf<CustomMenuState?>(null) }
 
     val jsToInject = remember(context) { getJsToInject(context) }
@@ -1013,11 +1041,12 @@ fun ChapterWebView(
 
     Box(modifier = modifier.fillMaxSize()) {
 
-        LaunchedEffect(isDarkTheme, effectiveBg, effectiveText, textureBase64, activeTextureAlpha) {
+        LaunchedEffect(isDarkTheme, effectiveBg, effectiveText, textureBase64, activeTextureAlpha, eInkCss) {
             val bgHex = String.format("#%06X", (0xFFFFFF and effectiveBg.toArgb()))
             val textHex = String.format("#%06X", (0xFFFFFF and effectiveText.toArgb()))
             localWebViewRef?.setBackgroundColor(effectiveBg.toArgb())
             localWebViewRef?.evaluateJavascript("javascript:window.applyReaderTheme($isDarkTheme, '$bgHex', '$textHex', ${textureBase64?.let { "'$it'" } ?: "null"}, ${activeTextureAlpha.coerceIn(0f, 1f)});", null)
+            localWebViewRef?.evaluateJavascript(readerEInkScript(eInkCss, textHex, isDarkTheme), null)
         }
 
         key(
@@ -1042,8 +1071,19 @@ fun ChapterWebView(
                 Timber.d(
                     "InteractiveWebView factory for $chapterTitle (Key: $key), isDarkTheme: $isDarkTheme, initialScroll: $initialScrollTarget"
                 )
+                // Selection handles and the platform text highlight are framework drawables
+                // resolved against this context's theme; the app theme is a bare AppCompat one, so
+                // they would be the platform teal on a greyscale panel.
+                val viewContext = if (eInkProfile.monochromeContent) {
+                    ContextThemeWrapper(
+                        ctx,
+                        if (isDarkTheme) R.style.Theme_Reader_EInkInk else R.style.Theme_Reader_EInkPaper
+                    )
+                } else {
+                    ctx
+                }
                 @Suppress("unused") val webView = InteractiveWebView(
-                    context = ctx,
+                    context = viewContext,
                     onSingleTap = onTap,
                     onPotentialScroll = onPotentialScroll,
                     onOverScrollTop = onOverScrollTop,
@@ -1367,6 +1407,7 @@ fun ChapterWebView(
                                 String.format("#%06X", (0xFFFFFF and effectiveText.toArgb()))
                             view?.evaluateJavascript("javascript:window.applyReaderTheme($isDarkTheme, '$bgHex', '$textHex', ${textureBase64?.let { "'$it'" } ?: "null"}, ${activeTextureAlpha.coerceIn(0f, 1f)});",
                                 null)
+                            view?.evaluateJavascript(readerEInkScript(eInkCss, textHex, isDarkTheme), null)
 
                             val fragmentsJson = org.json.JSONArray(tocFragments).toString()
                             Timber.tag("FRAG_NAV_DEBUG")
@@ -1854,7 +1895,7 @@ fun ChapterWebView(
                                     modifier = Modifier
                                         .padding(horizontal = 4.dp)
                                         .size(28.dp)
-                                        .background(androidx.compose.ui.graphics.Color(colorArgb), CircleShape)
+                                        .background(readerPaletteSwatchColor(androidx.compose.ui.graphics.Color(colorArgb)), CircleShape)
                                         .pointerInput(colorArgb) {
                                             detectTapGestures(onTap = {
                                                 Timber.d("Kotlin: Color clicked. Existing? ${state.isExistingHighlight}")

@@ -211,6 +211,9 @@ import com.aryan.reader.saveReaderSliderToggled
 import com.aryan.reader.saveReaderThemeId
 import com.aryan.reader.saveTtsReplacementPreferences
 import com.aryan.reader.shared.AiDefinitionResult
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.eInkHighlightCssColor
+import com.aryan.reader.shared.reader.readerEInkDocumentCss
 import com.aryan.reader.shared.EpubBlockPosition
 import com.aryan.reader.shared.EpubVisibleTextRange
 import com.aryan.reader.shared.ReaderAutoScrollBoundaryAction
@@ -437,6 +440,11 @@ internal fun EpubReaderRenderSurfaces(
     var isMusicianMode by isMusicianModeState
     var isPagerInitialized by isPagerInitializedState
     val webViewProviderAvailable = remember { isWebViewProviderAvailable() }
+    // The chapter WebView builds its own document shell, so it cannot inherit the document
+    // builder's panel class: it is told the profile here and paints under the same rules.
+    val eInkProfile = LocalEInkDisplay.current
+    val eInk = eInkProfile.monochromeContent
+    val eInkCss = remember(eInk) { if (eInk) readerEInkDocumentCss() else "" }
     var isRecapLoading by isRecapLoadingState
     var isRequestingRecapCfi by isRequestingRecapCfiState
     var isSavingAndExiting by isSavingAndExitingState
@@ -858,6 +866,7 @@ internal fun EpubReaderRenderSurfaces(
                                             isDarkTheme,
                                             effectiveBg,
                                             effectiveText,
+                                            eInkCss,
                                         ) {
                                             val initialThemeClass =
                                                 if (isDarkTheme) "dark-theme" else "light-theme"
@@ -871,13 +880,14 @@ internal fun EpubReaderRenderSurfaces(
                                             )
                                             """
                                             <!DOCTYPE html>
-                                            <html class="$initialThemeClass">
+                                            <html class="$initialThemeClass${if (eInk) " reader-eink" else ""}">
                                             <head>
                                                 $chapterHead
                                                 <style id="readerThemeStyle">
-                                                    :root{--reader-bg:$initialBgHex;--reader-text:$initialTextHex;}
+                                                    :root{--reader-bg:$initialBgHex;--reader-text:$initialTextHex;--reader-fg:$initialTextHex;--reader-highlight:${eInkHighlightCssColor(isDarkTheme)};}
                                                     html.$initialThemeClass,html.$initialThemeClass body{background-color:$initialBgHex!important;color:$initialTextHex!important;}
                                                 </style>
+                                                <style id="readerEInkStyle">$eInkCss</style>
                                             </head>
                                             <body>
                                                 <div id="content-top-sentinel" style="height: 1px; width: 100%;"></div>
@@ -1934,7 +1944,7 @@ internal fun EpubReaderRenderSurfaces(
                                 bookReplacementFileId = bookId,
                                 activeHighlightPalette = currentHighlightPalette,
                                 onUpdatePalette = onUpdateHighlightPalette,
-                                isPageTurnAnimationEnabled = prefs.isPageTurnAnimationEnabled,
+                                isPageTurnAnimationEnabled = prefs.isPageTurnAnimationEnabled && !motionPolicy.eInk,
                                 ttsHighlightInfo = activePlaybackFragment,
                                 activeTextureId = activeTextureId,
                                 activeTextureAlpha = activeTextureAlpha,

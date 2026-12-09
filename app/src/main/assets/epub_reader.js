@@ -455,6 +455,83 @@
         window.VIEWPORT_PADDING_BOTTOM = bottom || 0;
     };
 
+    // Applied separately from applyReaderTheme on purpose: the display profile is a device
+    // fact that changes far less often than the theme, and a colour panel must be able to
+    // shed these rules without touching the theme the reader chose.
+    window.applyReaderEInk = function (enabled, css, textHex, highlightHex) {
+        var styleId = "readerEInkStyle";
+        var eInkStyleElement = document.getElementById(styleId);
+        var root = document.documentElement;
+
+        if (enabled) {
+            root.classList.add("reader-eink");
+        } else {
+            root.classList.remove("reader-eink");
+            root.style.removeProperty("--reader-link");
+            root.style.removeProperty("--reader-link-decoration");
+            root.style.removeProperty("--reader-link-bg");
+            root.style.removeProperty("--reader-fg");
+            root.style.removeProperty("--reader-highlight");
+            // Highlights were repainted in the panel's tone while the mode was on. Their
+            // saved colour is kept beside the span, not thrown away, so switching the mode
+            // off puts the reader's own colours back without re-parsing the chapter.
+            var repainted = document.querySelectorAll('span[data-eink-fill-from]');
+            repainted.forEach(function (span) {
+                var stored = span.getAttribute("data-eink-fill-from") || "";
+                var spanStyle = span.getAttribute("data-highlight-style") || "background";
+                if (stored && spanStyle === "background") {
+                    span.style.setProperty("background-color", stored, "important");
+                } else if (stored) {
+                    span.style.setProperty("text-decoration-color", stored, "important");
+                }
+                span.removeAttribute("data-eink-fill-from");
+            });
+            if (eInkStyleElement && eInkStyleElement.parentNode) {
+                eInkStyleElement.parentNode.removeChild(eInkStyleElement);
+            }
+            return;
+        }
+
+        if (!eInkStyleElement) {
+            eInkStyleElement = document.createElement("style");
+            eInkStyleElement.setAttribute("id", styleId);
+            document.head.appendChild(eInkStyleElement);
+        }
+        eInkStyleElement.textContent = css || "";
+
+        // The shared rules read these; the theme applier owns --reader-bg/--reader-text.
+        if (textHex) root.style.setProperty("--reader-fg", textHex);
+        if (highlightHex) root.style.setProperty("--reader-highlight", highlightHex);
+
+        // Links are ink too. The theme applier paints them with a saturated accent, and its
+        // own rules out-specify a generic "a" rule in the content stylesheet, so the tokens
+        // are the only place this can be corrected without a specificity war. Inline values
+        // win over the theme's :root block and are removed again when the mode is off.
+        if (textHex) {
+            root.style.setProperty("--reader-link", textHex);
+            root.style.setProperty("--reader-link-decoration", textHex);
+            root.style.setProperty("--reader-link-bg", "transparent");
+        }
+
+        // Same repaint in the other direction: a chapter that was already on screen keeps its
+        // highlights in the colours the reader chose, so they are moved to the panel tone here
+        // and their stored colour is set aside — the mirror of the restore in the disable branch.
+        document.querySelectorAll('span[class*="user-highlight-"]').forEach(function (span) {
+            if (span.getAttribute("data-eink-fill-from") !== null) return;
+            var spanStyle = span.getAttribute("data-highlight-style") || "background";
+            var stored = spanStyle === "background"
+                ? span.style.getPropertyValue("background-color")
+                : span.style.getPropertyValue("text-decoration-color");
+            if (!stored) return;
+            span.setAttribute("data-eink-fill-from", stored.trim());
+            if (spanStyle === "background") {
+                span.style.setProperty("background-color", "var(--reader-highlight, #DDDDDD)", "important");
+            } else {
+                span.style.setProperty("text-decoration-color", "var(--reader-fg, #000000)", "important");
+            }
+        });
+    };
+
     window.applyReaderTheme = function (isDark, bgHex, textHex, textureBase64, textureAlpha) {
         var styleId = "readerThemeStyle";
         var themeStyleElement = document.getElementById(styleId);
@@ -4124,6 +4201,19 @@
 
         applyHighlightVisualStyle: function (span, colorCss, highlightStyle) {
             var style = highlightStyle || "background";
+            // On an e-ink panel the fill is the panel's one highlight tone, not the
+            // saved colour: the photo has no hue, so four highlight colours are four
+            // indistinguishable dithers. This runs after every create, recolour and
+            // restore, and it writes inline !important styles, so it is also the only
+            // place a stylesheet could never correct.
+            var eInk = document.documentElement.classList.contains("reader-eink");
+            var fillCss = eInk ? "var(--reader-highlight, #DDDDDD)" : colorCss;
+            var lineCss = eInk ? "var(--reader-fg, #000000)" : colorCss;
+            if (eInk) {
+                span.setAttribute("data-eink-fill-from", colorCss || "");
+            } else {
+                span.removeAttribute("data-eink-fill-from");
+            }
             span.setAttribute("data-highlight-style", style);
             span.setAttribute("data-reader-highlight-style", style);
             span.style.removeProperty("background-color");
@@ -4136,17 +4226,17 @@
                 span.style.setProperty("background-color", "transparent", "important");
                 span.style.setProperty("text-decoration-line", "underline", "important");
                 span.style.setProperty("text-decoration-style", style === "wavy_underline" ? "wavy" : "solid", "important");
-                if (colorCss) span.style.setProperty("text-decoration-color", colorCss, "important");
+                if (colorCss) span.style.setProperty("text-decoration-color", lineCss, "important");
                 span.style.setProperty("text-decoration-thickness", "0.12em", "important");
                 span.style.setProperty("text-underline-offset", "0.18em", "important");
             } else if (style === "strikethrough") {
                 span.style.setProperty("background-color", "transparent", "important");
                 span.style.setProperty("text-decoration-line", "line-through", "important");
                 span.style.setProperty("text-decoration-style", "solid", "important");
-                if (colorCss) span.style.setProperty("text-decoration-color", colorCss, "important");
+                if (colorCss) span.style.setProperty("text-decoration-color", lineCss, "important");
                 span.style.setProperty("text-decoration-thickness", "0.12em", "important");
             } else if (colorCss) {
-                span.style.setProperty("background-color", colorCss, "important");
+                span.style.setProperty("background-color", fillCss, "important");
             }
         },
 
