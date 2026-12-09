@@ -177,6 +177,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.readerShadowColor
 import com.aryan.reader.shared.SearchResult
 import com.aryan.reader.shared.ui.SharedReaderSearchResultsPanel
@@ -6496,7 +6497,7 @@ private fun SharedMobilePdfPagesDrawerPage(
     } else {
         PdfReverseColorMode.RGB
     }
-    val textureBitmap = sharedMobilePdfTextureBitmap(activeTheme)
+    val textureBitmap = if (LocalEInkDisplay.current.enabled) null else sharedMobilePdfTextureBitmap(activeTheme)
     val textureBlendMode = sharedMobilePdfThumbnailBlendMode(activeTheme)
     Column(modifier.fillMaxSize()) {
         Row(
