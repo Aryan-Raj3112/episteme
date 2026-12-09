@@ -142,6 +142,7 @@ import com.aryan.reader.shared.MobileHandoffTtsTarget
 import com.aryan.reader.shared.MobilePdfLifecycleAction
 import com.aryan.reader.shared.mobilePdfLifecycleAction
 import com.aryan.reader.shared.SharedLibrarySnapshot
+import com.aryan.reader.shared.SharedListeningActivity
 import com.aryan.reader.shared.SharedLibrarySnapshotJson
 import com.aryan.reader.shared.SharedSummaryCache
 import com.aryan.reader.shared.withoutTags
@@ -153,6 +154,7 @@ import com.aryan.reader.shared.SharedFolderScannedFile
 import com.aryan.reader.shared.SharedMobileFolderScanResult
 import com.aryan.reader.shared.availableMobileFolderName
 import com.aryan.reader.shared.SharedReaderScreenState
+import com.aryan.reader.shared.sharedNowListeningBarState
 import com.aryan.reader.shared.SharedSettingsAction
 import com.aryan.reader.shared.SharedSettingsDestination
 import com.aryan.reader.shared.SharedSettingsHubInput
@@ -851,10 +853,11 @@ class ReaderIosBridge internal constructor(
         )
     }
 
-    internal fun markAudiobookConnected(bookId: String) {
+    internal fun markAudiobookConnected(bookId: String, title: String? = null) {
         audiobookPlaybackSnapshot = audiobookPlaybackSnapshot.copy(
             connected = true,
             bookId = bookId,
+            title = title?.takeIf(String::isNotBlank),
             error = null,
         )
     }
@@ -4122,6 +4125,14 @@ private fun ReaderIosApp(
         }
     }
     val audiobookPlaybackSnapshot = bridge.audiobookPlaybackSnapshot
+    // What the reader must keep audible and must not talk over. Publisher narration is left out
+    // on purpose: in this route the reader is the narration's own host, and its chrome already
+    // shows that session, so counting it here would put two bars on the same screen.
+    val nowListening = sharedNowListeningBarState(
+        audiobook = audiobookPlaybackSnapshot,
+        listenTts = ttsListenController.nowListeningSnapshot(),
+        narration = null,
+    )
     var lastAudiobookPersistAt by remember { mutableStateOf(0L) }
     LaunchedEffect(audiobookPlaybackSnapshot) {
         val snapshot = audiobookPlaybackSnapshot
@@ -7459,6 +7470,33 @@ private fun ReaderIosApp(
             // reader screen only states the intent that narration is about to claim the output.
             onMediaOverlayStarting = { listeningArbiter.onMediaOverlayStarting() },
             onMediaOverlayStopped = { mediaOverlayEngine.stop() },
+            nowListening = nowListening,
+            onNowListeningTogglePlayback = {
+                when (nowListening?.activity) {
+                    SharedListeningActivity.IMPORTED_AUDIOBOOK -> audiobookPlayer.togglePlayPause()
+                    SharedListeningActivity.LISTEN_TTS -> ttsListenController.togglePlay()
+                    // Reader-owned narration never reaches here; the reader chrome owns it.
+                    SharedListeningActivity.LISTEN_NARRATION, null -> Unit
+                }
+            },
+            onNowListeningSkipBack = {
+                if (nowListening?.activity == SharedListeningActivity.LISTEN_TTS) {
+                    ttsListenController.previousChapter()
+                }
+            },
+            onNowListeningSkipForward = {
+                if (nowListening?.activity == SharedListeningActivity.LISTEN_TTS) {
+                    ttsListenController.nextChapter()
+                }
+            },
+            onNowListeningStop = {
+                when (nowListening?.activity) {
+                    SharedListeningActivity.IMPORTED_AUDIOBOOK -> audiobookPlayer.stop()
+                    SharedListeningActivity.LISTEN_TTS -> ttsListenController.stop()
+                    SharedListeningActivity.LISTEN_NARRATION -> mediaOverlayEngine.stop()
+                    null -> Unit
+                }
+            },
             onReaderTtsSessionChange = {
                                 readerTtsMiniBarState = it
                                 // Android parity (sharedListeningHandoff): reader read-aloud

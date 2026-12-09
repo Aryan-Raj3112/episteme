@@ -499,6 +499,9 @@ class AudiobookController(context: Context) : Player.Listener {
         _state.value = AudiobookPlaybackState(
             connected = true,
             bookId = player.currentMediaItem?.mediaId,
+            // The reader's "Now listening" bar names the book and has no library entry to look it
+            // up from, so the title travels on the state instead of being resolved by id.
+            title = currentBook?.title ?: metadata?.title?.toString(),
             isPlaying = player.isPlaying,
             isLoading = player.playbackState == Player.STATE_BUFFERING,
             positionMs = (partStart + player.currentPosition.coerceAtLeast(0L)).coerceAtMost(duration.takeIf { it > 0L } ?: Long.MAX_VALUE),

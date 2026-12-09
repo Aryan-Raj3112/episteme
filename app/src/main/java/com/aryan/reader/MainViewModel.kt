@@ -31,6 +31,7 @@ import android.database.Cursor
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import com.aryan.reader.audiobook.NowListeningHost
 import com.aryan.reader.tts.TtsController
 import com.aryan.reader.tts.TtsPlaybackManager
 import com.aryan.reader.paginatedreader.LocatorConverter
@@ -719,6 +720,15 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
     // Connecting creates TtsService. Keep it lazy so browsing the app never starts
     // the user's system TTS engine; TtsController.start() connects on demand.
     val ttsController by lazy { TtsController(appContext) }
+
+    // The listen surfaces the reader has to keep audible and quiet read-aloud around. Owned by the
+    // ViewModel, not a composable: a configuration change (theme, locale, font scale) recreates the
+    // activity, and a remembered host would come back with a disconnected controller while the
+    // media service keeps playing, leaving the reader with no bar and no gate.
+    private val nowListeningHostDelegate = lazy {
+        NowListeningHost(appContext) { getAuthToken() }
+    }
+    val nowListeningHost by nowListeningHostDelegate
 
     private var backgroundTtsBook: EpubBook? = null
     private var backgroundTtsBookId: String? = null
@@ -9950,6 +9960,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         mlDispatcher.close()
 
         ttsController.release()
+        if (nowListeningHostDelegate.isInitialized()) nowListeningHost.release()
 
         Timber.d("ViewModel instance cleared (onCleared).")
     }

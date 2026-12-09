@@ -16,7 +16,7 @@ import kotlinx.serialization.json.put
 class IosAudiobookPlayback(private val bridge: ReaderIosBridge) {
     fun connect(request: SharedAudiobookPlaybackRequest) {
         stop()
-        bridge.markAudiobookConnected(request.bookId)
+        bridge.markAudiobookConnected(request.bookId, request.title)
         // The Swift host owns AVPlayer and needs the whole ordered part list.
         // Pass a small JSON queue through the existing string bridge instead
         // of teaching Kotlin/Native's generated bridge about a second type.

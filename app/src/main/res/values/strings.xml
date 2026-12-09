@@ -2886,4 +2886,23 @@
     <string name="startup_behavior_open_last_desc">The book you were reading opens automatically when the app starts</string>
     <string name="startup_behavior_home">Start at your library</string>
     <string name="startup_behavior_home_desc">The app always opens on your library so you can pick what to read</string>
+
+    <!-- Listen while reading: the in-reader transport and its read-aloud conflict. Titles are
+         book/chapter data and are passed as raw text, so only the labels live here. -->
+    <string name="now_listening_audiobook">Audiobook</string>
+    <string name="now_listening_generated_narration">Generated narration</string>
+    <string name="now_listening_publisher_narration">Publisher narration</string>
+    <string name="content_desc_pause_listening">Pause listening</string>
+    <string name="content_desc_resume_listening">Resume listening</string>
+    <string name="content_desc_listen_skip_back">Previous chapter</string>
+    <string name="content_desc_listen_skip_forward">Next chapter</string>
+    <string name="content_desc_stop_listening">Stop listening</string>
+    <string name="read_aloud_unavailable_listening">Read aloud unavailable while listening</string>
+    <string name="read_aloud_unavailable_listening_desc">Stop the audiobook to read this book aloud</string>
+    <string name="content_desc_read_aloud_blocked">Read aloud unavailable while listening</string>
+    <string name="listen_conflict_title">Listening is active</string>
+    <string name="listen_conflict_body">Read aloud can\'t start while </string>
+    <string name="listen_conflict_body_suffix">is playing.</string>
+    <string name="listen_conflict_stop_and_read">Stop listening and read aloud</string>
+    <string name="listen_conflict_keep_listening">Keep listening</string>
 </resources>

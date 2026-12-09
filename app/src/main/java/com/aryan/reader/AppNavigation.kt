@@ -192,6 +192,12 @@ fun AppNavigation(
     val ttsController = viewModel.ttsController
     val ttsState by ttsController.ttsState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // App-scoped on the ViewModel so the reader can both keep a listen session audible and speak
+    // about it while the library route is not composed, and so a configuration change does not
+    // disconnect it. Releasing it does not stop playback: media3 keeps the session alive until it
+    // is explicitly stopped.
+    val nowListeningHost = viewModel.nowListeningHost
+    val nowListening by nowListeningHost.state.collectAsStateWithLifecycle()
     var showPdfSplitPicker by remember { mutableStateOf(false) }
     var pendingIncomingBindPrompt by remember {
         mutableStateOf<CloudFolderIncomingFolderPrompt?>(null)
@@ -332,7 +338,8 @@ fun AppNavigation(
                 MainScreen(
                     viewModel = viewModel,
                     windowSizeClass = windowSizeClass,
-                    navController = navController
+                    navController = navController,
+                    nowListeningHost = nowListeningHost,
                 )
             }
         }
@@ -544,7 +551,12 @@ fun AppNavigation(
                                 onRenderModeChange = viewModel::setRenderMode,
                                 customFonts = customFonts,
                                 onImportFonts = viewModel::importFonts,
-                                viewModel = viewModel
+                                viewModel = viewModel,
+                                nowListening = nowListening,
+                                onNowListeningTogglePlayback = nowListeningHost::togglePlayback,
+                                onNowListeningSkipBack = nowListeningHost::skipBack,
+                                onNowListeningSkipForward = nowListeningHost::skipForward,
+                                onNowListeningStop = nowListeningHost::stop,
                             )
 
                             if (uiState.isLoading) {

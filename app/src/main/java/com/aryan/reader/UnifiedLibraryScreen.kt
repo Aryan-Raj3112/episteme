@@ -129,6 +129,7 @@ import com.aryan.reader.data.RecentFileItem
 import com.aryan.reader.data.AppDatabase
 import com.aryan.reader.data.AudiobookImporter
 import com.aryan.reader.audiobook.AudiobookController
+import com.aryan.reader.audiobook.BookTtsAudiobookController
 import com.aryan.reader.audiobook.ListenOverlayHost
 import com.aryan.reader.shared.ui.readerString
 import com.aryan.reader.shared.AnnotationExportFormat
@@ -176,6 +177,14 @@ fun UnifiedLibraryScreen(
     viewModel: MainViewModel,
     navController: NavHostController,
     widthSizeClass: WindowWidthSizeClass,
+    /**
+     * The app-scoped controller, when there is one. Passing it in keeps a single poller for the
+     * process and ensures leaving the library does not drop the session the reader is using.
+     * Null falls back to a screen-scoped controller for previews and tests.
+     */
+    audiobookController: AudiobookController? = null,
+    /** The app-wide Listen TTS controller, so a session started from a sheet stays observable. */
+    listenTtsController: BookTtsAudiobookController? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -187,7 +196,13 @@ fun UnifiedLibraryScreen(
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val bookTtsProgress by remember(context) { AppDatabase.getDatabase(context).bookTtsListeningProgressDao().observeAll() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val globalAudiobookController = remember(context) { AudiobookController(context) }
+    // Only build a fallback when no host supplied one; the host's controller must be the only
+    // extra MediaController the library opens, or two pollers disagree for half a second after
+    // every command.
+    val screenAudiobookController = remember(context, audiobookController) {
+        audiobookController ?: AudiobookController(context)
+    }
+    val globalAudiobookController = screenAudiobookController
     val importedPlayback by globalAudiobookController.state.collectAsStateWithLifecycle()
     val ttsPlayback by viewModel.ttsController.ttsState.collectAsStateWithLifecycle()
     // Publisher narration outlives the player sheet by design (ListenOverlayHost
@@ -201,7 +216,12 @@ fun UnifiedLibraryScreen(
     LaunchedEffect(importedAudiobooks.isNotEmpty()) {
         if (importedAudiobooks.isNotEmpty()) globalAudiobookController.connectSession()
     }
-    DisposableEffect(globalAudiobookController) { onDispose(globalAudiobookController::release) }
+    // Only release what this screen created. The app-scoped controller outlives the route.
+    DisposableEffect(screenAudiobookController) {
+        onDispose {
+            if (audiobookController == null) screenAudiobookController.release()
+        }
+    }
     val activeListeningItemId = when {
         ttsPlayback.playbackSource == "AUDIOBOOK_TTS" ->
             ttsPlayback.bookId?.let { "tts-$it" }
@@ -1107,6 +1127,7 @@ fun UnifiedLibraryScreen(
             },
             onDismiss = { audiobookPlayerItem = null },
             getAuthToken = viewModel::getAuthToken,
+            listenTtsController = listenTtsController,
         )
     }
     if (showAdvancedFilters) {

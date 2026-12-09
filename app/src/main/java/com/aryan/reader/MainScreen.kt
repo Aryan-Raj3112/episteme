@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavHostController
+import com.aryan.reader.audiobook.NowListeningHost
 import com.aryan.reader.shared.SharedLibraryEditor
 import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import com.aryan.reader.shared.ui.SharedAddToShelfDialog
@@ -44,7 +45,8 @@ import com.aryan.reader.shared.ui.SharedMobileTagSheet
 fun MainScreen(
     viewModel: MainViewModel,
     windowSizeClass: WindowSizeClass,
-    navController: NavHostController
+    navController: NavHostController,
+    nowListeningHost: NowListeningHost? = null,
 ) {
     val context = LocalContext.current
     val debugMarketingThemeEnabled by DebugMarketingThemeState.enabled.collectAsStateWithLifecycle()
@@ -65,7 +67,9 @@ fun MainScreen(
                 UnifiedLibraryScreen(
                     viewModel = viewModel,
                     navController = navController,
-                    widthSizeClass = windowSizeClass.widthSizeClass
+                    widthSizeClass = windowSizeClass.widthSizeClass,
+                    audiobookController = nowListeningHost?.audiobookController,
+                    listenTtsController = nowListeningHost?.listenTtsController,
                 )
             }
         }

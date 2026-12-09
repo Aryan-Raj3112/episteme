@@ -116,7 +116,10 @@ import com.aryan.reader.shared.PageInfoPosition
 import com.aryan.reader.shared.ReaderTool
 import com.aryan.reader.shared.ReaderToolbarPreferences
 import com.aryan.reader.shared.migrateReaderBottomToolIds
+import com.aryan.reader.shared.SharedNowListeningBarState
+import com.aryan.reader.shared.SharedReaderTtsAvailability
 import com.aryan.reader.shared.SharedReaderTtsMiniBarState
+import com.aryan.reader.shared.sharedReaderTtsAvailability
 import com.aryan.reader.shared.ReaderTtsReplacementPreferences
 import com.aryan.reader.shared.ReaderTtsOverlaySize
 import com.aryan.reader.shared.readerTtsOverlayAlignmentBias
@@ -379,6 +382,18 @@ fun SharedMobileEpubReaderScreen(
     /** Reports mini-bar state to an app-level host (global TTS bar). */
     onReaderTtsSessionChange: (SharedReaderTtsMiniBarState?) -> Unit = {},
     /**
+     * The listen session that is playing while this book is open, if any.
+     *
+     * The host owns the session; the reader only renders its transport and refuses to start a
+     * second voice over it. Passing null is the normal case, and it is what re-enables read-aloud
+     * the moment the session is stopped, however it was stopped.
+     */
+    nowListening: SharedNowListeningBarState? = null,
+    onNowListeningTogglePlayback: () -> Unit = {},
+    onNowListeningSkipBack: () -> Unit = {},
+    onNowListeningSkipForward: () -> Unit = {},
+    onNowListeningStop: () -> Unit = {},
+    /**
      * Library inside-files hit to land on. The reader opens at the hit's
      * chapter (the host passes a book copy positioned there), pre-loads
      * [query] in its own search UI, seeds jump history with [epubOrigin] so
@@ -573,6 +588,39 @@ fun SharedMobileEpubReaderScreen(
     // pending start; leaving the reader cancels via the screen scope.
     var ttsPlanJob by remember(book.id) { mutableStateOf<Job?>(null) }
 
+    // Read-aloud is unavailable while a listen session owns the audio. The dialog is the whole
+    // point of keeping the control tappable: it names the session and offers to stop it, so the
+    // "disabled" state is never a dead end.
+    // The start the user asked for is kept, not just a "blocked" flag: the dialog's confirm replays
+    // exactly that request after stopping the audio, so a selection start stays a selection start.
+    var pendingReadAloudStart by remember { mutableStateOf<(() -> Unit)?>(null) }
+    // Entering the reader must not look like "the audio stopped". Chrome is hidden on entry, so
+    // the listen bar shows itself for a few seconds and then gets out of the way.
+    var listenBarReveal by remember { mutableStateOf(nowListening != null) }
+    // Keyed on the session appearing, not just on first composition: the host state can arrive a
+    // frame later, and the reveal is the user's answer to "did my audio stop?".
+    LaunchedEffect(nowListening != null) {
+        if (nowListening != null) {
+            listenBarReveal = true
+            kotlinx.coroutines.delay(4_000)
+            listenBarReveal = false
+        }
+    }
+
+    /**
+     * Routes a read-aloud start through the listen gate.
+     *
+     * Every chrome entry point (top bar, bottom bar, overflow rows, voice sheets) funnels through
+     * here, so the rule cannot be forgotten by a new one.
+     */
+    fun requestReadAloudStart(action: () -> Unit) {
+        if (sharedReaderTtsAvailability(nowListening) == SharedReaderTtsAvailability.BLOCKED_BY_LISTEN) {
+            pendingReadAloudStart = action
+            return
+        }
+        action()
+    }
+
     fun cancelTtsPlanning() {
         ttsPlanJob?.cancel()
         ttsPlanJob = null
@@ -631,6 +679,12 @@ fun SharedMobileEpubReaderScreen(
                 }
             }
         }
+    }
+
+    /** Starts read-aloud at the current chapter: the start both chrome bars request. */
+    fun startReadAloudFromPage() {
+        cloudTts?.stop()
+        currentTtsChapterIndex()?.let { chapter -> startLocalTtsFromChapter(chapter) }
     }
 
     fun startCloudTtsFromChapter(fromChapter: Int, continued: Boolean) {
@@ -697,9 +751,11 @@ fun SharedMobileEpubReaderScreen(
                     cancelTtsPlanning()
                     return@let
                 }
-                println("[$ReaderTtsStartTag] ui cloudToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
-                localTts.stop()
-                currentTtsChapterIndex()?.let { chapter -> startCloudTtsFromChapter(chapter, continued = false) }
+                requestReadAloudStart {
+                    println("[$ReaderTtsStartTag] ui cloudToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
+                    localTts.stop()
+                    currentTtsChapterIndex()?.let { chapter -> startCloudTtsFromChapter(chapter, continued = false) }
+                }
             }
         }
     }
@@ -3613,9 +3669,10 @@ fun SharedMobileEpubReaderScreen(
                                         cancelTtsPlanning()
                                         return@let
                                     }
-                                    println("[$ReaderTtsStartTag] ui localToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
-                                    cloudTts?.stop()
-                                    currentTtsChapterIndex()?.let { chapter -> startLocalTtsFromChapter(chapter) }
+                                    requestReadAloudStart {
+                                        println("[$ReaderTtsStartTag] ui localToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
+                                        startReadAloudFromPage()
+                                    }
                                 }
                                 SharedMobileEpubLocalTtsState.SPEAKING -> localTts.pause()
                                 SharedMobileEpubLocalTtsState.PAUSED -> localTts.resume()
@@ -3626,6 +3683,8 @@ fun SharedMobileEpubReaderScreen(
                         },
                         cloudTtsState = cloudTtsState,
                         cloudTtsAvailable = cloudTtsAvailable,
+                        readAloudAvailability = sharedReaderTtsAvailability(nowListening),
+                        onReadAloudBlocked = { pendingReadAloudStart = { startReadAloudFromPage() } },
                         onCloudTtsToggle = ::toggleCloudTts,
                         onCloudTtsStop = cloudTts?.let { controller -> { cancelTtsPlanning(); controller.stop() } } ?: {},
                         keepScreenOn = keepScreenOn,
@@ -3749,9 +3808,10 @@ fun SharedMobileEpubReaderScreen(
                                             cancelTtsPlanning()
                                             return@let
                                         }
-                                        println("[$ReaderTtsStartTag] ui localToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
-                                        cloudTts?.stop()
-                                        currentTtsChapterIndex()?.let { chapter -> startLocalTtsFromChapter(chapter) }
+                                        requestReadAloudStart {
+                                            println("[$ReaderTtsStartTag] ui localToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
+                                            startReadAloudFromPage()
+                                        }
                                     }
                                     SharedMobileEpubLocalTtsState.SPEAKING -> localTts.pause()
                                     SharedMobileEpubLocalTtsState.PAUSED -> localTts.resume()
@@ -3759,6 +3819,8 @@ fun SharedMobileEpubReaderScreen(
                             },
                             cloudTtsState = cloudTtsState,
                             cloudTtsAvailable = cloudTtsAvailable,
+                            readAloudAvailability = sharedReaderTtsAvailability(nowListening),
+                            onReadAloudBlocked = { pendingReadAloudStart = { startReadAloudFromPage() } },
                             onCloudTtsToggle = ::toggleCloudTts,
                             onLocalTtsStop = {
                             cancelTtsPlanning(); localTts.stop()
@@ -3919,6 +3981,30 @@ fun SharedMobileEpubReaderScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                // The in-reader listen transport. It follows the chrome, and it also shows
+                // itself for a few seconds on entry: a reader who opens a book while an
+                // audiobook is playing needs to see that the audio survived the navigation.
+                val epubListenBottomPadding = rememberAnimatedDpState(
+                    targetValue = if (showChrome) {
+                        epubEffectiveBottomInset + SharedReaderEpubBottomBarHeight + 16.dp
+                    } else {
+                        32.dp
+                    },
+                    durationMillis = motionPolicy.durationMillis(200),
+                )
+                SharedMobileNowListeningBarHost(
+                    visible = showChrome || listenBarReveal,
+                    state = nowListening,
+                    onTogglePlayback = onNowListeningTogglePlayback,
+                    onSkipBack = onNowListeningSkipBack,
+                    onSkipForward = onNowListeningSkipForward,
+                    onStop = onNowListeningStop,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp)
+                        .animatedPadding(bottom = epubListenBottomPadding),
+                )
+
                 // Android parity (EpubReaderScreen autoScrollPadding /
                 // autoScrollAlignmentBias): the overlay clears the bottom
                 // toolbar plus the home-indicator inset when the chrome is
@@ -4379,6 +4465,22 @@ fun SharedMobileEpubReaderScreen(
                 }
             },
             onDismiss = { showFormatSheet = false }
+        )
+    }
+    val listenConflict = nowListening
+    val pendingStart = pendingReadAloudStart
+    if (pendingStart != null && listenConflict != null) {
+        SharedMobileReadAloudListenDialog(
+            listening = listenConflict,
+            onDismiss = { pendingReadAloudStart = null },
+            onStopListeningAndReadAloud = {
+                pendingReadAloudStart = null
+                // Ordered on purpose: the listen session is told to stop first, then the exact
+                // start the user asked for runs. Both hosts run the two surfaces on separate
+                // engines, so the start cannot be cut short by the stop landing.
+                onNowListeningStop()
+                pendingStart()
+            },
         )
     }
     if (showJustifyWarningDialog) {

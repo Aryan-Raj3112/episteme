@@ -144,6 +144,14 @@ data class SharedAudiobookLibraryItem(
 data class SharedAudiobookPlaybackState(
     val connected: Boolean = false,
     val bookId: String? = null,
+    /**
+     * Display title of the book being played, from the transport request.
+     *
+     * Carried on the playback state rather than looked up by id because the in-reader "Now
+     * listening" bar has to name the book on both hosts, and the reader has no library entry for
+     * an audiobook.
+     */
+    val title: String? = null,
     val isPlaying: Boolean = false,
     val isLoading: Boolean = false,
     val positionMs: Long = 0L,

@@ -18,6 +18,7 @@ import com.aryan.reader.shared.ReaderTtsReplacementPreferences
 import com.aryan.reader.shared.SharedListenAudioSource
 import com.aryan.reader.shared.SharedListenMediaOverlayInfo
 import com.aryan.reader.shared.isOverlay
+import com.aryan.reader.shared.toSharedListenTtsSnapshot
 import com.aryan.reader.shared.resolveSharedListenAudioSource
 import com.aryan.reader.shared.sharedListenMediaOverlayInfo
 import com.aryan.reader.shared.reader.SharedMediaOverlayDocument
@@ -603,6 +604,22 @@ internal class IosBookTtsListeningController(
             iosTtsListenLog("start() speaking chapter=$readableChapter chunk=$startChunk of ${currentChunks.size} chunks")
             startEngineAt(startChunk, playWhenReady = true)
             updateBookTtsNowPlaying()
+        }
+    }
+
+    /**
+     * The Listen session as the app-wide now-listening core reads it.
+     *
+     * Android's engine publishes the snapshot directly; iOS projects it here so the in-reader
+     * bar and the read-aloud rule are fed by the same model on both hosts. Null when Listen has
+     * no book, which is what keeps a stopped session from blocking read-aloud.
+     */
+    fun nowListeningSnapshot(): SharedTtsPlaybackSnapshot? {
+        val listenState = state
+        return if (listenState.connected && listenState.bookId != null) {
+            listenState.toSharedListenTtsSnapshot(currentBookTitle.takeIf(String::isNotBlank))
+        } else {
+            null
         }
     }
 
@@ -1507,6 +1524,7 @@ internal class IosBookTtsListeningController(
         return SharedTtsPlaybackSnapshot(
             playbackSource = enginePlaybackSource(),
             bookId = engineSessionBookId(),
+            bookTitle = currentBookTitle.takeIf(String::isNotBlank),
             isPlaying = engineIsPlaying(),
             isLoading = engineIsLoading(),
             chapterTitle = activeChunk?.chapterTitle?.takeIf(String::isNotBlank),

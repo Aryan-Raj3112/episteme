@@ -141,6 +141,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.util.UnstableApi
 import com.aryan.reader.shared.AiDefinitionResult
+import com.aryan.reader.shared.SharedListeningActivity
 import com.aryan.reader.BuildConfig
 import com.aryan.reader.copyPlainTextToClipboard
 import com.aryan.reader.BookWordReplacementsSheet
@@ -292,7 +293,12 @@ import com.aryan.reader.shared.ui.sharedMobileEpubBottomChromePadding
 import com.aryan.reader.shared.ui.sharedMobileEpubMediaOverlayBottomPadding
 import com.aryan.reader.shared.ui.sharedMobileEpubPageInfoBarContentHeight
 import com.aryan.reader.shared.ui.sharedMobileEpubPageInfoCornerClearance
+import com.aryan.reader.shared.SharedNowListeningBarState
+import com.aryan.reader.shared.SharedReaderTtsAvailability
+import com.aryan.reader.shared.sharedReaderTtsAvailability
 import com.aryan.reader.shared.ui.SharedMobileEpubLoading
+import com.aryan.reader.shared.ui.SharedMobileNowListeningBarHost
+import com.aryan.reader.shared.ui.SharedMobileReadAloudListenDialog
 import com.aryan.reader.shared.reader.MobileEpubReaderBackAction
 import com.aryan.reader.shared.reader.MobileEpubTocChapterRef
 import com.aryan.reader.shared.reader.mobileEpubTocFallbackRows
@@ -353,7 +359,19 @@ fun EpubReaderScreen(
     onRenderModeChange: (RenderMode) -> Unit,
     customFonts: List<CustomFontEntity>,
     onImportFonts: (List<Uri>) -> Unit,
-    viewModel: MainViewModel
+    viewModel: MainViewModel,
+    /**
+     * The live listen session, when something is playing or paused.
+     *
+     * The app host owns the session; the reader only renders its transport, keeps it audible, and
+     * refuses to start a second voice over it. Null means read-aloud is free, so every caller that
+     * does not wire a host keeps today's behaviour.
+     */
+    nowListening: SharedNowListeningBarState? = null,
+    onNowListeningTogglePlayback: () -> Unit = {},
+    onNowListeningSkipBack: () -> Unit = {},
+    onNowListeningSkipForward: () -> Unit = {},
+    onNowListeningStop: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -437,7 +455,12 @@ fun EpubReaderScreen(
             }
         } else null,
         stableBookId = uiState.selectedBookId,
-        viewModel = viewModel
+        viewModel = viewModel,
+        nowListening = nowListening,
+        onNowListeningTogglePlayback = onNowListeningTogglePlayback,
+        onNowListeningSkipBack = onNowListeningSkipBack,
+        onNowListeningSkipForward = onNowListeningSkipForward,
+        onNowListeningStop = onNowListeningStop,
     )
 }
 
@@ -470,7 +493,12 @@ fun EpubReaderHost(
     onToggleReflow: ((Int) -> Unit)? = null,
     onDeleteReflow: (() -> Unit)? = null,
     stableBookId: String? = null,
-    viewModel: MainViewModel
+    viewModel: MainViewModel,
+    nowListening: SharedNowListeningBarState? = null,
+    onNowListeningTogglePlayback: () -> Unit = {},
+    onNowListeningSkipBack: () -> Unit = {},
+    onNowListeningSkipForward: () -> Unit = {},
+    onNowListeningStop: () -> Unit = {},
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -1865,7 +1893,39 @@ fun EpubReaderHost(
         }
     }
 
-    fun startTts() {
+    // Publisher narration is this route's own listening surface: the reader chrome already shows
+    // its transport, so a second bar would duplicate it and a conflict dialog would only add a tap
+    // to a switch the user can already make. The same exclusion exists on iOS, where the reader
+    // host passes no narration into the shared projection at all.
+    val listenSession = nowListening?.takeUnless {
+        it.activity == SharedListeningActivity.LISTEN_NARRATION
+    }
+    // The read-aloud gate is the whole rule: a live listen session owns the audio, so starting
+    // speech would put two voices over the same book. The dialog keeps that escapable from here.
+    // It stores the exact start the user asked for, deferred until they confirm stopping the
+    // audio: storing the action (not a flag) keeps "read aloud from here" starting from the
+    // selection rather than silently degrading to the chapter start after the dialog.
+    var pendingReadAloudStart by remember { mutableStateOf<(() -> Unit)?>(null) }
+    // Entering the reader must not look like the audio stopped: chrome starts hidden, so the
+    // listen bar shows itself for a few seconds and then gets out of the way.
+    var listenBarReveal by remember { mutableStateOf(listenSession != null) }
+    LaunchedEffect(listenSession != null) {
+        if (listenSession != null) {
+            listenBarReveal = true
+            kotlinx.coroutines.delay(4_000)
+            listenBarReveal = false
+        }
+    }
+    fun readAloudBlockedByListen(): Boolean =
+        sharedReaderTtsAvailability(listenSession) == SharedReaderTtsAvailability.BLOCKED_BY_LISTEN
+
+    // `userChoseReadAloud` is the dialog's confirm: the user has just accepted stopping the
+    // listen session, so the stale state that still reports it must not re-open the dialog.
+    fun startTts(userChoseReadAloud: Boolean = false) {
+        if (!userChoseReadAloud && readAloudBlockedByListen()) {
+            pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
+            return
+        }
         // BYOK TTS never spends credits, so it bypasses the balance gate.
         if (BuildConfig.FLAVOR != "oss" && prefs.currentTtsMode == TtsPlaybackManager.TtsMode.CLOUD && !hasSpendableBalance(credits, walletMicros) && !isByokTtsReady(context)) {
             navigation.showInsufficientCreditsDialog = true
@@ -2062,8 +2122,15 @@ fun EpubReaderHost(
     fun startTtsFromSelectionPaginated(
         baseCfi: String,
         startOffset: Int,
-        chapterIndexOverride: Int? = null
+        chapterIndexOverride: Int? = null,
+        userChoseReadAloud: Boolean = false,
     ) {
+        if (!userChoseReadAloud && readAloudBlockedByListen()) {
+            pendingReadAloudStart = {
+                startTtsFromSelectionPaginated(baseCfi, startOffset, chapterIndexOverride, userChoseReadAloud = true)
+            }
+            return
+        }
         // BYOK TTS never spends credits, so it bypasses the balance gate.
         if (BuildConfig.FLAVOR != "oss" && prefs.currentTtsMode == TtsPlaybackManager.TtsMode.CLOUD && !hasSpendableBalance(credits, walletMicros) && !isByokTtsReady(context)) {
             navigation.showInsufficientCreditsDialog = true
@@ -6133,11 +6200,17 @@ fun EpubReaderHost(
                         showBars = true
                         navigation.showFormatAdjustmentBars = false
                     },
+                    readAloudAvailability = sharedReaderTtsAvailability(listenSession),
+                    onReadAloudBlocked = { pendingReadAloudStart = { startTts(userChoseReadAloud = true) } },
                     onToggleTts = {
                         if (isTtsSessionActive) {
                             Timber.d("TTS button clicked: Stopping TTS")
                             userStoppedTts = true
                             ttsController.stop()
+                        } else if (readAloudBlockedByListen()) {
+                            // Before the notification prompt: the answer does not depend on
+                            // permission, and asking for it first would be a detour.
+                            pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
                         } else {
                             when {
                                 ContextCompat.checkSelfPermission(
@@ -6462,6 +6535,24 @@ fun EpubReaderHost(
                     readerMotionPolicy = motionPolicy,
                 )
 
+                // The listen transport, stacked above the toolbar. Its stop button is the way
+                // out of the read-aloud block without leaving the book.
+                SharedMobileNowListeningBarHost(
+                    visible = showBars || listenBarReveal,
+                    state = listenSession,
+                    onTogglePlayback = onNowListeningTogglePlayback,
+                    onSkipBack = onNowListeningSkipBack,
+                    onSkipForward = onNowListeningSkipForward,
+                    onStop = onNowListeningStop,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(
+                            start = 12.dp,
+                            end = 12.dp,
+                            bottom = bottomPadding + if (showBars) 57.dp else 12.dp,
+                        ),
+                )
+
                 // Animated Bottom Bar
                 EpubReaderBottomBar(
                     isVisible = showBars,
@@ -6498,11 +6589,17 @@ fun EpubReaderHost(
                         showBars = true
                         navigation.showFormatAdjustmentBars = false
                     },
+                    readAloudAvailability = sharedReaderTtsAvailability(listenSession),
+                    onReadAloudBlocked = { pendingReadAloudStart = { startTts(userChoseReadAloud = true) } },
                     onToggleTts = {
                         if (isTtsSessionActive) {
                             Timber.d("TTS button clicked: Stopping TTS")
                             userStoppedTts = true
                             ttsController.stop()
+                        } else if (readAloudBlockedByListen()) {
+                            // Before the notification prompt: the answer does not depend on
+                            // permission, and asking for it first would be a detour.
+                            pendingReadAloudStart = { startTts(userChoseReadAloud = true) }
                         } else {
                             when {
                                 ContextCompat.checkSelfPermission(
@@ -6649,6 +6746,24 @@ fun EpubReaderHost(
 
                 if (navigation.isNavigatingToPosition && currentRenderMode == RenderMode.PAGINATED) {
                     SharedMobileEpubLoading(label = stringResource(R.string.navigating_to_position))
+                }
+
+                val listenConflict = listenSession
+                val pendingStart = pendingReadAloudStart
+                if (pendingStart != null && listenConflict != null) {
+                    SharedMobileReadAloudListenDialog(
+                        listening = listenConflict,
+                        onDismiss = { pendingReadAloudStart = null },
+                        onStopListeningAndReadAloud = {
+                            pendingReadAloudStart = null
+                            // Ordered on purpose: the listen session is told to stop first, then
+                            // the start the user actually asked for (chapter, selection or the
+                            // toolbar toggle) runs with the gate bypassed. The two surfaces run on
+                            // separate engines, so the start cannot be cut short by the stop.
+                            onNowListeningStop()
+                            pendingStart()
+                        },
+                    )
                 }
 
                 if (showPermissionRationaleDialog) {

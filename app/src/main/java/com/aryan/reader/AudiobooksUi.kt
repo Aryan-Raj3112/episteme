@@ -579,10 +579,11 @@ internal fun AudiobookAddSheet(
     item: AudiobookUiItem,
     onBeforePlay: () -> Unit,
     onDismiss: () -> Unit,
-    getAuthToken: suspend () -> String? = { null }
+    getAuthToken: suspend () -> String? = { null },
+    listenTtsController: BookTtsAudiobookController? = null,
 ) {
     if (item.isTts) {
-        BookTtsPlayerSheet(item, onDismiss, getAuthToken)
+        BookTtsPlayerSheet(item, onDismiss, getAuthToken, listenTtsController)
         return
     }
     val context = LocalContext.current
@@ -646,14 +647,18 @@ internal fun AudiobookAddSheet(
 private fun BookTtsPlayerSheet(
     item: AudiobookUiItem,
     onDismiss: () -> Unit,
-    getAuthToken: suspend () -> String? = { null }
+    getAuthToken: suspend () -> String? = { null },
+    listenTtsController: BookTtsAudiobookController? = null,
 ) {
     val context = LocalContext.current
     var customSleepTimers by remember(context) { mutableStateOf(loadCustomSleepTimerMinutes(context)) }
     val sourceBook = item.sourceBook ?: return
-    val controller = remember(sourceBook.bookId) {
+    // The app-scoped controller is shared with the host that keeps the session audible after the
+    // sheet closes; a sheet-local fallback keeps previews and tests working without a host.
+    val controller = listenTtsController ?: remember(sourceBook.bookId) {
         BookTtsAudiobookController(context, authTokenProvider = getAuthToken)
     }
+    val ownsController = listenTtsController == null
     val prepared by controller.uiState.collectAsStateWithLifecycle()
     val playback by controller.listenPlaybackState.collectAsStateWithLifecycle()
     val overlayInfo by controller.overlayInfo.collectAsStateWithLifecycle()
@@ -743,7 +748,9 @@ private fun BookTtsPlayerSheet(
         listenSource = listenSource,
         onListenSourceChange = { source -> controller.selectListenSource(source) },
     )
-    DisposableEffect(controller) { onDispose(controller::release) }
+    DisposableEffect(controller) {
+        onDispose { if (ownsController) controller.release() }
+    }
 
     // Voice picks across every tab (engine, cloud speaker, device voice)
     // funnel through one restart: the service applies voice/mode only at
