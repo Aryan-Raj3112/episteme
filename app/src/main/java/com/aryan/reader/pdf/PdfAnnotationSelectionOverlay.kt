@@ -9,6 +9,7 @@
 // plain open polylines with no area fill and no auto-closing segment.
 package com.aryan.reader.pdf
 
+import com.aryan.reader.shared.ui.readerColorWheelBackground
 import com.aryan.reader.shared.ui.SharedPdfStyledPropertySlider
 import com.aryan.reader.shared.ui.SharedHsvColorPickerDialog
 import androidx.compose.foundation.Canvas
@@ -440,19 +441,7 @@ private fun PdfSelectionStylePanel(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.sweepGradient(
-                            listOf(
-                                Color.Red,
-                                Color.Magenta,
-                                Color.Blue,
-                                Color.Cyan,
-                                Color.Green,
-                                Color.Yellow,
-                                Color.Red,
-                            )
-                        )
-                    )
+                    .then(readerColorWheelBackground())
                     .clickable { showSpectrum = true },
                 content = {},
             )

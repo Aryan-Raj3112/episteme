@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.aryan.reader.paginatedreader.SemanticImage
 import com.aryan.reader.shared.HighlightStyle
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.sharedNativeFontSizeSp
 import com.aryan.reader.shared.sharedPaginationBaseLineHeightSp
 import com.aryan.reader.shared.ReaderHighlightPalette
@@ -577,21 +578,9 @@ internal fun SharedNativeSelectionPaletteButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val rainbowColors = listOf(
-        Color.Red,
-        Color(0xFFFF7F00),
-        Color.Yellow,
-        Color.Green,
-        Color.Blue,
-        Color(0xFF4B0082),
-        Color(0xFF8B00FF)
-    )
     Box(
         modifier = modifier
-            .background(
-                brush = Brush.sweepGradient(rainbowColors),
-                shape = CircleShape
-            )
+            .then(readerColorWheelBackground())
             .clickable(onClick = onClick)
     )
 }

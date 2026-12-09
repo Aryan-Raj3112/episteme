@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.testTag
+import com.aryan.reader.shared.ui.readerColorWheelBackground
 import com.aryan.reader.shared.pdf.PdfInkTool
 import com.aryan.reader.shared.pdf.PdfPageBounds
 import com.aryan.reader.shared.pdf.PdfToolConfig
@@ -987,19 +988,7 @@ internal fun SharedPdfAnnotationToolSettingsPanel(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)
-                            .background(
-                                Brush.sweepGradient(
-                                    listOf(
-                                        Color.Red,
-                                        Color.Magenta,
-                                        Color.Blue,
-                                        Color.Cyan,
-                                        Color.Green,
-                                        Color.Yellow,
-                                        Color.Red
-                                    )
-                                )
-                            )
+                            .then(readerColorWheelBackground())
                             .clickable {
                                 if (selectedPaletteIndex != -1) {
                                     openColorPicker(selectedPaletteIndex)

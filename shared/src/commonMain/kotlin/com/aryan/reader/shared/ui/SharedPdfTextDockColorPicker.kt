@@ -30,6 +30,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aryan.reader.shared.ui.readerColorWheelBackground
 import com.aryan.reader.shared.pdf.parsePdfTextDockHexColorOrNull
 import com.aryan.reader.shared.pdf.pdfTextDockColorToHsv
 import com.aryan.reader.shared.pdf.pdfTextDockRgbHex
@@ -166,9 +167,8 @@ fun SharedPdfTextDockPalettePicker(
                     val selected = if (color == Color.White) currentColor == color || currentColor == Color.Unspecified else currentColor == color
                     SharedPdfTextDockColorCircle(color, selected, { onColorSelected(color) }, { onShowColorPicker(index) })
                 }
-                val rainbow = listOf(Color.Red, Color.Magenta, Color.Blue, Color.Cyan, Color.Green, Color.Yellow, Color.Red)
-                Box(Modifier.size(26.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Brush.sweepGradient(rainbow))
-                    .border(1.dp, Color.White.copy(alpha = .3f), androidx.compose.foundation.shape.CircleShape)
+                Box(Modifier.size(26.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    .then(readerColorWheelBackground())
                     .clickable { onShowColorPicker(palette.size.coerceAtMost(4)) })
             }
         }
