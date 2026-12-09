@@ -32,6 +32,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import com.aryan.reader.shared.SharedEInkTheme
+import com.aryan.reader.shared.rememberEInkDisplayController
 import com.materialkolor.PaletteStyle
 import androidx.compose.ui.platform.LocalContext
 import com.aryan.reader.shared.ui.withAppFontFamily
@@ -191,11 +193,16 @@ fun AppTheme(
         }
     }
 
-    MaterialTheme(
+    val eInkController = rememberEInkDisplayController()
+    SharedEInkTheme(
         colorScheme = finalColorScheme,
-        typography = appFontFamily?.let { AppTypography.withAppFontFamily(it) } ?: AppTypography,
-        content = content
-    )
+        controller = eInkController,
+    ) {
+        MaterialTheme(
+            typography = appFontFamily?.let { AppTypography.withAppFontFamily(it) } ?: AppTypography,
+            content = content
+        )
+    }
 }
 
 /**

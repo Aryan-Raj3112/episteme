@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
@@ -65,6 +66,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.aryan.reader.shared.AppContrastOption
 import com.aryan.reader.shared.AppThemeMode
 import com.aryan.reader.shared.CustomAppTheme
+import com.aryan.reader.shared.EInkAppearance
+import com.aryan.reader.shared.EInkPanelType
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.LocalEInkDisplayController
+import com.aryan.reader.shared.toEInkGrey
+import com.aryan.reader.shared.SharedEInkTheme
+import com.aryan.reader.shared.rememberEInkDisplayController
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamicColorScheme
 import kotlin.random.Random
@@ -173,11 +181,16 @@ fun SharedAppTheme(
         }
     }
 
-    MaterialTheme(
+    val eInkController = rememberEInkDisplayController()
+    SharedEInkTheme(
         colorScheme = colorScheme,
-        typography = appFontFamily?.let { Typography().withAppFontFamily(it) } ?: Typography(),
-        content = content
-    )
+        controller = eInkController,
+    ) {
+        MaterialTheme(
+            typography = appFontFamily?.let { Typography().withAppFontFamily(it) } ?: Typography(),
+            content = content
+        )
+    }
 }
 
 fun Typography.withAppFontFamily(fontFamily: FontFamily): Typography {
@@ -464,6 +477,10 @@ fun SharedAppThemeControls(
                 }
             }
         }
+
+        HorizontalDivider()
+
+        SharedEInkDisplayControls()
     }
 
     if (showCreateDialog) {
@@ -480,6 +497,95 @@ fun SharedAppThemeControls(
                 showCreateDialog = false
             }
         )
+    }
+}
+
+/**
+ * The e-ink controls. One master switch; everything below it is a property of the panel,
+ * not another feature toggle.
+ *
+ * Reduce motion and text dimming are not offered as independent controls here: on this
+ * panel they are forced, and a switch that silently does nothing would be worse than
+ * saying so.
+ */
+@Composable
+fun SharedEInkDisplayControls(
+    modifier: Modifier = Modifier,
+) {
+    val controller = LocalEInkDisplayController.current
+    val profile = LocalEInkDisplay.current
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                SettingsLabel(readerString("eink_display_mode", "E-ink display"))
+                Text(
+                    readerString(
+                        "eink_display_mode_summary",
+                        "Monochrome palette, borders instead of shadows, and no animation.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = profile.enabled,
+                onCheckedChange = controller::setEnabled,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+
+        // The rest of the controls only mean something while the mode is on.
+        if (profile.enabled) {
+            SettingsLabel(readerString("eink_panel_type", "Panel"))
+            SegmentedControl(
+                values = EInkPanelType.entries,
+                selectedValue = profile.panel,
+                label = {
+                    when (it) {
+                        EInkPanelType.MONOCHROME -> readerString("eink_panel_monochrome", "Monochrome")
+                        EInkPanelType.COLOR -> readerString("eink_panel_color", "Colour")
+                    }
+                },
+                onValueSelected = controller::setPanel
+            )
+            Text(
+                readerString(
+                    "eink_panel_summary",
+                    "Monochrome greys every image and page colour. Choose Colour on a colour e-ink panel to keep them.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            SettingsLabel(readerString("eink_appearance", "Appearance"))
+            SegmentedControl(
+                values = EInkAppearance.entries,
+                selectedValue = profile.appearance,
+                label = {
+                    when (it) {
+                        EInkAppearance.PAPER -> readerString("eink_appearance_paper", "Paper")
+                        EInkAppearance.INK -> readerString("eink_appearance_ink", "Ink")
+                    }
+                },
+                onValueSelected = controller::setAppearance
+            )
+
+            Text(
+                readerString(
+                    "eink_fixed_notes",
+                    "Animations are off, page turns are instant, and text uses full black or white while this is on. Your own theme and reading settings return when you switch it off.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -576,12 +682,16 @@ private fun ThemeSwatch(
     onClick: () -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
+    // A mono panel cannot show the hue, and drawing it would spray dithering across
+    // the sheet. The swatch becomes its true grey, so what is on screen is what the
+    // panel would print; the label carries the identity.
+    val swatchColor = if (LocalEInkDisplay.current.monochromeContent) color.toEInkGrey() else color
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
                 .size(56.dp)
                 .clip(CircleShape)
-                .background(color)
+                .background(swatchColor)
                 .border(
                     width = if (selected) 3.dp else 1.dp,
                     color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
@@ -594,7 +704,7 @@ private fun ThemeSwatch(
                 Icon(
                     Icons.Default.Check,
                     contentDescription = null,
-                    tint = if (color.luminance() > 0.5f) Color.Black else Color.White
+                    tint = if (swatchColor.luminance() > 0.5f) Color.Black else Color.White
                 )
             }
         }

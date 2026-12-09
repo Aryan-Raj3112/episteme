@@ -356,6 +356,23 @@ private val PER_BOOK_OVERRIDE_NOTE = SharedSettingsItemModel(
     kind = SharedSettingsItemKind.INFO
 )
 
+
+/**
+ * Shown above the theme controls while an e-ink display profile owns the page, so the
+ * hidden texture controls read as a rule rather than a bug.
+ */
+internal val eInkTextureNote = SharedSettingsItemModel(
+    id = SharedSettingsAction.LOCAL_OVERRIDE_NOTE.name + "_eink",
+    action = SharedSettingsAction.LOCAL_OVERRIDE_NOTE,
+    title = t("eink_display_title", "E-ink display"),
+    summary = t(
+        "eink_texture_note",
+        "Textured themes and texture strength are hidden, and page colours are drawn in " +
+            "grey. Your saved theme is kept as-is."
+    ),
+    kind = SharedSettingsItemKind.INFO
+)
+
 data class SharedSettingsHubInput(
     val platform: SharedSettingsPlatform,
     val featurePolicy: SharedFeaturePolicy = SharedFeaturePolicy.Standard,
