@@ -20,6 +20,7 @@ import com.aryan.reader.shared.ReaderTtsCacheChapter
 import com.aryan.reader.shared.ReaderTtsCacheSummary
 import com.aryan.reader.shared.READER_TTS_AUDIO_SESSION_HANDOFF_GRACE_MS
 import com.aryan.reader.shared.ReaderTtsChunk
+import com.aryan.reader.shared.normalizeReaderTtsSpeakerId
 import com.aryan.reader.shared.shouldGiveUpSharedTtsChunkGeneration
 import com.aryan.reader.shared.ReaderTtsProgress
 import com.aryan.reader.shared.ReaderVoiceSampleState
@@ -1767,7 +1768,10 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         isSignedIn && !authToken.isNullOrBlank() && !byokAvailable() && !fishByokAvailable()
 
     /** Voice the running session speaks with: the calling surface's pick, else configured. */
-    private fun sessionSpeaker(): String = sessionSpeakerId ?: settings.ttsSpeakerId
+    // Android benchmark (`normalizeTtsSpeakerId` at every load/start): a stored id that outlived
+    // its catalog — most often a Fish reference id — falls back to the default instead of being
+    // sent verbatim, which made every Gemini request for that session fail.
+    private fun sessionSpeaker(): String = normalizeReaderTtsSpeakerId(sessionSpeakerId ?: settings.ttsSpeakerId)
 
     /** Cloud mode for session-scoped decisions: asserted per start, else the reader setting. */
     private fun sessionCloudMode(): Boolean = sessionCloudAsserted || cloudTtsModeEnabled()

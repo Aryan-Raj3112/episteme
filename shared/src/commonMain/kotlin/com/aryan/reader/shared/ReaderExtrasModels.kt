@@ -128,7 +128,7 @@ data class ReaderAiByokSettings(
             summarizeModel = summarizeModel.takeIf { it in knownTextModelIds }.orEmpty(),
             recapModel = recapModel.takeIf { it in knownTextModelIds }.orEmpty(),
             ttsModel = ttsModel.takeIf { it in knownTtsModelIds }.orEmpty(),
-            ttsSpeakerId = ttsSpeakerId.ifBlank { DEFAULT_CLOUD_TTS_SPEAKER_ID }
+            ttsSpeakerId = normalizeReaderTtsSpeakerId(ttsSpeakerId)
         )
     }
 
@@ -269,6 +269,33 @@ val ReaderCloudTtsSpeakers = ReaderCloudTtsVoices.map { it.id }
 
 fun readerCloudTtsVoiceById(id: String): ReaderCloudTtsVoice? {
     return ReaderCloudTtsVoices.firstOrNull { it.id == id }
+}
+
+/**
+ * Whether [value] is a Fish voice reference id (32-char hex model id, or a dashed UUID).
+ *
+ * Fish model ids are 32-char hex without dashes (e.g. from the Fish voice library); dashed
+ * UUIDs are accepted too for forward compatibility.
+ */
+fun isReaderTtsFishReferenceId(value: String): Boolean {
+    val trimmed = value.trim()
+    return trimmed.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) ||
+        trimmed.matches(Regex("[0-9a-fA-F]{32}"))
+}
+
+/**
+ * Android benchmark (`normalizeTtsSpeakerId`): falls back to the catalog default unless the id is
+ * a known Gemini voice, a BYOK Fish reference id, or a worker catalog alias (`fish-`).
+ *
+ * The stored speaker id outlives the catalog it was picked from: a leftover Fish id sent as a
+ * Gemini `voiceName` fails every request, which is exactly what a stale pick otherwise does on
+ * the surface that did not normalize it.
+ */
+fun normalizeReaderTtsSpeakerId(speakerId: String?): String {
+    val clean = speakerId?.trim()?.takeIf { it.isNotBlank() } ?: return DEFAULT_CLOUD_TTS_SPEAKER_ID
+    if (clean in ReaderCloudTtsSpeakers) return clean
+    if (clean.length <= 64 && (isReaderTtsFishReferenceId(clean) || clean.startsWith("fish-"))) return clean
+    return DEFAULT_CLOUD_TTS_SPEAKER_ID
 }
 
 /**

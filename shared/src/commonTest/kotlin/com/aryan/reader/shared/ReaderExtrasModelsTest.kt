@@ -1156,4 +1156,40 @@ class ReaderExtrasModelsTest {
         assertEquals("3m 20s", formatSpendGuardCountdown(200))
         assertEquals("11h 05m", formatSpendGuardCountdown(39900))
     }
+
+    @Test
+    fun `speaker id keeps catalog and fish voices and falls back otherwise`() {
+        assertEquals("Kore", normalizeReaderTtsSpeakerId("Kore"))
+        assertEquals("Kore", normalizeReaderTtsSpeakerId("  Kore "))
+        // Fish BYOK reference ids (32-char hex, dashed UUID) and worker aliases survive.
+        assertEquals(
+            "0123456789abcdef0123456789abcdef",
+            normalizeReaderTtsSpeakerId("0123456789abcdef0123456789abcdef"),
+        )
+        assertEquals(
+            "01234567-89ab-cdef-0123-456789abcdef",
+            normalizeReaderTtsSpeakerId("01234567-89ab-cdef-0123-456789abcdef"),
+        )
+        assertEquals("fish-ava", normalizeReaderTtsSpeakerId("fish-ava"))
+        // Anything else — a retired voice, blank, or an over-long id — is the default.
+        assertEquals(DEFAULT_CLOUD_TTS_SPEAKER_ID, normalizeReaderTtsSpeakerId("RetiredVoice"))
+        assertEquals(DEFAULT_CLOUD_TTS_SPEAKER_ID, normalizeReaderTtsSpeakerId("   "))
+        assertEquals(DEFAULT_CLOUD_TTS_SPEAKER_ID, normalizeReaderTtsSpeakerId(null))
+        assertEquals(DEFAULT_CLOUD_TTS_SPEAKER_ID, normalizeReaderTtsSpeakerId("fish-" + "a".repeat(80)))
+    }
+
+    @Test
+    fun `sanitized byok settings drop a speaker that is not in the catalog`() {
+        assertEquals("Zephyr", ReaderAiByokSettings(ttsSpeakerId = "Zephyr").sanitized().ttsSpeakerId)
+        assertEquals(DEFAULT_CLOUD_TTS_SPEAKER_ID, ReaderAiByokSettings(ttsSpeakerId = "").sanitized().ttsSpeakerId)
+        assertEquals(
+            DEFAULT_CLOUD_TTS_SPEAKER_ID,
+            ReaderAiByokSettings(ttsSpeakerId = "RetiredVoice").sanitized().ttsSpeakerId,
+        )
+        // A stored Fish id is still a legitimate BYOK voice and must not be reset.
+        assertEquals(
+            "0123456789abcdef0123456789abcdef",
+            ReaderAiByokSettings(ttsSpeakerId = "0123456789abcdef0123456789abcdef").sanitized().ttsSpeakerId,
+        )
+    }
 }
