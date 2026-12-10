@@ -20,6 +20,7 @@ import com.aryan.reader.shared.ReaderTtsCacheChapter
 import com.aryan.reader.shared.ReaderTtsCacheSummary
 import com.aryan.reader.shared.READER_TTS_AUDIO_SESSION_HANDOFF_GRACE_MS
 import com.aryan.reader.shared.ReaderTtsChunk
+import com.aryan.reader.shared.shouldGiveUpSharedTtsChunkGeneration
 import com.aryan.reader.shared.ReaderTtsProgress
 import com.aryan.reader.shared.ReaderVoiceSampleState
 import com.aryan.reader.shared.readerTtsCacheDisplayLabel
@@ -183,6 +184,10 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     // chunks, same session voice), so reuse is gated on it: a voice change between prefetch
     // and skip must re-synthesize rather than play one chunk in the old voice.
     private var prefetchedSpeakerId: String? = null
+    // Android parity (`MAX_CHUNK_GENERATION_FAILURES`): a chunk is attempted twice before the
+    // session gives up, so one bad round-trip does not end read-aloud mid-chapter. Keyed by the
+    // chunk's cache path — its identity within the session — like the prefetch map.
+    private val chunkGenerationFailures = mutableMapOf<String, Int>()
     // Start-session stopwatch for ReaderTtsStart diagnostics: set at start(),
     // consumed at the first player.play(), cleared at stop().
     private var ttsStartMark: TimeMark? = null
@@ -303,6 +308,9 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
             this.sessionSpendMicros = 0L
         }
         this.rateLimitRetriesLeft = 1
+        // A new session starts with a fresh budget (Android clears `chunkGenerationFailures` at
+        // session start).
+        chunkGenerationFailures.clear()
         val requestedSession = sessionId
         ttsStartMark = TimeSource.Monotonic.markNow()
         iosTtsStartLog(
@@ -846,9 +854,26 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
                 }
                 iosCloudTtsTraceLog("cloud.loaded", "session=$requestedSession index=$currentChunkIndex bytes=${audio?.size ?: -1}")
                 if (audio == null || audio.size <= WAV_HEADER_SIZE) {
-                    iosCloudTtsTraceLog("cloud.loopBreak", "session=$requestedSession reason=empty-audio index=$currentChunkIndex")
-                    return
+                    val failures = recordChunkGenerationFailure(chunk)
+                    if (shouldGiveUpSharedTtsChunkGeneration(failures)) {
+                        iosCloudTtsTraceLog(
+                            "cloud.loopBreak",
+                            "session=$requestedSession reason=empty-audio index=$currentChunkIndex failures=$failures"
+                        )
+                        // The generation path reports its own reason; this covers a silent empty
+                        // result so the overlay never sits on a spinner forever.
+                        if (state.errorMessage == null) fail("Cloud TTS failed")
+                        return
+                    }
+                    iosCloudTtsTraceLog(
+                        "cloud.loopRetry",
+                        "session=$requestedSession index=$currentChunkIndex failures=$failures"
+                    )
+                    state = state.copy(errorMessage = null)
+                    // Retry the same chunk: `currentChunkIndex` does not advance here.
+                    continue
                 }
+                chunkGenerationFailures.remove(cacheFile(chunk))
                 // The player streams from the cached file (every path — cached, prefetched,
                 // freshly synthesized — writes it first), so the bytes above are only a
                 // size/validity check.
@@ -1280,6 +1305,13 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
      * actually speaking.
      */
     /** Drops any in-flight or completed prefetch; a new session never reuses one. */
+    private fun recordChunkGenerationFailure(chunk: ReaderTtsChunk): Int {
+        val key = cacheFile(chunk)
+        val failures = (chunkGenerationFailures[key] ?: 0) + 1
+        chunkGenerationFailures[key] = failures
+        return failures
+    }
+
     private fun cancelPrefetch() {
         prefetchJob?.cancel()
         prefetchJob = null
