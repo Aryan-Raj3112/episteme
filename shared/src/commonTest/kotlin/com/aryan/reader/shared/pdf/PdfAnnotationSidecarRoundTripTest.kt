@@ -202,6 +202,54 @@ class PdfAnnotationSidecarRoundTripTest {
     }
 
     @Test
+    fun deletionOnlyExportRepairsLegacyMirrorsSoPeersDoNotResurrect() {
+        val before = exportOnce(listOf(ink("ink_1", 3), highlight("hl_1", 11)), null)
+        val deletionOnly = """
+            {"${SharedPdfAnnotationSidecarCodec.KEY_PDF_ANNOTATION_DELETIONS}":[
+              {"id":"ink_1","deletedAt":2000},
+              {"id":"hl_1","deletedAt":2000}
+            ]}
+        """.trimIndent()
+
+        val canonical = SharedPdfAnnotationSidecarCodec.canonicalizeDataJson(deletionOnly)
+        assertTrue(
+            canonical.contains("\"${SharedPdfAnnotationSidecarCodec.KEY_PDF_ANNOTATIONS}\":") &&
+                canonical.contains("\"annotations\":[]"),
+            "deletion-only payload must carry an explicit empty canonical array: $canonical",
+        )
+        assertTrue(
+            canonical.contains("\"${SharedPdfAnnotationSidecarCodec.KEY_LEGACY_INK}\":[]"),
+            "deletion-only payload must clear the legacy ink mirror: $canonical",
+        )
+
+        val merged = SharedPdfAnnotationSidecarCodec.mergeAnnotationDataJson(
+            localDataJson = deletionOnly,
+            remoteDataJson = before,
+            preferRemoteOnConflict = true,
+        )
+        assertEquals(
+            0,
+            SharedPdfAnnotationSidecarCodec.annotationCountFromDataJson(merged),
+            "tombstoned annotations survived the merge",
+        )
+
+        // Import writes these legacy keys straight to the Android artifact files, so a stale
+        // mirror is exactly what used to make a deleted annotation reappear on the peer.
+        val importedMirror = SharedPdfAnnotationSidecarCodec.legacyAndroidDataJsonFromCanonical(merged)
+        for (key in listOf(
+            SharedPdfAnnotationSidecarCodec.KEY_LEGACY_INK,
+            SharedPdfAnnotationSidecarCodec.KEY_LEGACY_TEXT_BOXES,
+            SharedPdfAnnotationSidecarCodec.KEY_LEGACY_HIGHLIGHTS,
+        )) {
+            assertTrue(
+                importedMirror.contains("\"$key\":[]"),
+                "deleted annotations survived in the $key legacy mirror: $importedMirror",
+            )
+        }
+        assertEquals(0, annotationsRecoveredFrom(importedMirror).size)
+    }
+
+    @Test
     fun mergingTwoDevicesSidecarsUnionsAnnotationsWithoutGrowth() {
         // Device A has one ink stroke, device B has one highlight. Each merges
         // the other's sidecar; the result must be the union, and a second merge

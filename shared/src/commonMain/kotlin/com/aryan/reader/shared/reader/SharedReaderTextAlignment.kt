@@ -2,9 +2,17 @@ package com.aryan.reader.shared.reader
 
 import androidx.compose.ui.text.style.TextAlign
 
+/**
+ * Alignment of a body paragraph.
+ *
+ * The publication's own alignment is the baseline. Android pagination deliberately
+ * renders "justified" text left-aligned, because the Compose paginator measures and
+ * breaks lines differently from a justified layout; a reader who explicitly picks
+ * justify is the one case that is honoured.
+ */
 fun resolvePaginatedReaderTextAlign(
     cssTextAlign: TextAlign,
-    userTextAlign: TextAlign?
+    userTextAlign: TextAlign? = null
 ): TextAlign = when {
     userTextAlign != null -> userTextAlign
     cssTextAlign == TextAlign.Justify -> TextAlign.Left

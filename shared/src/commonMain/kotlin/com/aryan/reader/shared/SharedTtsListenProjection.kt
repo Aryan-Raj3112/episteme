@@ -14,6 +14,8 @@ data class SharedTtsPlaybackSnapshot(
     /** Null when no session; the engine's own surface tag otherwise. */
     val playbackSource: String? = null,
     val bookId: String? = null,
+    /** Display title the engine was started with; names the book in the in-reader listen bar. */
+    val bookTitle: String? = null,
     val isPlaying: Boolean = false,
     val isLoading: Boolean = false,
     val chapterTitle: String? = null,

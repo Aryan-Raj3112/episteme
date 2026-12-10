@@ -44,7 +44,7 @@ class PdfCoverGenerator(context: Context) {
      * @param targetHeight The desired height of the output Bitmap. Width is scaled proportionally.
      * @return A Bitmap of the first page, or null if an error occurs.
      */
-    suspend fun generateCover(pdfUri: Uri, targetHeight: Int = 800): Bitmap? {
+    suspend fun generateCover(pdfUri: Uri, targetHeight: Int = 1200): Bitmap? {
         return withContext(Dispatchers.IO) {
             try {
                 openFileDescriptor(pdfUri).use { pfd ->

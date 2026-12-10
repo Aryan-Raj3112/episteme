@@ -30,8 +30,19 @@ class RecompositionPolicyTest {
     fun `settings model build is remembered`() {
         val source = readMain("SettingsScreen.kt")
         // Every value the model reads must be a remembered key: dropping one silently
-        // freezes that section, e.g. the FPS toggle would stop updating its check state.
-        assertTrue(source.contains("val settingsModel = remember(uiState, hideReaderAi, fpsOverlayEnabled, settingsItemValues)"))
+        // freezes that section, e.g. a debug toggle would stop updating its check state.
+        val modelKeys = source
+            .substringAfter("val settingsModel = remember(")
+            .substringBefore(") {")
+        for (key in listOf(
+            "uiState",
+            "hideReaderAi",
+            "fpsOverlayEnabled",
+            "debugMarketingThemeEnabled",
+            "settingsItemValues",
+        )) {
+            assertTrue("settings model remember keys are missing $key", modelKeys.contains(key))
+        }
         // The value previews are their own remembered keys: rebuilding them inline would rebuild
         // the whole model on every recomposition. The shared helper remembers the host-owned
         // previews, and the host adds its own entries on top without re-running that helper.

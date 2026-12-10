@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.filterReaderTocEntries
 import com.aryan.reader.shared.ReaderHighlightPalette
 import com.aryan.reader.shared.ReaderLocator
@@ -1196,31 +1197,22 @@ fun SharedReaderHighlightPaletteDialog(
 
 @Composable
 /**
- * Rainbow spectrum swatch that opens the highlight palette editor. The single implementation:
+ * Spectrum swatch that opens the highlight palette editor. The single implementation:
  * the PDF selection overlay, the EPUB library sheets, reader navigation and search chrome all
  * use it, and Android's reader WebView used to keep a byte-identical local copy.
+ *
+ * [readerColorWheelBackground] decides how it is drawn, so an e-ink panel gets an outlined
+ * neutral swatch instead of a rainbow it cannot display.
  */
 fun SharedReaderHighlightPaletteSpectrumButton(
     onClick: () -> Unit,
     size: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier
 ) {
-    val rainbowColors = listOf(
-        Color.Red,
-        Color(0xFFFF7F00),
-        Color.Yellow,
-        Color.Green,
-        Color.Blue,
-        Color(0xFF4B0082),
-        Color(0xFF8B00FF)
-    )
     Box(
         modifier = modifier
             .size(size)
-            .background(
-                brush = Brush.sweepGradient(rainbowColors),
-                shape = CircleShape
-            )
+            .then(readerColorWheelBackground())
             .clickable(onClick = onClick)
     )
 }

@@ -187,6 +187,20 @@ class EpubReaderPreferencesAndAnnotationsTest {
     }
 
     @Test
+    fun `auto scroll advance chapters defaults on and round trips`() {
+        val prefs = TestSharedPreferences()
+        val context = contextWithPrefs(SETTINGS_PREFS_NAME to prefs)
+
+        assertTrue(loadAutoScrollAdvanceChapters(context))
+
+        saveAutoScrollAdvanceChapters(context, false)
+        assertFalse(loadAutoScrollAdvanceChapters(context))
+
+        saveAutoScrollAdvanceChapters(context, true)
+        assertTrue(loadAutoScrollAdvanceChapters(context))
+    }
+
+    @Test
     fun `spread gap rounds trips globally and locally with coercion`() {
         val prefs = TestSharedPreferences()
         val context = contextWithPrefs(SETTINGS_PREFS_NAME to prefs)

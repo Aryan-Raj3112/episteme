@@ -2,7 +2,9 @@ package com.aryan.reader.paginatedreader
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.isSpecified
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class CssParserThemeModeTest {
@@ -26,6 +28,35 @@ class CssParserThemeModeTest {
         assertEquals(Color.Black, style.spanStyle.color)
         assertEquals(Color.White, style.blockStyle.backgroundColor)
         assertEquals(Color.Black, style.blockStyle.borderTop?.color)
+    }
+
+    @Test
+    fun parseIgnoresNegativeLineHeightInsteadOfRejectingTheStyle() {
+        // Broken books ship `line-height: -5`; Compose's ParagraphStyle throws
+        // "lineHeight can't be negative", so a single malformed declaration used to crash the
+        // reader while composing the page. Invalid values must fall back to the inherited
+        // line height like every other invalid CSS declaration.
+        val result = CssParser.parse(
+            cssContent = """
+                p { line-height: -5; }
+                div { line-height: -5px; }
+                section { line-height: 150%; }
+            """.trimIndent(),
+            cssPath = null,
+            baseFontSizeSp = 16f,
+            density = 1f,
+            constraints = Constraints(maxWidth = 400, maxHeight = 800),
+            isDarkTheme = false,
+            adaptThemeColors = false
+        )
+
+        val paragraph = result.rules.byTag.getValue("p").single().style
+        val div = result.rules.byTag.getValue("div").single().style
+        val section = result.rules.byTag.getValue("section").single().style
+
+        assertFalse(paragraph.paragraphStyle.lineHeight.isSpecified)
+        assertFalse(div.paragraphStyle.lineHeight.isSpecified)
+        assertEquals(1.5f, section.paragraphStyle.lineHeight.value, 0f)
     }
 
     @Test

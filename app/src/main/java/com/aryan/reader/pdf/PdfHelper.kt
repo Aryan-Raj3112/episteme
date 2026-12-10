@@ -113,7 +113,10 @@ import com.aryan.reader.shared.pdf.SharedPdfAnnotationComment
 import com.aryan.reader.shared.pdf.pdfCommentChildren
 import com.aryan.reader.shared.pdf.visiblePdfAnnotationComments
 import com.aryan.reader.shared.pdf.withoutPdfCommentThread
+import com.aryan.reader.shared.readerPaletteSwatchColor
+import com.aryan.reader.shared.ui.readerColorWheelBackground
 import com.aryan.reader.shared.ui.SharedReaderNoteAutosave
+import com.aryan.reader.shared.ui.debugMarketingHighlightColorOrNull
 import com.aryan.reader.shared.ui.sharedMobileAnnotationSheetLayout
 import timber.log.Timber
 import java.text.DateFormat
@@ -161,6 +164,14 @@ data class PdfUserHighlight(
         colorArgb?.let { return Color(it) }
         return color.color
     }
+
+    /**
+     * The colour the reader paints. Unlike [resolvedColor], this honours the
+     * debug marketing override, so screenshots can be recoloured while an
+     * export still writes the user's real annotation colours.
+     */
+    fun displayColor(customHighlightColors: Map<PdfHighlightColor, Color> = emptyMap()): Color =
+        debugMarketingHighlightColorOrNull() ?: resolvedColor(customHighlightColors)
 }
 
 internal data class CustomPdfMenuState(
@@ -411,15 +422,12 @@ internal fun PdfSelectionMenuPopup(
                                     })
                         }
                         if (onPaletteClick != null) {
-                            val rainbowColors = listOf(
-                                Color.Red, Color.Magenta, Color.Blue, Color.Cyan, Color.Green, Color.Yellow, Color.Red
-                            )
                             Box(
                                 modifier = Modifier
                                     .padding(horizontal = 4.dp)
                                     .size(28.dp)
                                     .clip(CircleShape)
-                                    .background(Brush.sweepGradient(rainbowColors))
+                                    .then(readerColorWheelBackground())
                                     .clickable { onPaletteClick() },
                                 contentAlignment = Alignment.Center
                             ) {}
@@ -582,7 +590,7 @@ fun PdfHighlightColorRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         PdfHighlightColor.entries.forEach { colorEnum ->
-            val displayColor = customHighlightColors[colorEnum] ?: colorEnum.color
+            val displayColor = readerPaletteSwatchColor(customHighlightColors[colorEnum] ?: colorEnum.color)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -609,15 +617,12 @@ fun PdfHighlightColorRow(
         }
 
         if (onPaletteClick != null) {
-            val rainbowColors = listOf(
-                Color.Red, Color.Magenta, Color.Blue, Color.Cyan, Color.Green, Color.Yellow, Color.Red
-            )
             Box(
                 modifier = Modifier
                     .padding(horizontal = 6.dp)
                     .size(32.dp)
                     .clip(CircleShape)
-                    .background(Brush.sweepGradient(rainbowColors))
+                    .then(readerColorWheelBackground())
                     .clickable { onPaletteClick() },
                 contentAlignment = Alignment.Center
             ) {}
@@ -761,7 +766,7 @@ fun PdfAnnotationBottomSheet(
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 16.dp)
             ) {
-                val displayColor = highlight.resolvedColor(customHighlightColors)
+                val displayColor = highlight.displayColor(customHighlightColors)
 
                 PdfHighlightStyleRow(
                     selectedStyle = highlight.style,

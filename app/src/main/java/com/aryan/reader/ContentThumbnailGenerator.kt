@@ -35,8 +35,8 @@ internal class ContentThumbnailGenerator(context: Context) {
     private val appContext = context.applicationContext
 
     /**
-     * Renders a library thumbnail. [targetHeight] is 600px: list/grid cells max out at ~72dp, so
-     * this stays ~3x on the densest phones while cutting decode/render work and cache size.
+     * Renders a library thumbnail. [targetHeight] is 1200px so the largest 160dp cells stay
+     * sharp at 3x while the player hero and tablets have enough source for their layout.
      */
     suspend fun generate(item: RecentFileItem, targetHeight: Int = DEFAULT_COVER_HEIGHT): Bitmap? = withContext(Dispatchers.IO) {
         val uri = item.uriString?.let(Uri::parse) ?: return@withContext null
@@ -55,7 +55,7 @@ internal class ContentThumbnailGenerator(context: Context) {
             FileType.MD,
             FileType.TXT,
             FileType.DOCX,
-            FileType.DOC -> generateTextPreview(uri, item.type)
+            FileType.DOC -> generateTextPreview(uri, item.type, targetHeight)
             else -> null
         }
     }
@@ -413,7 +413,7 @@ internal class ContentThumbnailGenerator(context: Context) {
     companion object {
         /** Upper bound for the single archived image decoded for a comic cover. */
         private const val MAX_COMIC_COVER_BYTES = 24 * 1024 * 1024
-        private const val DEFAULT_COVER_HEIGHT = 600
+        private const val DEFAULT_COVER_HEIGHT = 1200
         private val COMIC_IMAGE_EXTENSIONS =
             listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".jxl")
         private const val MAX_TEXT_SOURCE_BYTES = 256_000

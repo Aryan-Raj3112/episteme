@@ -227,6 +227,22 @@ class CloudFolderSyncExecutorTest {
     }
 
     @Test
+    fun `pending materialization resumes only on a matching or newer remote`() {
+        val pending = manifest().copy(revision = 4L, nodes = listOf(fileNode("a.pdf")))
+        assertTrue(!canResumeCloudFolderMaterialization(remote = null, pending = pending))
+        assertTrue(!canResumeCloudFolderMaterialization(pending.copy(revision = 3L), pending))
+        assertTrue(canResumeCloudFolderMaterialization(pending, pending))
+        assertTrue(canResumeCloudFolderMaterialization(pending.copy(revision = 5L), pending))
+        // Same revision with different bytes is a rewritten history, not a resume.
+        assertTrue(
+            !canResumeCloudFolderMaterialization(
+                pending.copy(nodes = listOf(fileNode("b.pdf"))),
+                pending,
+            ),
+        )
+    }
+
+    @Test
     fun `gc keeps referenced recent and unknown-timestamp objects`() {
         val oldUnreferenced = CloudFolderStoredObjectRef("id-old", rootId = "r", nodeId = "n", modifiedTimeMillis = 1L)
         val recentUnreferenced = CloudFolderStoredObjectRef("id-new", rootId = "r", nodeId = "n", modifiedTimeMillis = 9_000L)
@@ -234,11 +250,11 @@ class CloudFolderSyncExecutorTest {
         val unknownTime = CloudFolderStoredObjectRef("id-unknown", rootId = "r", nodeId = "n", modifiedTimeMillis = 0L)
         val plan = planSharedCloudFolderGarbageCollection(
             objects = listOf(recentUnreferenced, referenced, unknownTime, oldUnreferenced),
-            referencedDriveFileIds = setOf("id-ref"),
+            referencedObjectIdIds = setOf("id-ref"),
             nowMillis = 10_000L,
             retentionMillis = 5_000L,
         )
-        assertEquals(listOf("id-old"), plan.map { it.objectRef.driveFileId })
+        assertEquals(listOf("id-old"), plan.map { it.objectRef.objectIdId })
     }
 }
 

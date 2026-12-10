@@ -822,15 +822,22 @@ internal fun SharedNativePaginatedPageTurnOverlay(
 class SharedNativeVerticalScrollController {
     private var listState: LazyListState? = null
     private var visibleLocatorProvider: (() -> ReaderLocator?)? = null
+    private var chapterStartItemIndexProvider: ((Int) -> Int?)? = null
 
-    internal fun attach(state: LazyListState, visibleLocatorProvider: () -> ReaderLocator?) {
+    internal fun attach(
+        state: LazyListState,
+        visibleLocatorProvider: () -> ReaderLocator?,
+        chapterStartItemIndexProvider: (Int) -> Int? = { null },
+    ) {
         listState = state
         this.visibleLocatorProvider = visibleLocatorProvider
+        this.chapterStartItemIndexProvider = chapterStartItemIndexProvider
     }
 
     internal fun detach() {
         listState = null
         visibleLocatorProvider = null
+        chapterStartItemIndexProvider = null
     }
 
     /** Reads the currently rendered item synchronously for jump-history capture. */
@@ -849,6 +856,13 @@ class SharedNativeVerticalScrollController {
 
     suspend fun scrollToStart() {
         listState?.scrollToItem(0)
+    }
+
+    /** Jumps to the first rendered item of [chapterIndex], matching Android's chapter-top jump. */
+    suspend fun scrollToChapterStart(chapterIndex: Int) {
+        val state = listState ?: return
+        val itemIndex = chapterStartItemIndexProvider?.invoke(chapterIndex) ?: return
+        state.scrollToItem(itemIndex)
     }
 
     suspend fun scrollToEnd() {
@@ -890,23 +904,29 @@ fun SharedNativeVerticalReader(
     }
     val listState = rememberLazyListState()
     DisposableEffect(verticalScrollController, listState, flowItems) {
-        verticalScrollController?.attach(listState) {
-            // Android parity (EpubReaderScreen.currentNativeVerticalLocator →
-            // locatorForPersistence): the anchor is the FIRST visible text
-            // item — the line at the top of the viewport — never the item at
-            // viewport center. Chapter gaps are skipped so a boundary scroll
-            // anchors to the upcoming chapter's first block instead of the
-            // previous chapter's tail.
-            val info = listState.layoutInfo
-            val itemIndex = info.visibleItemsInfo
-                .sortedBy { it.offset }
-                .firstOrNull { visible ->
-                    flowItems.getOrNull(visible.index)?.kind != SharedNativeVerticalFlowItemKind.CHAPTER_GAP
-                }
-                ?.index
-                ?: listState.firstVisibleItemIndex
-            flowItems.getOrNull(itemIndex)?.toNativeVerticalLocator()
-        }
+        verticalScrollController?.attach(
+            state = listState,
+            visibleLocatorProvider = {
+                // Android parity (EpubReaderScreen.currentNativeVerticalLocator →
+                // locatorForPersistence): the anchor is the FIRST visible text
+                // item — the line at the top of the viewport — never the item at
+                // viewport center. Chapter gaps are skipped so a boundary scroll
+                // anchors to the upcoming chapter's first block instead of the
+                // previous chapter's tail.
+                val info = listState.layoutInfo
+                val itemIndex = info.visibleItemsInfo
+                    .sortedBy { it.offset }
+                    .firstOrNull { visible ->
+                        flowItems.getOrNull(visible.index)?.kind != SharedNativeVerticalFlowItemKind.CHAPTER_GAP
+                    }
+                    ?.index
+                    ?: listState.firstVisibleItemIndex
+                flowItems.getOrNull(itemIndex)?.toNativeVerticalLocator()
+            },
+            chapterStartItemIndexProvider = { chapterIndex ->
+                flowItems.sharedNativeVerticalItemIndexForChapterStart(chapterIndex)
+            },
+        )
         onDispose { verticalScrollController?.detach() }
     }
     var activeSelection by remember(renderPlan.navigationTarget.requestId) {

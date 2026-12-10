@@ -18,7 +18,9 @@ internal const val SharedBookLoadCacheSchemaVersion = 1
 // parity), so cached chapters without CSS-styled blocks must rebuild.
 // 15 -> 16: publication text-transform (uppercase/lowercase/capitalize) applies at parse
 // (Android benchmark parity), so cached block text must rebuild.
-internal const val SharedBookLoadCacheProcessingVersion = 16
+// 16 -> 17: office documents (DOCX/DOC/ODT) now chapter and TOC from the shared document
+// outline instead of one chapter per heading, so cached chapter lists must rebuild.
+internal const val SharedBookLoadCacheProcessingVersion = 17
 
 enum class SharedBookLoadSemanticMode {
     FULL,

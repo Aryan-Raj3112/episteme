@@ -395,13 +395,7 @@ class MainViewModelTest {
         val uriString = "content://books/one"
         val uri = mockUri(uriString)
         val locator = Locator(chapterIndex = 5, blockIndex = 77, charOffset = 14)
-        coEvery { anyConstructed<RecentFilesRepository>().getFileByUri(uriString) } returns RecentFileItem(
-            bookId = "book-1",
-            uriString = uriString,
-            type = FileType.EPUB,
-            displayName = "One.epub",
-            timestamp = 1L
-        )
+        coEvery { anyConstructed<RecentFilesRepository>().getBookIdByUri(uriString) } returns "book-1"
         coEvery {
             anyConstructed<RecentFilesRepository>().updateEpubReadingPosition(any(), any(), any(), any())
         } returns true

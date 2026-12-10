@@ -2,6 +2,8 @@ package com.aryan.reader.paginatedreader
 
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -243,5 +245,29 @@ class SharedPaginatorTest {
         assertEquals(first.withReaderExpectedHeight(0), pages[0].content.single().withReaderExpectedHeight(0))
         // The whole block was pushed instead of its oversized fragment.
         assertEquals(splittable.withReaderExpectedHeight(0), pages[1].content.single().withReaderExpectedHeight(0))
+    }
+
+    @Test
+    fun chapterOpeningKeepsItsTopMarginButABrokenPageStartsFlush() = kotlinx.coroutines.test.runTest {
+        // A chapter's first page is the top of a new document, so the browser paints the first
+        // block's top margin (Exhalation's copyright page opens with a 10% pad); a page the
+        // paginator broke in the middle of a chapter starts flush, as a browser does.
+        val topPadded = ParagraphBlock(
+            AnnotatedString("four"),
+            style = BlockStyle(margin = BoxBorders(top = 30.dp)),
+            blockIndex = 1
+        )
+        val filler = ParagraphBlock(AnnotatedString("four"), blockIndex = 2)
+        val startsNextPage = ParagraphBlock(AnnotatedString("four"), blockIndex = 3)
+
+        val pages = paginateReaderBlocks(listOf(topPadded, filler, startsNextPage), 100, provider, Density(1f))
+
+        assertEquals(2, pages.size)
+        assertEquals(listOf(1), pages[0].content.map(ContentBlock::blockIndex))
+        // The opening gap is painted and reserved: the 30dp margin plus the 40px paragraph.
+        assertEquals(30f, pages[0].content.single().style.margin.top.value)
+        assertEquals(70, pages[0].content.single().expectedHeight)
+        assertEquals(listOf(2, 3), pages[1].content.map(ContentBlock::blockIndex))
+        assertEquals(0f, pages[1].content.first().style.margin.top.value)
     }
 }

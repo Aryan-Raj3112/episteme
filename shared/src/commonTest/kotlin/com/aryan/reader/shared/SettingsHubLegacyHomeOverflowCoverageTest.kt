@@ -40,6 +40,8 @@ class SettingsHubLegacyHomeOverflowCoverageTest {
             includeDiagnosticLogExport = true,
             includeFpsOverlayToggle = true,
             fpsOverlayEnabled = true,
+            includeDebugMarketingThemeToggle = true,
+            debugMarketingThemeEnabled = true,
             syncAvailable = true,
             isSignedIn = true,
         )
@@ -76,6 +78,27 @@ class SettingsHubLegacyHomeOverflowCoverageTest {
         assertTrue(
             SharedSettingsAction.FPS_OVERLAY !in release,
             "The FPS overlay is a debug diagnostic and must not ship in release builds",
+        )
+    }
+
+    @Test
+    fun `marketing theme toggle reports its current state and is debug only`() {
+        val enabled = debugHub().page(SharedSettingsDestination.HELP_ABOUT)
+            .items
+            .single { it.action == SharedSettingsAction.DEBUG_MARKETING_THEME }
+        assertEquals(true, enabled.checked)
+
+        val release = sharedSettingsHubModel(
+            SharedSettingsHubInput(
+                platform = SharedSettingsPlatform.ANDROID,
+                isDebugBuild = false,
+                includeDebugMarketingThemeToggle = true,
+                debugMarketingThemeEnabled = true,
+            )
+        ).page(SharedSettingsDestination.HELP_ABOUT).items.mapNotNull { it.action }
+        assertTrue(
+            SharedSettingsAction.DEBUG_MARKETING_THEME !in release,
+            "The marketing theme override is debug-only and must not ship in release builds",
         )
     }
 

@@ -1,5 +1,6 @@
 package com.aryan.reader.shared.reader
 
+import com.aryan.reader.shared.eInkHighlightCssColor
 import com.aryan.reader.paginatedreader.SemanticBlock
 import com.aryan.reader.paginatedreader.SemanticFlexContainer
 import com.aryan.reader.paginatedreader.SemanticHeader
@@ -16,7 +17,9 @@ import com.aryan.reader.paginatedreader.BorderStyle
 import com.aryan.reader.paginatedreader.CssStyle
 import com.aryan.reader.paginatedreader.isReaderMissingFigure
 import com.aryan.reader.shared.ReaderTexture
+import com.aryan.reader.shared.ui.debugMarketingReaderLinkColorOrNull
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.isSpecified
 import kotlin.math.abs
@@ -585,6 +588,15 @@ internal fun Long.toCssColor(): String {
 internal fun readerLinkCssColors(backgroundArgb: Long, textArgb: Long, darkMode: Boolean): ReaderLinkCssColors {
     val backgroundLuminance = backgroundArgb.relativeLuminance()
     val textLuminance = textArgb.relativeLuminance()
+    val alpha = if (backgroundLuminance < 0.45f) 0.24f else 0.16f
+    debugMarketingReaderLinkColorOrNull()?.let { forced ->
+        val argb = forced.toArgb().toLong() and 0xFFFFFFFFL
+        return ReaderLinkCssColors(
+            color = argb.toCssColor(),
+            decoration = argb.toCssColor(),
+            background = argb.toCssRgba(alpha)
+        )
+    }
     val candidates = if (darkMode || backgroundLuminance < 0.45f) {
         listOf(0xFF7DD3FCL, 0xFF5EEAD4L, 0xFFA5B4FCL, 0xFFFDE68AL, 0xFFFFFFFFL)
     } else {
@@ -593,7 +605,6 @@ internal fun readerLinkCssColors(backgroundArgb: Long, textArgb: Long, darkMode:
     val linkColor = candidates.firstOrNull {
         it.contrastRatio(backgroundArgb) >= 4.5f && abs(it.relativeLuminance() - textLuminance) >= 0.08f
     } ?: candidates.maxByOrNull { it.contrastRatio(backgroundArgb) } ?: if (darkMode) 0xFF7DD3FCL else 0xFF005FCCL
-    val alpha = if (backgroundLuminance < 0.45f) 0.24f else 0.16f
     return ReaderLinkCssColors(
         color = linkColor.toCssColor(),
         decoration = linkColor.toCssColor(),
@@ -642,22 +653,41 @@ internal data class ReaderDocumentAppearanceCss(
     val linkColors: ReaderLinkCssColors,
     val highlight: String,
     val colorScheme: String,
-    val textureOverlayCss: String
+    val textureOverlayCss: String,
+    /** True when the document paints for an e-ink panel; drives the `reader-eink` rules. */
+    val eInk: Boolean = false
 )
 
-internal fun ReaderSettings.toDocumentAppearanceCss(textureDataUri: String?): ReaderDocumentAppearanceCss {
+internal fun ReaderSettings.toDocumentAppearanceCss(
+    textureDataUri: String?,
+    eInk: Boolean = false
+): ReaderDocumentAppearanceCss {
     val bgArgb = backgroundColorArgb ?: if (darkMode) 0xFF171A17L else 0xFFFFFCF5L
     val fgArgb = textColorArgb ?: if (darkMode) 0xFFE7E3D8L else 0xFF24231FL
     return ReaderDocumentAppearanceCss(
         background = bgArgb.toCssColor(),
         foreground = fgArgb.toCssColor(),
         linkColors = readerLinkCssColors(bgArgb, fgArgb, darkMode),
-        highlight = if (darkMode) "#675A00" else "#FFE36E",
+        // A saturated highlight is a mid-tone on a 16-level panel: it dithers, greys the
+        // text sitting in it, and leaves ghosting. Ink mode uses a flat level a step away
+        // from the page, and the document CSS adds a dotted underline so the mark does not
+        // depend on the fill reading as a colour.
+        highlight = when {
+            eInk -> eInkHighlightCssColor(darkMode)
+            darkMode -> "#675A00"
+            else -> "#FFE36E"
+        },
         colorScheme = if (darkMode) "dark" else "light",
-        textureOverlayCss = textureId
-            ?.takeIf { textureAlpha > 0.01f }
-            ?.toTextureOverlayCss(textureAlpha, darkMode, textureDataUri)
-            .orEmpty()
+        // A texture overlay is extra dithering and ghosting on this panel, not paper feel.
+        textureOverlayCss = if (eInk) {
+            ""
+        } else {
+            textureId
+                ?.takeIf { textureAlpha > 0.01f }
+                ?.toTextureOverlayCss(textureAlpha, darkMode, textureDataUri)
+                .orEmpty()
+        },
+        eInk = eInk
     )
 }
 

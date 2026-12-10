@@ -7,6 +7,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.text.style.TextAlign
@@ -17,6 +18,7 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
+import com.aryan.reader.shared.reader.ReaderTypographyLayer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -47,17 +49,21 @@ class ContentStylingPoliciesTest {
     @Test
     fun paragraphAndFontPoliciesMatchAndroidPrecedence() {
         val paragraph = resolveReaderParagraphStyle(
-            baseTextStyle = TextStyle(lineHeight = 20.sp),
+            // What the parser hands over: the base style is Episteme's fallback (20sp),
+            // and the book's own 12sp arrives as the recorded ratio beside the merged style.
+            baseTextStyle = TextStyle(fontSize = 10.sp, lineHeight = 20.sp),
             cssStyle = CssStyle(
+                fontSize = 10.sp,
                 paragraphStyle = ParagraphStyle(
                     textAlign = TextAlign.Justify,
                     textDirection = TextDirection.Unspecified,
                     lineHeight = 12.sp
                 ),
-                hyphens = "auto"
+                hyphens = "auto",
+                blockStyle = BlockStyle(publicationLineHeight = 12.sp)
             ),
             isParagraph = true,
-            userTextAlign = null
+            typography = ReaderParagraphTypography()
         )
         assertEquals(TextAlign.Left, paragraph.textAlign)
         assertEquals(TextDirection.ContentOrLtr, paragraph.textDirection)
@@ -77,8 +83,7 @@ class ContentStylingPoliciesTest {
                 hyphens = "auto"
             ),
             isParagraph = true,
-            userTextAlign = null,
-            honorUserLineHeight = true
+            typography = ReaderParagraphTypography(forcesLineHeight = true, lineHeight = 20.sp)
         )
         assertEquals(20.sp, overriddenParagraph.lineHeight)
 
@@ -90,6 +95,68 @@ class ContentStylingPoliciesTest {
         assertEquals(BaselineShift.Superscript, readerBaselineShift("sup"))
         assertEquals(null, readerBaselineShift("span"))
     }
+
+    @Test
+    fun thePublicationLeadingSurvivesAFontSizeChange() {
+        // The parser runs at the reader's live size, so a block's own size is the size it is
+        // read at; the reader base leading is Episteme's fallback, not the book's.
+        val readerBase = TextStyle(fontSize = 24.sp, lineHeight = 24.sp * 1.45f)
+        fun paragraphOf(size: TextUnit, declared: TextUnit?, inherited: TextUnit = TextUnit.Unspecified) =
+            CssStyle(
+                fontSize = size,
+                paragraphStyle = ParagraphStyle(lineHeight = declared ?: TextUnit.Unspecified)
+            ).withPublicationLineHeight(inheritedLineHeight = inherited, fontSize = size)
+
+        // The book's own 1.5 sets the leading, at the size the block is actually read at —
+        // not the reader's 1.45 base, which is what used to squash the lines.
+        assertEquals(
+            24.sp * 1.5f,
+            resolveReaderParagraphStyle(
+                baseTextStyle = readerBase,
+                cssStyle = paragraphOf(size = 24.sp, declared = 1.5.em),
+                isParagraph = true,
+                typography = ReaderParagraphTypography()
+            ).lineHeight
+        )
+
+        // A heading's own `line-height: 1.2` is a ratio to the heading, so a 64.8sp heading
+        // gets 77.8sp lines — not 1.2 of the body size, which would collide its wraps.
+        assertEquals(
+            64.8.sp * 1.2f,
+            resolveReaderParagraphStyle(
+                baseTextStyle = readerBase.copy(lineHeight = 120.sp),
+                cssStyle = paragraphOf(size = 64.8.sp, declared = 1.2.em, inherited = 1.5.em),
+                isParagraph = false,
+                typography = ReaderParagraphTypography(headingScale = 2.7f)
+            ).lineHeight
+        )
+
+        // A block that declares nothing inherits the body's ratio, as CSS does.
+        assertEquals(
+            24.sp * 1.5f,
+            resolveReaderParagraphStyle(
+                baseTextStyle = readerBase,
+                cssStyle = paragraphOf(size = 24.sp, declared = null, inherited = 1.5.em),
+                isParagraph = true,
+                typography = ReaderParagraphTypography()
+            ).lineHeight
+        )
+
+        // A book that declares no line-height at all still gets the reader's leading, rather
+        // than collapsing onto the empty value the CSS merge would hand over.
+        val untouched = CssStyle(fontSize = 18.sp)
+            .withPublicationLineHeight(inheritedLineHeight = TextUnit.Unspecified, fontSize = 18.sp)
+        assertEquals(
+            24.sp * 1.45f,
+            resolveReaderParagraphStyle(
+                baseTextStyle = readerBase,
+                cssStyle = untouched,
+                isParagraph = true,
+                typography = ReaderParagraphTypography()
+            ).lineHeight
+        )
+    }
+
 
     @Test
     fun mathSvgPolicyPreservesAndroidTransformationOrderAndMathJaxBypass() {

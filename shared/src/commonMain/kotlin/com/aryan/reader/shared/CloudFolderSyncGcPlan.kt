@@ -5,13 +5,13 @@ package com.aryan.reader.shared
  *
  * Android is the absolute benchmark and is NOT changed. Direct port of
  * app/src/main/java/com/aryan/reader/data/CloudFolderSyncGc.kt:24-44 (plus
- * its `CloudFolderDriveObjectRef`/`CloudFolderGarbageCandidate` shapes) so
- * the iOS executor deletes exactly the objects Android would: unreferenced
- * IDs with a known Drive timestamp older than the retention window, in
- * deterministic order. Unknown timestamps are retained conservatively.
+ * its object-ref/candidate shapes) so the iOS executor applies exactly the
+ * same policy Android does: unreferenced IDs with a known timestamp older
+ * than the retention window, in deterministic order. Unknown timestamps are
+ * retained conservatively.
  */
 data class CloudFolderStoredObjectRef(
-    val driveFileId: String,
+    val objectIdId: String,
     val name: String = "",
     val rootId: String = "",
     val nodeId: String = "",
@@ -29,7 +29,7 @@ const val SHARED_CLOUD_FOLDER_GC_RETENTION_MILLIS = 30L * 24L * 60L * 60L * 1_00
 
 fun planSharedCloudFolderGarbageCollection(
     objects: Collection<CloudFolderStoredObjectRef>,
-    referencedDriveFileIds: Set<String>,
+    referencedObjectIdIds: Set<String>,
     nowMillis: Long,
     retentionMillis: Long = SHARED_CLOUD_FOLDER_GC_RETENTION_MILLIS,
 ): List<CloudFolderGarbageCandidate> {
@@ -37,14 +37,14 @@ fun planSharedCloudFolderGarbageCollection(
     require(retentionMillis >= 0L) { "GC retention must not be negative" }
     val cutoff = (nowMillis - retentionMillis).coerceAtLeast(0L)
     return objects.asSequence()
-        .filter { it.driveFileId.isNotBlank() && it.driveFileId !in referencedDriveFileIds }
+        .filter { it.objectIdId.isNotBlank() && it.objectIdId !in referencedObjectIdIds }
         .filter { it.modifiedTimeMillis > 0L && it.modifiedTimeMillis <= cutoff }
         .map(::CloudFolderGarbageCandidate)
         .sortedWith(
             compareBy<CloudFolderGarbageCandidate> { it.objectRef.rootId }
                 .thenBy { it.objectRef.nodeId }
                 .thenBy { it.objectRef.revision }
-                .thenBy { it.objectRef.driveFileId },
+                .thenBy { it.objectRef.objectIdId },
         )
         .toList()
 }

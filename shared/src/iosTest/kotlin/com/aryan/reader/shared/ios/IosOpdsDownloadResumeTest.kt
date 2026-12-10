@@ -10,8 +10,11 @@ import kotlinx.cinterop.pin
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.test.runTest
 import platform.Foundation.NSData
+import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSURL
+import platform.Foundation.NSUserDomainMask
 import platform.Foundation.NSMutableData
 import platform.Foundation.dataWithContentsOfFile
 import platform.Foundation.dataWithLength
@@ -80,6 +83,87 @@ class IosOpdsDownloadResumeTest {
         assertEquals("bytes=1024-", client.calls[1].headers["Range"])
         assertEquals("\"v1\"", client.calls[1].headers["If-Range"])
         assertEquals(1, delays.size)
+    }
+
+    @Test
+    fun followsCatalogMetaRefreshWithRefererBeforeSavingBook() = runTest {
+        val interstitial = """
+            <!DOCTYPE html><html><head>
+            <meta http-equiv="refresh" content="0; url=resume-test.epub?download-token=abc" />
+            </head><body>Your download has started.</body></html>
+        """.trimIndent().encodeToByteArray()
+        val client = ScriptedDownloadClient(
+            listOf(
+                ScriptedDownloadClient.Step(
+                    status = 200,
+                    headers = mapOf(
+                        "Content-Type" to "application/xhtml+xml; charset=utf-8",
+                        "Content-Length" to interstitial.size.toString(),
+                    ),
+                    chunks = listOf(interstitial),
+                ),
+                ScriptedDownloadClient.Step(
+                    status = 200,
+                    headers = mapOf("Content-Length" to payload.size.toString()),
+                    chunks = listOf(payload),
+                ),
+            )
+        )
+        val repository = IosOpdsRepository(httpClient = client, retrySleep = {})
+
+        val result = repository.downloadBook(entry, acquisition, null, null)
+
+        assertTrue(result.isSuccess, "meta refresh should succeed, got ${result.exceptionOrNull()}")
+        val book = result.getOrThrow().book
+        try {
+            assertContentEquals(payload, readFile(book.path))
+        } finally {
+            NSFileManager.defaultManager.removeItemAtPath(book.path, error = null)
+        }
+        assertEquals(2, client.calls.size)
+        assertEquals(
+            "https://example.com/books/resume-test.epub?download-token=abc",
+            client.calls[1].url,
+        )
+        assertEquals("https://example.com/books/resume-test.epub", client.calls[1].headers["Referer"])
+        assertEquals("identity", client.calls[1].headers["Accept-Encoding"])
+    }
+
+    @Test
+    fun choosesUniqueNameWhenOnlyCaseDiffers() = runTest {
+        val documents = NSFileManager.defaultManager
+            .URLsForDirectory(NSDocumentDirectory, NSUserDomainMask)
+            .first() as NSURL
+        val collision = documents.URLByAppendingPathComponent("resume_test_book.epub")!!
+        NSFileManager.defaultManager.removeItemAtPath(collision.path!!, error = null)
+        assertTrue(
+            NSFileManager.defaultManager.createFileAtPath(
+                collision.path!!,
+                contents = NSData(),
+                attributes = null,
+            )
+        )
+        val client = ScriptedDownloadClient(
+            listOf(
+                ScriptedDownloadClient.Step(
+                    status = 200,
+                    headers = mapOf("Content-Length" to payload.size.toString()),
+                    chunks = listOf(payload),
+                )
+            )
+        )
+        val repository = IosOpdsRepository(httpClient = client, retrySleep = {})
+
+        val result = repository.downloadBook(entry, acquisition, null, null)
+
+        val book = result.getOrThrow().book
+        try {
+            assertTrue(book.path.endsWith("Resume_Test_Book_1.epub"), "unexpected path: ${book.path}")
+            assertContentEquals(payload, readFile(book.path))
+        } finally {
+            NSFileManager.defaultManager.removeItemAtPath(book.path, error = null)
+            NSFileManager.defaultManager.removeItemAtPath(collision.path!!, error = null)
+        }
     }
 
     @Test

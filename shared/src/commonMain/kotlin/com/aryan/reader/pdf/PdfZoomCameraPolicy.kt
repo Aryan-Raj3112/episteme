@@ -5,6 +5,43 @@ import androidx.compose.ui.geometry.Rect
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/**
+ * Inverse of the per-page pagination camera: screen (pointer) space -> page
+ * content space.
+ *
+ * The page is drawn inside a graphicsLayer that scales around the canvas
+ * centre and then translates by [cameraOffset]; [pageCentering] removes the
+ * letterboxing between the canvas and the rendered bitmap. Read the camera at
+ * call time: the ink detector deliberately survives camera changes without
+ * restarting, so a cached copy maps every new stroke through the old zoom.
+ */
+fun pdfPageScreenToContentPoint(
+    screen: Offset,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    pageCentering: Offset,
+    cameraScale: Float,
+    cameraOffset: Offset,
+): Offset {
+    val scale = cameraScale.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val screenCenter = Offset(canvasWidth / 2f, canvasHeight / 2f)
+    return ((screen - cameraOffset - screenCenter) / scale) + screenCenter - pageCentering
+}
+
+/** Forward transform matching [pdfPageScreenToContentPoint]. */
+fun pdfPageContentToScreenPoint(
+    content: Offset,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    pageCentering: Offset,
+    cameraScale: Float,
+    cameraOffset: Offset,
+): Offset {
+    val scale = cameraScale.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val screenCenter = Offset(canvasWidth / 2f, canvasHeight / 2f)
+    return ((content + pageCentering - screenCenter) * scale) + screenCenter + cameraOffset
+}
+
 fun clampPdfSpreadCameraOffset(
     scale: Float,
     offset: Offset,

@@ -87,6 +87,7 @@ enum class SharedSettingsAction {
     TEST_SPEECH_BUBBLE_DETECTION,
     EXPORT_LOGS,
     FPS_OVERLAY,
+    DEBUG_MARKETING_THEME,
     HELP_FEEDBACK,
     SUPPORT,
     ABOUT
@@ -355,6 +356,23 @@ private val PER_BOOK_OVERRIDE_NOTE = SharedSettingsItemModel(
     kind = SharedSettingsItemKind.INFO
 )
 
+
+/**
+ * Shown above the theme controls while an e-ink display profile owns the page, so the
+ * hidden texture controls read as a rule rather than a bug.
+ */
+internal val eInkTextureNote = SharedSettingsItemModel(
+    id = SharedSettingsAction.LOCAL_OVERRIDE_NOTE.name + "_eink",
+    action = SharedSettingsAction.LOCAL_OVERRIDE_NOTE,
+    title = t("eink_display_title", "E-ink display"),
+    summary = t(
+        "eink_texture_note",
+        "Textured themes and texture strength are hidden, and page colours are drawn in " +
+            "grey. Your saved theme is kept as-is."
+    ),
+    kind = SharedSettingsItemKind.INFO
+)
+
 data class SharedSettingsHubInput(
     val platform: SharedSettingsPlatform,
     val featurePolicy: SharedFeaturePolicy = SharedFeaturePolicy.Standard,
@@ -398,6 +416,9 @@ data class SharedSettingsHubInput(
     /** Exposes the debug FPS meter toggle. Both hosts ship a global overlay. */
     val includeFpsOverlayToggle: Boolean = false,
     val fpsOverlayEnabled: Boolean = false,
+    /** Exposes the debug-only marketing screenshot theme override. */
+    val includeDebugMarketingThemeToggle: Boolean = false,
+    val debugMarketingThemeEnabled: Boolean = false,
     val supportProjectAvailable: Boolean = true,
     val isTabsEnabled: Boolean = true,
     val isSyncEnabled: Boolean = false,
@@ -774,7 +795,7 @@ private fun SharedSettingsHubInput.syncAndAccountCategory(): SharedSettingsCateg
                 item(
                     action = SharedSettingsAction.FOLDER_SYNC,
                     title = t("folder_sync_title", "Folder backup and sync"),
-                    summary = t("folder_sync_summary", "Choose which local folders back up to Drive"),
+                    summary = t("folder_sync_summary", "Choose which local folders sync to your cloud"),
                     kind = SharedSettingsItemKind.CONTROL,
                     keywords = listOf("folder", "drive", "backup")
                 )
@@ -980,6 +1001,21 @@ private fun SharedSettingsHubInput.helpAndAboutCategory(): SharedSettingsCategor
                         summary = t("fps_overlay_summary", "Draw a frame-rate meter over the app"),
                         kind = SharedSettingsItemKind.TOGGLE,
                         checked = fpsOverlayEnabled
+                    )
+                )
+            }
+            if (includeDebugMarketingThemeToggle) {
+                add(
+                    item(
+                        action = SharedSettingsAction.DEBUG_MARKETING_THEME,
+                        title = t("debug_marketing_theme_title", "Marketing theme (Night Shift)"),
+                        summary = t(
+                            "debug_marketing_theme_summary",
+                            "Force the Night Shift palette across the app, both reader themes, highlights and links. Debug builds only."
+                        ),
+                        kind = SharedSettingsItemKind.TOGGLE,
+                        checked = debugMarketingThemeEnabled,
+                        keywords = listOf("screenshot", "marketing", "theme", "palette", "highlight", "link", "debug")
                     )
                 )
             }

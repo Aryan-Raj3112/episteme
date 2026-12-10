@@ -107,6 +107,68 @@ data class MobileEpubTocEntry(
     val depth: Int
 )
 
+/**
+ * Class names publishers use on a section that belongs in the reading order but
+ * not in the table of contents. Without honouring them the drawer shows the row
+ * as a gap: an entry that navigates nowhere the reader asked to go.
+ */
+val mobileEpubUnlistedChapterClasses: Set<String> = setOf(
+    "unlisted",
+    "hidden",
+    "notintoc",
+    "not-in-toc",
+    "exclude-from-toc",
+    "excluded-from-toc"
+)
+
+/**
+ * Drops the TOC rows that point at chapters the book keeps out of the TOC
+ * ([hiddenChapterPaths] are the `isInToc == false` chapters).
+ *
+ * Removing a row must not strand its children: a surviving row's depth is
+ * re-based on the nearest surviving ancestor, so `H2` under a hidden `H1`
+ * becomes a top-level row instead of an orphan indented into nothing.
+ * Aliases of a hidden chapter that the book still lists are kept, because the
+ * chapter itself is readable — only its TOC flag says otherwise.
+ */
+/**
+ * Whether a spine document is *unlisted*: it keeps its place in the reading order but the
+ * publisher left it out of the table of contents.
+ *
+ * Only the document's own landmark heading is consulted — the first `h1`..`h6` — because that
+ * is where a book declares what a section is. Without this the drawer shows such a section as an
+ * unlabelled gap: a row for a front-matter crumb nobody asked to browse.
+ */
+internal fun String.isMobileEpubUnlistedSection(): Boolean {
+    val heading = parseSharedXmlDocumentFragment(this)
+        ?.descendants()
+        ?.firstOrNull { it.localName in MobileEpubHeadingElementNames }
+        ?: return false
+    return heading.attribute("class")
+        .orEmpty()
+        .split(SharedReaderClassSplitRegex)
+        .any { it.lowercase() in mobileEpubUnlistedChapterClasses }
+}
+
+private val MobileEpubHeadingElementNames = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+
+fun filteredMobileEpubTocRows(
+    entries: List<MobileEpubTocEntry>,
+    hiddenChapterPaths: Set<String>
+): List<MobileEpubTocEntry> {
+    if (entries.isEmpty() || hiddenChapterPaths.isEmpty()) return entries
+    val survivors = entries.filter { it.absolutePath !in hiddenChapterPaths }
+    if (survivors.size == entries.size) return entries
+
+    val depthStack = mutableListOf<Int>()
+    return survivors.map { entry ->
+        while (depthStack.isNotEmpty() && depthStack.last() >= entry.depth) depthStack.removeAt(depthStack.lastIndex)
+        val depth = depthStack.size
+        depthStack.add(entry.depth)
+        if (entry.depth == depth) entry else entry.copy(depth = depth)
+    }
+}
+
 data class MobileEpubLogicalSectionRange<T>(
     val entry: T,
     val startChildIndex: Int,
@@ -268,9 +330,17 @@ fun <T> mobileEpubLogicalSectionRanges(
             ?.let { entry to it }
     }.sortedBy { it.second }
     if (starts.size < 2 || starts.map { it.second }.distinct().size < 2) return emptyList()
-    return starts.mapIndexedNotNull { index, (entry, startIndex) ->
+    val ranges = starts.mapIndexedNotNull { index, (entry, startIndex) ->
         val endIndex = starts.getOrNull(index + 1)?.second ?: bodyChildCount
+        // An entry whose anchor shares a child with a later entry owns no children and is not a
+        // section; the collision winner that follows it opens the document instead.
         if (startIndex >= endIndex) null else MobileEpubLogicalSectionRange(entry, startIndex, endIndex, index)
+    }
+    // The document opening (title, imprint, a chapter heading that carries no id) precedes the
+    // first anchor and belongs to the first section: leaving it out silently removed the start of
+    // the book from every split file.
+    return ranges.mapIndexed { index, range ->
+        if (index == 0) range.copy(startChildIndex = 0) else range
     }
 }
 
@@ -663,7 +733,11 @@ data class MobileEpubManifestItem(
 // 4 -> 5: `EpubBook` gained `mediaOverlays`. The extracted-book cache is the whole `EpubBook`, and
 // a copy written by 4 has no overlay index field, so a narrated book would open mute until its
 // cache happened to be rewritten. Bumping the version is what makes the index appear immediately.
-const val MOBILE_EPUB_EXTRACTION_CACHE_VERSION = 6
+// 6 -> 7: split-document TOC rows are remapped to the section that holds them (a row whose
+// document was split used to keep the original path and find no chapter, so its tap did nothing)
+// and the first section now keeps the document opening. Books extracted by 6 keep the orphaned
+// rows and the dropped opening until they are re-extracted, so re-extract them once.
+const val MOBILE_EPUB_EXTRACTION_CACHE_VERSION = 7
 
 @Serializable
 data class MobileEpubExtractionCacheManifest(

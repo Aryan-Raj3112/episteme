@@ -1115,7 +1115,12 @@ object CssParser {
                             }
                             else -> parseCssDimensionToTextUnit(trimmedValue, containerWidthPx, density)
                         }
-                        if (lineHeight != TextUnit.Unspecified) {
+                        // CSS only allows non-negative line-heights. Broken books still ship
+                        // `line-height: -5`, and Compose rejects the resulting ParagraphStyle
+                        // ("lineHeight can't be negative") during composition. Treat the
+                        // declaration like any other invalid value: ignore it and keep the
+                        // inherited line height.
+                        if (lineHeight.isSpecified && lineHeight.value >= 0f) {
                             paragraphStyle = paragraphStyle.copy(lineHeight = lineHeight)
                         }
                     }
@@ -1123,8 +1128,12 @@ object CssParser {
                         val tokens = value.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
                         val isHanging = "hanging" in tokens
                         val lengthToken = tokens.firstOrNull { it != "hanging" && it != "each-line" }
+                        // A percentage indent is a share of the containing block's width,
+                        // not of the font size: InDesign exports `text-indent: 5.3%`, and
+                        // resolving that against the font gave a sub-pixel indent that
+                        // vanished. `em` stays font-relative either way.
                         val indentValue = lengthToken
-                            ?.let { parseCssDimensionToTextUnit(it, containerWidthPx, density, baseFontSizeSp) }
+                            ?.let { parseCssDimensionToTextUnit(it, containerWidthPx, density) }
                             ?: TextUnit.Unspecified
                         if (indentValue != TextUnit.Unspecified) {
                             paragraphStyle = paragraphStyle.copy(

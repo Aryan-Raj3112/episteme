@@ -102,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.aryan.reader.shared.BuiltInReaderThemes
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.CustomFontItem
 import com.aryan.reader.shared.ReaderTheme
 import com.aryan.reader.shared.ReaderFont
@@ -691,7 +692,12 @@ internal fun SharedMobileEpubThemeSheet(
 ) {
     val allThemes = BuiltInReaderThemes + customReaderThemes
     val selectedTheme = allThemes.firstOrNull { it.id == settings.themeId }
-    var selectedTab by remember(settings.themeId) { mutableIntStateOf(if (selectedTheme?.textureId != null) 1 else 0) }
+    // On an e-ink panel every theme is painted solid and the texture slider has nothing to
+    // act on, so the Textured tab is not offered rather than silently ignored.
+    val eInk = LocalEInkDisplay.current.enabled
+    var selectedTab by remember(settings.themeId, eInk) {
+        mutableIntStateOf(if (!eInk && selectedTheme?.textureId != null) 1 else 0)
+    }
     var editingTheme by remember { mutableStateOf<ReaderTheme?>(null) }
     var showBuilder by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
@@ -726,7 +732,9 @@ internal fun SharedMobileEpubThemeSheet(
             Spacer(Modifier.height(8.dp))
             TabRow(selectedTabIndex = selectedTab, containerColor = Color.Transparent, divider = {}) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }) { Text(readerString("theme_solid_colors", "Solid Colors"), modifier = Modifier.padding(12.dp)) }
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }) { Text(readerString("theme_textured", "Textured"), modifier = Modifier.padding(12.dp)) }
+                if (!eInk) {
+                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }) { Text(readerString("theme_textured", "Textured"), modifier = Modifier.padding(12.dp)) }
+                }
             }
             Spacer(Modifier.height(16.dp))
             if (selectedTab == 1) {

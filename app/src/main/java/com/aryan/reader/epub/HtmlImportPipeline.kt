@@ -21,20 +21,111 @@ private val blockTagsWithAlign = listOf(
 )
 
 /**
- * The sanitizer for HTML imports. `align` is allowlisted only on block elements:
- * `style` stays forbidden, so document fonts and colours can never leak into the
- * reader's own typography — only the alignment survives.
+ * The safelist every HTML import is cleaned with (HTML, DOCX, Markdown, Text).
+ *
+ * `align` is allowlisted only on block elements, `text-indent: 0` survives as
+ * [htmlImportNoIndentAttribute], and `style` stays forbidden, so document fonts and
+ * colours can never leak into the reader's own typography. `role` survives on the note
+ * elements the readers classify footnote links by: Markdown footnotes are rendered
+ * already marked, and [retainNoteRoleAttributes] derives the marker from `epub:type`
+ * for imported EPUB chapters, whose footnote resolver reads both clues.
  */
 internal fun buildHtmlImportSafelist(): Safelist {
     val safelist = Safelist.relaxed()
         .addTags("article", "aside", "details", "div", "figcaption", "figure", "footer", "header", "main", "section", "summary")
         .addAttributes(":all", "class", "dir", "id", "lang", "title")
         .addAttributes("a", "name", "target")
-        .addProtocols("a", "href", "http", "https", "mailto", "tel", "#")
+        // Chapters are parsed against [HTML_IMPORT_BASE_URI], so book-relative link targets
+        // ("chapter.xhtml#note", "../notes.xhtml#fn1") resolve to the file scheme; without it
+        // every in-book link would survive without its href.
+        .addProtocols("a", "href", "http", "https", "mailto", "tel", "file", "#")
         .addProtocols("img", "src", "http", "https", "data", "file", "content")
-    blockTagsWithAlign.forEach { tag -> safelist.addAttributes(tag, "align") }
+    blockTagsWithAlign.forEach { tag -> safelist.addAttributes(tag, "align", htmlImportNoIndentAttribute) }
+    htmlImportNoteTags.forEach { tag -> safelist.addAttributes(tag, "role", "epub:type") }
+    htmlImportNoteTags.forEach { tag -> safelist.addAttributes(tag, "role", "epub:type") }
     return safelist
 }
+/** In-memory base URI imported fragments are parsed against; nothing is ever fetched from it. */
+internal const val HTML_IMPORT_BASE_URI = "file:///epub-chapter/"
+
+/**
+ * Undoes the base-URI resolution Jsoup performs while sanitizing.
+ *
+ * Jsoup judges an href against its resolved absolute URL, so a body parsed without a base URI
+ * can never validate a book-relative link: `chapter.xhtml#note` resolves to nothing and the
+ * safelist drops the attribute. Parsing against [HTML_IMPORT_BASE_URI] fixes the verdict but
+ * leaves the *output* holding `file:/epub-chapter/chapter.xhtml#note`. Turning that back into
+ * the author's relative target keeps the saved chapter markup book-relative, which is what every
+ * reader expects, and keeps absolute links the author wrote untouched.
+ */
+internal fun restoreImportRelativeUrls(root: Element) {
+    root.select("[href], [src]").forEach { element ->
+        for (attributeName in listOf("href", "src")) {
+            val value = element.attr(attributeName)
+            // "chapter.xhtml#note" is stored resolved inside the base directory, while a bare
+            // "#note" is stored resolved against the directory itself (".../#note").
+            val resolvedInDirectory = value.startsWith(IMPORT_BASE_URI_FRAGMENT_PREFIX, ignoreCase = true)
+            if (!resolvedInDirectory && !value.startsWith(IMPORT_BASE_URI_RESOLVED_PREFIX, ignoreCase = true)) {
+                continue
+            }
+            val relative = value.substring(IMPORT_BASE_URI_RESOLVED_PREFIX.length)
+                .removePrefix("#")
+            element.attr(attributeName, if (resolvedInDirectory) "#$relative" else relative.ifEmpty { "/" })
+        }
+    }
+}
+
+private const val IMPORT_BASE_URI_RESOLVED_PREFIX = "file:/epub-chapter/"
+private const val IMPORT_BASE_URI_FRAGMENT_PREFIX = "file:/epub-chapter/#"
+
+/** Elements that can be a footnote reference or a footnote definition container. */
+private val htmlImportNoteTags = listOf("a", "li", "aside", "section", "div", "span", "p")
+
+/**
+ * Carries `epub:type="noteref"` into `role="doc-noteref"`, the marker the footnote
+ * resolver already understands, since sanitization keeps `role` and drops `epub:type`.
+ */
+internal fun retainNoteRoleAttributes(root: Element) {
+    for (element in root.select("[epub:type], [role]")) {
+        val isNoteref = element.attr("epub:type").split(Regex("""\s+""")).any { it.equals("noteref", true) } ||
+            element.attr("role").split(Regex("""\s+""")).any { it.equals("doc-noteref", true) }
+        if (isNoteref && element.attr("role").isBlank()) {
+            element.attr("role", "doc-noteref")
+        }
+    }
+}
+
+/**
+ * Spelling of `text-indent: 0` in common book CSS. The reader honors an author's "no
+ * indentation" rule over its own indent setting, so it must survive sanitization.
+ */
+private val htmlImportNoIndentValues = setOf(
+    "0", "0em", "0rem", "0px", "0pt", "0%", "0pc", "0ex", "0ch", "0vw",
+)
+
+/**
+ * Carries `text-indent` from inline `style` into the `data-reader-text-indent` attribute
+ * before sanitization strips all styles, mirroring [retainTextAlignAttributes]. Only the
+ * "no indent" value is carried: any other length is already rejected by the reader's
+ * cascade rules, so there is nothing else to preserve.
+ */
+internal fun retainTextIndentAttributes(root: Element) {
+    for (element in root.select(blockTagsWithAlign.joinToString(", "))) {
+        val indent = Regex("""text-indent\s*:\s*([^;!]+)""", RegexOption.IGNORE_CASE)
+            .find(element.attr("style").replace("!important", ""))
+            ?.groupValues?.get(1)
+            ?.trim()
+            ?.lowercase()
+            ?: continue
+        if (indent in htmlImportNoIndentValues) {
+            element.attr(htmlImportNoIndentAttribute, "0")
+        }
+    }
+}
+
+/** Attribute [retainTextIndentAttributes] stores the author's "no indent" rule in. */
+internal const val htmlImportNoIndentAttribute = "data-reader-text-indent"
+
 
 private val retainedTextAlignValues = setOf("left", "right", "center", "justify")
 

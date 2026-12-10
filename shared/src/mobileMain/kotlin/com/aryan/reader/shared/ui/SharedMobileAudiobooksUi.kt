@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -89,7 +88,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -108,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.BookItem
 import com.aryan.reader.shared.MAX_CUSTOM_SLEEP_TIMERS
 import com.aryan.reader.shared.SharedAudiobook
+import com.aryan.reader.shared.SharedAudiobookChapter
 import com.aryan.reader.shared.SharedAudiobookPlaybackState
 import com.aryan.reader.shared.SharedAudiobookSort
 import com.aryan.reader.shared.SharedAudiobookStatus
@@ -118,6 +117,7 @@ import com.aryan.reader.shared.SharedTtsListenCapabilities
 import com.aryan.reader.shared.isOverlay
 import com.aryan.reader.shared.filterSharedAudiobooks
 import com.aryan.reader.shared.addCustomSleepTimer
+import com.aryan.reader.shared.effectiveChapters
 import com.aryan.reader.shared.formatSharedPlaybackTime
 import com.aryan.reader.shared.formatSharedSleepTimerLabel
 import com.aryan.reader.shared.matchesSharedAudiobookQuery
@@ -135,11 +135,9 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SharedMobileAudiobookAddSheet(
-    onChooseFile: () -> Unit,
-    onChooseMultiple: () -> Unit,
+    onChooseFiles: () -> Unit,
     onChooseFolder: () -> Unit,
     onDismiss: () -> Unit,
-    onChooseTtsBook: (() -> Unit)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -150,29 +148,18 @@ fun SharedMobileAudiobookAddSheet(
         ) {
             Text(readerString("listen_add", "Add"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
-                readerString("audiobooks_add_preview_desc", "Add an audiobook or listen to a library book with text-to-speech"),
+                readerString("audiobooks_add_preview_desc", "Choose audiobook files or import a folder"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 16.dp),
             )
-            onChooseTtsBook?.let { chooseTtsBook ->
-                SharedMobileAudiobookAddChoice(
-                    icon = Icons.Default.Book,
-                    title = readerString("listen_choose_tts_book", "Choose a book for TTS"),
-                    description = readerString("listen_choose_tts_book_desc", "Pick a supported book from your library and start listening"),
-                    onClick = chooseTtsBook,
-                )
-            }
             SharedMobileAudiobookAddChoice(
                 icon = Icons.AutoMirrored.Filled.VolumeUp,
-                title = readerString("audiobooks_add_file", "Choose audiobook file"),
-                description = readerString("audiobooks_add_file_desc", "Import one supported audiobook file"),
-                onClick = onChooseFile,
-            )
-            SharedMobileAudiobookAddChoice(
-                icon = Icons.Default.Folder,
-                title = readerString("audiobooks_add_multiple", "Choose multiple files"),
-                description = "Import several audiobook files at once",
-                onClick = onChooseMultiple,
+                title = readerString("audiobooks_add_files", "Choose audiobook files"),
+                description = readerString(
+                    "audiobooks_add_files_desc",
+                    "Select one or more files; chapters from the same book are merged",
+                ),
+                onClick = onChooseFiles,
             )
             SharedMobileAudiobookAddChoice(
                 icon = Icons.Default.Folder,
@@ -1258,125 +1245,348 @@ fun SharedMobileAudiobookPlayerSheet(
     var showMenu by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
+    var panel by remember { mutableStateOf(AudiobookPlayerPanel.COVER) }
     var draggedPosition by remember { mutableStateOf<Float?>(null) }
 
-    val duration = playback.durationMs.takeIf { it > 0L } ?: audiobook.durationMs
-    val displayedPosition = draggedPosition?.toLong() ?: playback.positionMs.takeIf { it >= 0L } ?: audiobook.positionMs
-    val sleepTimerActive = playback.sleepTimerRemainingMs > 0L
+    val isActive = playback.connected && playback.bookId == audiobook.bookId
+    val duration = (playback.durationMs.takeIf { isActive } ?: 0L)
+        .takeIf { it > 0L }
+        ?: audiobook.durationMs
+    val displayedPosition = draggedPosition?.toLong()
+        ?: playback.positionMs.takeIf { isActive && it >= 0L }
+        ?: audiobook.positionMs
+    val sleepTimerActive = isActive && playback.sleepTimerRemainingMs > 0L
+    val playbackSpeed = (if (isActive) playback.speed else 0f)
+        .takeIf { it > 0f }
+        ?: audiobook.playbackSpeed.takeIf { it > 0f }
+        ?: 1f
+    val chapters = audiobook.effectiveChapters
+    LaunchedEffect(isActive) {
+        if (!isActive) {
+            showSpeedDialog = false
+            showSleepDialog = false
+        }
+    }
+    val currentChapterIndex = chapters
+        .indexOfLast { it.startMs <= displayedPosition }
+        .coerceAtLeast(0)
+    val currentChapter = chapters.getOrNull(currentChapterIndex)
+    val authorLine = audiobook.authors.joinToString(", ").ifBlank {
+        audiobook.author?.takeIf(String::isNotBlank)
+            ?: readerString("audiobooks_unknown_author", "Unknown author")
+    }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, dragHandle = null, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(
-            Modifier.fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                            MaterialTheme.colorScheme.surface,
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        dragHandle = null,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxSize(),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RectangleShape,
+    ) {
+        val coverPath = audiobook.coverPath
+        val sampledPalette = rememberSharedCoverPalette(coverPath)
+        val playerPalette = sampledPalette ?: SharedCoverPalette(
+            primary = MaterialTheme.colorScheme.primary,
+            secondary = MaterialTheme.colorScheme.tertiary,
+        )
+        // Match the TTS player exactly: full-strength artwork wash behind the
+        // cover, a quieter one behind the chapter list so text stays legible.
+        val backdropIntensity by animateFloatAsState(
+            targetValue = if (panel == AudiobookPlayerPanel.COVER) 1f else 0.45f,
+            animationSpec = tween(SharedMotion.DurationMedium2, easing = SharedMotion.Standard),
+            label = "AudiobookBackdropIntensity",
+        )
+        Box(Modifier.fillMaxSize()) {
+            SharedPlayerBackdrop(
+                coverPath = coverPath,
+                palette = playerPalette,
+                modifier = Modifier.fillMaxSize(),
+                intensity = backdropIntensity,
+            )
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 24.dp).navigationBarsPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = readerString("audiobooks_collapse_player", "Collapse player"),
                         )
+                    }
+                    SharedPlayerCoverThumb(
+                        visible = panel != AudiobookPlayerPanel.COVER,
+                        coverPath = coverPath,
+                        palette = playerPalette,
                     )
-                )
-                .padding(horizontal = 24.dp)
-                .navigationBarsPadding(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = readerString("audiobooks_collapse_player", "Collapse player"))
-                }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(readerString("audiobooks_now_playing", "Now playing").uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    Text(audiobook.format, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Box {
-                    IconButton(onClick = { showMenu = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = readerString("content_desc_more_options", "More options"))
-                    }
-                    SharedDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(readerString("audiobooks_stop_playback", "Stop playback")) },
-                            leadingIcon = { Icon(Icons.Default.Close, contentDescription = null) },
-                            onClick = {
-                                showMenu = false
-                                onStopPlayback()
-                                onDismiss()
-                            },
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            readerString("audiobooks_listening_to_audiobook", "Listening to Audiobook").uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                }
-            }
-            SharedMobileAudiobookCover(
-                audiobook,
-                Modifier
-                    .fillMaxWidth(0.68f)
-                    .aspectRatio(1f)
-                    .padding(top = 18.dp)
-                    .shadow(elevation = 18.dp, shape = RoundedCornerShape(20.dp)),
-            )
-            Text(audiobook.title, Modifier.padding(top = 22.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(
-                audiobook.author?.takeIf { it.isNotBlank() } ?: readerString("audiobooks_unknown_author", "Unknown author"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Slider(
-                value = displayedPosition.toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
-                onValueChange = { draggedPosition = it },
-                onValueChangeFinished = { draggedPosition?.toLong()?.let(onSeek); draggedPosition = null },
-                valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-                enabled = duration > 0L,
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatSharedPlaybackTime(displayedPosition), style = MaterialTheme.typography.labelSmall)
-                Text("−${formatSharedPlaybackTime((duration - displayedPosition).coerceAtLeast(0L))}", style = MaterialTheme.typography.labelSmall)
-            }
-            playback.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) }
-            Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onSeek((displayedPosition - 30_000L).coerceAtLeast(0L)) }, enabled = playback.connected) {
-                    Icon(FastRewindIcon, contentDescription = readerString("audiobooks_rewind_30_seconds", "Rewind 30 seconds"), modifier = Modifier.size(32.dp))
-                }
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary, shadowElevation = 8.dp) {
-                    IconButton(onClick = onTogglePlayback, enabled = playback.connected, modifier = Modifier.size(76.dp)) {
-                        AnimatedPlayPauseIcon(
-                            isPlaying = playback.isPlaying,
-                            contentDescription = readerString(
-                                if (playback.isPlaying) "content_desc_pause_tts" else "content_desc_start_tts",
-                                if (playback.isPlaying) "Pause" else "Play",
-                            ),
-                            modifier = Modifier.size(42.dp).testTag("SharedMobileAudiobookPlayPause"),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    }
-                }
-                IconButton(onClick = { onSeek(displayedPosition + 30_000L) }, enabled = playback.connected) {
-                    Icon(FastForwardIcon, contentDescription = readerString("audiobooks_forward_30_seconds", "Forward 30 seconds"), modifier = Modifier.size(32.dp))
-                }
-            }
-            val sleepTimerDockLabel = if (sleepTimerActive) {
-                formatSharedSleepTimerLabel(playback.sleepTimerRemainingMs)
-            } else {
-                readerString("listen_timer", "Timer")
-            }
-            PlayerControlDock(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                PlayerDockAction(
-                    icon = SpeedIcon,
-                    label = audiobookSpeedLabel(playback.speed.takeIf { it > 0f } ?: 1f),
-                    selected = false,
-                    onClick = { showSpeedDialog = true },
-                )
-                PlayerDockAction(
-                    icon = TimerIcon,
-                    label = sleepTimerDockLabel,
-                    selected = sleepTimerActive,
-                    onClick = {
-                        if (sleepTimerActive) {
-                            onSleepTimer(null)
-                        } else {
-                            showSleepDialog = true
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = readerString("content_desc_more_options", "More options"),
+                            )
                         }
+                        SharedDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(readerString("audiobooks_stop_playback", "Stop playback")) },
+                                leadingIcon = { Icon(Icons.Default.Close, contentDescription = null) },
+                                enabled = isActive,
+                                onClick = {
+                                    showMenu = false
+                                    onStopPlayback()
+                                    onDismiss()
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    Modifier.fillMaxWidth().weight(1f).padding(top = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = panel,
+                        transitionSpec = {
+                            val movingForward = targetState.ordinal > initialState.ordinal
+                            (fadeIn(tween(220)) + slideInHorizontally(tween(300)) { if (movingForward) it / 7 else -it / 7 }) togetherWith
+                                (fadeOut(tween(160)) + slideOutHorizontally(tween(240)) { if (movingForward) -it / 7 else it / 7 })
+                        },
+                        label = "AudiobookPlayerPanel",
+                    ) { target ->
+                        when (target) {
+                            AudiobookPlayerPanel.COVER -> SharedPlayerHero(
+                                coverPath = coverPath,
+                                title = audiobook.title,
+                                palette = playerPalette,
+                                progress = if (duration > 0L) {
+                                    (displayedPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                },
+                                modifier = Modifier.padding(vertical = 6.dp).aspectRatio(0.72f),
+                            )
+                            AudiobookPlayerPanel.CHAPTERS -> AudiobookChaptersPanel(
+                                chapters = chapters,
+                                currentChapterIndex = currentChapterIndex,
+                                enabled = isActive,
+                                onSeekChapter = { index ->
+                                    chapters.getOrNull(index)?.let { onSeek(it.startMs) }
+                                    panel = AudiobookPlayerPanel.COVER
+                                },
+                            )
+                        }
+                    }
+                }
+
+                val headline = currentChapter?.title?.takeIf { isActive && it.isNotBlank() }
+                    ?: audiobook.title
+                AnimatedContent(
+                    targetState = headline,
+                    transitionSpec = {
+                        (fadeIn(tween(SharedMotion.DurationShort4)) + slideInVertically(tween(SharedMotion.DurationMedium2)) { it / 3 }) togetherWith
+                            (fadeOut(tween(SharedMotion.DurationShort2)) + slideOutVertically(tween(SharedMotion.DurationShort4)) { -it / 3 })
                     },
+                    label = "AudiobookHeadline",
+                ) { title ->
+                    Text(
+                        text = title,
+                        modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                val caption = if (headline == audiobook.title) {
+                    authorLine
+                } else {
+                    listOf(audiobook.title, authorLine).filter { it.isNotBlank() }.joinToString(" · ")
+                }
+                Text(
+                    text = caption,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
+
+                Slider(
+                    value = displayedPosition.toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
+                    onValueChange = { draggedPosition = it },
+                    onValueChangeFinished = {
+                        draggedPosition?.toLong()?.let(onSeek)
+                        draggedPosition = null
+                    },
+                    valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
+                    enabled = isActive && duration > 0L,
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatSharedPlaybackTime(displayedPosition), style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        "−${formatSharedPlaybackTime((duration - displayedPosition).coerceAtLeast(0L))}",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "${(displayedPosition.toFloat() / duration.coerceAtLeast(1L).toFloat() * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    if (chapters.size > 1) {
+                        Text(
+                            readerString(
+                                "chapter_of_chapters",
+                                "Chapter %1\$d of %2\$d",
+                                currentChapterIndex + 1,
+                                chapters.size,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            audiobook.format,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                playback.error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 20.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { chapters.getOrNull(currentChapterIndex - 1)?.let { onSeek(it.startMs) } },
+                        enabled = isActive && currentChapterIndex > 0,
+                    ) {
+                        Icon(
+                            Icons.Default.SkipPrevious,
+                            contentDescription = readerString("audiobooks_previous_chapter", "Previous chapter"),
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { onSeek((displayedPosition - 30_000L).coerceAtLeast(0L)) },
+                        enabled = isActive,
+                    ) {
+                        Icon(
+                            SharedReaderIcons.FastRewind,
+                            contentDescription = readerString("audiobooks_rewind_30_seconds", "Rewind 30 seconds"),
+                            modifier = Modifier.size(27.dp),
+                        )
+                    }
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary, shadowElevation = 8.dp) {
+                        IconButton(
+                            onClick = { if (isActive) onTogglePlayback() },
+                            enabled = isActive,
+                            modifier = Modifier.size(76.dp),
+                        ) {
+                            AnimatedPlayPauseIcon(
+                                isPlaying = isActive && playback.isPlaying,
+                                contentDescription = readerString(
+                                    if (isActive && playback.isPlaying) "content_desc_pause_tts" else "content_desc_start_tts",
+                                    if (isActive && playback.isPlaying) "Pause" else "Play",
+                                ),
+                                modifier = Modifier.size(42.dp).testTag("SharedMobileAudiobookPlayPause"),
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onSeek(displayedPosition + 30_000L) },
+                        enabled = isActive,
+                    ) {
+                        Icon(
+                            SharedReaderIcons.FastForward,
+                            contentDescription = readerString("audiobooks_forward_30_seconds", "Forward 30 seconds"),
+                            modifier = Modifier.size(27.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { chapters.getOrNull(currentChapterIndex + 1)?.let { onSeek(it.startMs) } },
+                        enabled = isActive && currentChapterIndex < chapters.lastIndex,
+                    ) {
+                        Icon(
+                            Icons.Default.SkipNext,
+                            contentDescription = readerString("audiobooks_next_chapter", "Next chapter"),
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+                }
+
+                PlayerControlDock(modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp)) {
+                    PlayerDockAction(
+                        icon = SpeedIcon,
+                        label = audiobookSpeedLabel(playbackSpeed),
+                        selected = false,
+                        onClick = { if (isActive) showSpeedDialog = true },
+                    )
+                    PlayerDockAction(
+                        icon = Icons.Default.Menu,
+                        label = if (chapters.size > 1) {
+                            readerString("listen_chapter_number", "Chapter %1\$d", currentChapterIndex + 1)
+                        } else {
+                            readerString("audiobooks_chapters", "Chapters")
+                        },
+                        selected = panel == AudiobookPlayerPanel.CHAPTERS,
+                        onClick = {
+                            panel = if (panel == AudiobookPlayerPanel.CHAPTERS) {
+                                AudiobookPlayerPanel.COVER
+                            } else {
+                                AudiobookPlayerPanel.CHAPTERS
+                            }
+                        },
+                    )
+                    PlayerDockAction(
+                        icon = TimerIcon,
+                        label = if (sleepTimerActive) {
+                            formatSharedSleepTimerLabel(playback.sleepTimerRemainingMs)
+                        } else {
+                            readerString("listen_timer", "Timer")
+                        },
+                        selected = sleepTimerActive,
+                        onClick = {
+                            if (isActive) {
+                                if (sleepTimerActive) {
+                                    onSleepTimer(null)
+                                } else {
+                                    showSleepDialog = true
+                                }
+                            }
+                        },
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
             }
-            Spacer(Modifier.height(20.dp))
         }
     }
 
@@ -1829,7 +2039,9 @@ private fun PlayerControlDock(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        // Slightly translucent so the cover wash reads through the dock instead
+        // of ending in a hard band of another surface tone.
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
         tonalElevation = 2.dp,
     ) {
         Row(
@@ -1929,30 +2141,6 @@ private fun ImageVector.Builder.addIconPath(pathData: String) {
     addPath(pathData = nodes, fill = SolidColor(Color.Black))
 }
 
-private val FastRewindIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "FastRewind",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 960f,
-        viewportHeight = 960f,
-    ).apply {
-        addIconPath("M860,720L500,480L860,240L860,720ZM460,720L100,480L460,240L460,720ZM380,480L380,480L380,480ZM780,480L780,480L780,480ZM380,570L380,390L244,480L380,570ZM780,570L780,390L644,480L780,570Z")
-    }.build()
-}
-
-private val FastForwardIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "FastForward",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 960f,
-        viewportHeight = 960f,
-    ).apply {
-        addIconPath("M100,720L100,240L460,480L100,720ZM500,720L500,240L860,480L500,720ZM180,480L180,480L180,480ZM580,480L580,480L580,480ZM180,570L316,480L180,390L180,570ZM580,570L716,480L580,390L580,570Z")
-    }.build()
-}
-
 private val SpeedIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "Speed",
@@ -1980,6 +2168,8 @@ private val TimerIcon: ImageVector by lazy {
         )
     }.build()
 }
+
+private enum class AudiobookPlayerPanel { COVER, CHAPTERS }
 
 private enum class TtsPlayerPanel { COVER, CHAPTERS, TRANSCRIPT }
 
@@ -2022,18 +2212,26 @@ fun SharedMobileTtsPlayerSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RectangleShape,
     ) {
-        Box(
-            Modifier.fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                            MaterialTheme.colorScheme.surface,
-                            MaterialTheme.colorScheme.surface,
-                        )
-                    )
-                ),
-        ) {
+        val coverPath = item.book.coverImagePath
+        val sampledPalette = rememberSharedCoverPalette(coverPath)
+        val playerPalette = sampledPalette ?: SharedCoverPalette(
+            primary = MaterialTheme.colorScheme.primary,
+            secondary = MaterialTheme.colorScheme.tertiary,
+        )
+        // The cover panel gets the full wash; lists and the transcript sit on a
+        // quieter one so their text never competes with artwork colours.
+        val backdropIntensity by animateFloatAsState(
+            targetValue = if (panel == TtsPlayerPanel.COVER) 1f else 0.45f,
+            animationSpec = tween(SharedMotion.DurationMedium2, easing = SharedMotion.Standard),
+            label = "TtsBackdropIntensity",
+        )
+        Box(Modifier.fillMaxSize()) {
+            SharedPlayerBackdrop(
+                coverPath = coverPath,
+                palette = playerPalette,
+                modifier = Modifier.fillMaxSize(),
+                intensity = backdropIntensity,
+            )
         Column(
             Modifier.fillMaxSize().padding(horizontal = 24.dp).navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2042,7 +2240,14 @@ fun SharedMobileTtsPlayerSheet(
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = readerString("audiobooks_collapse_player", "Collapse player"))
                 }
+                SharedPlayerCoverThumb(
+                    visible = panel != TtsPlayerPanel.COVER,
+                    coverPath = coverPath,
+                    palette = playerPalette,
+                )
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    // The playing title is the hero headline below; repeating it
+                    // here made the header compete with the artwork.
                     Text(
                         text = if (inOverlayMode) {
                             readerString("audiobooks_listening_with_narration", "Listening with Narration").uppercase()
@@ -2052,16 +2257,6 @@ fun SharedMobileTtsPlayerSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    AnimatedContent(
-                        targetState = if (isActive && !playback.chapterTitle.isNullOrBlank()) playback.chapterTitle else item.title,
-                        transitionSpec = {
-                            (fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 2 }) togetherWith
-                                (fadeOut(tween(150)) + slideOutVertically(tween(200)) { -it / 2 })
-                        },
-                        label = "TtsChapterTitle",
-                    ) { title ->
-                        Text(title, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
                 }
                 Box {
                     IconButton(onClick = { showMenu = true }) {
@@ -2113,7 +2308,16 @@ fun SharedMobileTtsPlayerSheet(
                     label = "TtsPlayerPanel",
                 ) { target ->
                     when (target) {
-                        TtsPlayerPanel.COVER -> TtsCoverPanel(item)
+                        TtsPlayerPanel.COVER -> SharedPlayerHero(
+                            coverPath = coverPath,
+                            title = item.title,
+                            palette = playerPalette,
+                            progress = playback.progressPercent,
+                            // Largest 0.72 art that fits the panel: a fixed
+                            // height would overflow when the phone is narrow
+                            // and tall, so the ratio picks the limiting side.
+                            modifier = Modifier.padding(vertical = 6.dp).aspectRatio(0.72f),
+                        )
                         TtsPlayerPanel.CHAPTERS -> TtsChaptersPanel(
                             playback = playback,
                             chapterTitles = chapterTitles,
@@ -2148,23 +2352,57 @@ fun SharedMobileTtsPlayerSheet(
                 }
             }
 
-            Text(item.title, modifier = Modifier.padding(top = 24.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(item.author, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            val chunkLabel = if (isActive && playback.chunkIndex >= 0) {
-                "Chunk ${playback.chunkIndex + 1}/${
-                    playback.chunkCount.coerceAtLeast(playback.chunkIndex + 1)
-                }"
+            val headline = if (isActive && !playback.chapterTitle.isNullOrBlank()) {
+                playback.chapterTitle
             } else {
-                readerString("listen_chapter_number", "Chapter %1\$d", playback.chapterIndex + 1)
+                item.title
             }
-            SharedProgressBar(
-                progress = playback.progressPercent.coerceIn(0f, 1f),
-                modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
-                barHeight = 4.dp,
-            )
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            AnimatedContent(
+                targetState = headline,
+                transitionSpec = {
+                    (fadeIn(tween(SharedMotion.DurationShort4)) + slideInVertically(tween(SharedMotion.DurationMedium2)) { it / 3 }) togetherWith
+                        (fadeOut(tween(SharedMotion.DurationShort2)) + slideOutVertically(tween(SharedMotion.DurationShort4)) { -it / 3 })
+                },
+                label = "TtsHeadline",
+            ) { title ->
+                Text(
+                    text = title,
+                    modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            // The headline is the chapter while listening, so the line under it
+            // has to carry the book as well.
+            val caption = if (headline == item.title) {
+                item.author
+            } else {
+                listOf(item.title, item.author).filter { it.isNotBlank() }.joinToString(" · ")
+            }
+            if (caption.isNotBlank()) {
+                Text(
+                    text = caption,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            val totalChapters = (chapterTitles?.size ?: 0).coerceAtLeast(playback.chapterCount)
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("${(playback.progressPercent * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                Text(chunkLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (totalChapters > 0) {
+                    Text(
+                        readerString("chapter_of_chapters", "Chapter %1\$d of %2\$d", playback.chapterIndex + 1, totalChapters),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             playback.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) }
 
@@ -2173,7 +2411,7 @@ fun SharedMobileTtsPlayerSheet(
                     onClick = { onSeekChapter(playback.chapterIndex - 1) },
                     enabled = isActive && playback.chapterIndex > 0,
                 ) {
-                    Icon(FastRewindIcon, contentDescription = readerString("audiobooks_previous_chapter", "Previous chapter"), modifier = Modifier.size(30.dp))
+                    Icon(SharedReaderIcons.FastRewind, contentDescription = readerString("audiobooks_previous_chapter", "Previous chapter"), modifier = Modifier.size(30.dp))
                 }
                 IconButton(
                     onClick = { onSeekChunk(playback.chunkIndex - 1) },
@@ -2204,7 +2442,7 @@ fun SharedMobileTtsPlayerSheet(
                     onClick = { onSeekChapter(playback.chapterIndex + 1) },
                     enabled = isActive && playback.chapterCount > 0 && playback.chapterIndex < playback.chapterCount - 1,
                 ) {
-                    Icon(FastForwardIcon, contentDescription = readerString("audiobooks_next_chapter", "Next chapter"), modifier = Modifier.size(30.dp))
+                    Icon(SharedReaderIcons.FastForward, contentDescription = readerString("audiobooks_next_chapter", "Next chapter"), modifier = Modifier.size(30.dp))
                 }
             }
 
@@ -2278,28 +2516,72 @@ fun SharedMobileTtsPlayerSheet(
 }
 
 @Composable
-private fun TtsCoverPanel(item: SharedTtsListenItem, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Box(
-            modifier = Modifier
-                .fillMaxHeight(0.94f)
-                .aspectRatio(0.72f)
-                .shadow(elevation = 18.dp, shape = RoundedCornerShape(20.dp))
-                .clip(RoundedCornerShape(20.dp))
-                .background(Brush.verticalGradient(listOf(Color(0xFF34495E), Color(0xFF6C5CE7))))
-                .padding(12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (!item.book.coverImagePath.isNullOrBlank()) {
-                LocalBookCoverImage(
-                    path = item.book.coverImagePath,
-                    contentDescription = item.title,
-                    modifier = Modifier.fillMaxSize(),
+private fun AudiobookChaptersPanel(
+    chapters: List<SharedAudiobookChapter>,
+    currentChapterIndex: Int,
+    onSeekChapter: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    if (chapters.isEmpty()) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                readerString("audiobooks_no_chapters", "This audiobook contains no chapters"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+        return
+    }
+    LazyColumn(
+        modifier = modifier.fillMaxSize().testTag("AudiobookPlayerChapterList"),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        itemsIndexed(chapters, key = { _, chapter -> chapter.chapterId }) { index, chapter ->
+            val isCurrent = index == currentChapterIndex
+            val containerColor by animateColorAsState(
+                if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                animationSpec = tween(220),
+                label = "AudiobookChapterContainerColor",
+            )
+            val scale by animateFloatAsState(
+                if (isCurrent) 1f else 0.985f,
+                animationSpec = tween(220),
+                label = "AudiobookChapterScale",
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(containerColor)
+                    .clickable(enabled = enabled) { onSeekChapter(index) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${index + 1}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
                 )
-            } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(34.dp), tint = Color.White.copy(alpha = 0.9f))
-                    Text(item.title, modifier = Modifier.padding(top = 8.dp), color = Color.White, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = chapter.title,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(start = 16.dp),
+                )
+                Text(
+                    text = formatSharedPlaybackTime((chapter.endMs ?: chapter.startMs) - chapter.startMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (isCurrent) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp).padding(start = 8.dp),
+                    )
                 }
             }
         }

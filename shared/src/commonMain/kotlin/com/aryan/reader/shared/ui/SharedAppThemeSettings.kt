@@ -7,6 +7,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -40,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
@@ -47,7 +49,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -65,6 +69,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.aryan.reader.shared.AppContrastOption
 import com.aryan.reader.shared.AppThemeMode
 import com.aryan.reader.shared.CustomAppTheme
+import com.aryan.reader.shared.EInkAppearance
+import com.aryan.reader.shared.EInkPanelType
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.LocalEInkDisplayController
+import com.aryan.reader.shared.toEInkGrey
+import com.aryan.reader.shared.SharedEInkTheme
+import com.aryan.reader.shared.rememberEInkDisplayController
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamicColorScheme
 import kotlin.random.Random
@@ -157,22 +168,32 @@ fun SharedAppTheme(
     appFontFamily: FontFamily? = null,
     content: @Composable () -> Unit
 ) {
-    val darkTheme = resolveSharedAppDarkTheme(appThemeMode, isSystemInDarkTheme())
+    val forcedDarkTheme = rememberDebugMarketingThemeEnabled()
+    val darkTheme = forcedDarkTheme || resolveSharedAppDarkTheme(appThemeMode, isSystemInDarkTheme())
     val textDimFactor = sharedAppTextDimFactor(darkTheme, appTextDimFactorLight, appTextDimFactorDark)
-    val colorScheme = remember(darkTheme, appContrastOption, textDimFactor, appSeedColor) {
-        sharedAppColorScheme(
-            darkTheme = darkTheme,
-            seedColor = appSeedColor,
-            contrastLevel = appContrastOption.value,
-            textDimFactor = textDimFactor
-        )
+    val colorScheme = remember(darkTheme, appContrastOption, textDimFactor, appSeedColor, forcedDarkTheme) {
+        if (forcedDarkTheme) {
+            DebugMarketingTheme.colorScheme
+        } else {
+            sharedAppColorScheme(
+                darkTheme = darkTheme,
+                seedColor = appSeedColor,
+                contrastLevel = appContrastOption.value,
+                textDimFactor = textDimFactor
+            )
+        }
     }
 
-    MaterialTheme(
+    val eInkController = rememberEInkDisplayController()
+    SharedEInkTheme(
         colorScheme = colorScheme,
-        typography = appFontFamily?.let { Typography().withAppFontFamily(it) } ?: Typography(),
-        content = content
-    )
+        controller = eInkController,
+    ) {
+        MaterialTheme(
+            typography = appFontFamily?.let { Typography().withAppFontFamily(it) } ?: Typography(),
+            content = content
+        )
+    }
 }
 
 fun Typography.withAppFontFamily(fontFamily: FontFamily): Typography {
@@ -459,6 +480,10 @@ fun SharedAppThemeControls(
                 }
             }
         }
+
+        HorizontalDivider()
+
+        SharedEInkDisplayControls()
     }
 
     if (showCreateDialog) {
@@ -475,6 +500,147 @@ fun SharedAppThemeControls(
                 showCreateDialog = false
             }
         )
+    }
+}
+
+/**
+ * The e-ink controls. One master switch; everything below it is a property of the panel,
+ * not another feature toggle.
+ *
+ * Reduce motion and text dimming are not offered as independent controls here: on this
+ * panel they are forced, and a switch that silently does nothing would be worse than
+ * saying so.
+ */
+/** The refresh cadence offered to panels that can be cleaned; 0 is off. */
+private val EInkRefreshIntervals = listOf(0, 10, 20, 30)
+
+/**
+ * The actions that reach beyond the preference and into the panel.
+ *
+ * Both default to no-ops so a platform without a driver — and every preview and test — can
+ * host these controls unchanged. The interval is a saved preference, so the host writes it
+ * through the controller like any other setting; only the immediate refresh is a panel call.
+ */
+@Immutable
+class EInkPanelActions(
+    val onFullRefreshIntervalChange: (Int) -> Unit = {},
+    val onFullRefreshNow: () -> Unit = {},
+)
+
+val LocalEInkPanelActions = staticCompositionLocalOf { EInkPanelActions() }
+
+@Composable
+fun SharedEInkDisplayControls(
+    modifier: Modifier = Modifier,
+) {
+    val controller = LocalEInkDisplayController.current
+    val profile = LocalEInkDisplay.current
+    val eInkSettings = LocalEInkPanelActions.current
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                SettingsLabel(readerString("eink_display_mode", "E-ink display"))
+                Text(
+                    readerString(
+                        "eink_display_mode_summary",
+                        "Monochrome palette, borders instead of shadows, and no animation.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = profile.enabled,
+                onCheckedChange = controller::setEnabled,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+
+        // The rest of the controls only mean something while the mode is on.
+        if (profile.enabled) {
+            SettingsLabel(readerString("eink_panel_type", "Panel"))
+            SegmentedControl(
+                values = EInkPanelType.entries,
+                selectedValue = profile.panel,
+                label = {
+                    when (it) {
+                        EInkPanelType.MONOCHROME -> readerString("eink_panel_monochrome", "Monochrome")
+                        EInkPanelType.COLOR -> readerString("eink_panel_color", "Colour")
+                    }
+                },
+                onValueSelected = controller::setPanel
+            )
+            Text(
+                readerString(
+                    "eink_panel_summary",
+                    "Monochrome greys every image and page colour. Choose Colour on a colour e-ink panel to keep them.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            SettingsLabel(readerString("eink_appearance", "Appearance"))
+            SegmentedControl(
+                values = EInkAppearance.entries,
+                selectedValue = profile.appearance,
+                label = {
+                    when (it) {
+                        EInkAppearance.PAPER -> readerString("eink_appearance_paper", "Paper")
+                        EInkAppearance.INK -> readerString("eink_appearance_ink", "Ink")
+                    }
+                },
+                onValueSelected = controller::setAppearance
+            )
+
+            // Only offered where the panel can actually be cleaned: a control that
+            // silently does nothing on most hardware is worse than not having it.
+            if (controller.fullRefreshAvailable) {
+                SettingsLabel(readerString("eink_full_refresh", "Full refresh"))
+                SegmentedControl(
+                    values = EInkRefreshIntervals,
+                    selectedValue = profile.ghostRefreshIntervalPages,
+                    label = {
+                        if (it == 0) {
+                            readerString("eink_refresh_off", "Off")
+                        } else {
+                            readerString("eink_refresh_pages", "%d pages", it)
+                        }
+                    },
+                    onValueSelected = { eInkSettings.onFullRefreshIntervalChange(it) }
+                )
+                Text(
+                    readerString(
+                        "eink_refresh_summary",
+                        "A full refresh clears the grey shadow that builds up as pages turn.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(
+                    onClick = { eInkSettings.onFullRefreshNow() },
+                    modifier = Modifier.align(Alignment.Start),
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(readerString("eink_refresh_now", "Refresh now"))
+                }
+            }
+
+            Text(
+                readerString(
+                    "eink_fixed_notes",
+                    "Animations are off, page turns are instant, and text uses full black or white while this is on. Your own theme and reading settings return when you switch it off.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -571,12 +737,16 @@ private fun ThemeSwatch(
     onClick: () -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
+    // A mono panel cannot show the hue, and drawing it would spray dithering across
+    // the sheet. The swatch becomes its true grey, so what is on screen is what the
+    // panel would print; the label carries the identity.
+    val swatchColor = if (LocalEInkDisplay.current.monochromeContent) color.toEInkGrey() else color
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
                 .size(56.dp)
                 .clip(CircleShape)
-                .background(color)
+                .background(swatchColor)
                 .border(
                     width = if (selected) 3.dp else 1.dp,
                     color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
@@ -589,7 +759,7 @@ private fun ThemeSwatch(
                 Icon(
                     Icons.Default.Check,
                     contentDescription = null,
-                    tint = if (color.luminance() > 0.5f) Color.Black else Color.White
+                    tint = if (swatchColor.luminance() > 0.5f) Color.Black else Color.White
                 )
             }
         }

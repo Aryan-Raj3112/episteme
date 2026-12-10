@@ -64,9 +64,11 @@ class PdfHighlightRepository(private val context: Context) {
                 // writer's backup rotation and staging install would otherwise
                 // see no destination and return empty state that a later save
                 // persists as a wipe.
+                val deletedIds = PdfAnnotationDeletionStore.read(context, bookId).keys
                 file.withSidecarIoLock {
                     if (file.exists()) {
-                        HighlightSerializer.fromJson(file.readText())
+                        val highlights = HighlightSerializer.fromJson(file.readText())
+                        if (deletedIds.isEmpty()) highlights else highlights.filterNot { it.id in deletedIds }
                     } else {
                         emptyList()
                     }

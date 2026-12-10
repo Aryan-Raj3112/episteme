@@ -67,7 +67,9 @@ internal fun IosCloudFolderSyncScreen(
     onIncomingChoice: (CloudFolderIncomingFolderPrompt, CloudFolderIncomingChoice) -> Unit,
     onDismissIncoming: () -> Unit,
     onRemoveFromDevice: (String) -> Unit = {},
-    onDeleteFromDrive: (String) -> Unit = {},
+    onDeleteEverywhere: (String) -> Unit = {},
+    onAddFolder: () -> Unit = {},
+    onSyncNow: () -> Unit = {},
 ) {
     var pendingFolderAction by remember { mutableStateOf<CloudFolderSyncFolderOption?>(null) }
     IosUtilityPage(
@@ -99,6 +101,22 @@ internal fun IosCloudFolderSyncScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            // Android's folder-sync settings is where a mirror starts: pick a
+            // folder, then opt it in. iOS imports through the document picker
+            // (security-scoped bookmark) so the folder list is created the same
+            // way a library folder is.
+            if (isProUser) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onAddFolder) {
+                        Text(readerString("settings_folder_sync_add", "Add folder"))
+                    }
+                    if (isSyncEnabled && uiState.normalizedFolders.isNotEmpty()) {
+                        TextButton(onClick = onSyncNow) {
+                            Text(readerString("settings_folder_sync_now", "Sync now"))
+                        }
+                    }
+                }
             }
             if (isLoading && uiState.folders.isEmpty()) {
                 CircularProgressIndicator()
@@ -140,7 +158,7 @@ internal fun IosCloudFolderSyncScreen(
                                     Text(option.normalizedDisplayName, fontWeight = FontWeight.SemiBold)
                                     val detail = when {
                                         option.isRemote && !option.isBoundLocally ->
-                                            readerString("settings_folder_sync_remote", "Available in Drive")
+                                            readerString("settings_folder_sync_remote_icloud", "Available in iCloud")
                                         option.syncProgress != null ->
                                             readerString("settings_folder_sync_syncing", "Syncing…")
                                         !option.hasKnownStats ->
@@ -261,7 +279,7 @@ internal fun IosCloudFolderSyncScreen(
                 Text(
                     readerString(
                         "settings_folder_sync_manage_desc",
-                        "Remove this folder from this device, or delete it from Drive for all devices.",
+                        "Remove this folder from this device, or delete it from iCloud for all devices.",
                     )
                 )
             },
@@ -278,10 +296,10 @@ internal fun IosCloudFolderSyncScreen(
                     TextButton(
                         onClick = {
                             pendingFolderAction = null
-                            onDeleteFromDrive(option.normalizedRootId)
+                            onDeleteEverywhere(option.normalizedRootId)
                         },
                     ) {
-                        Text(readerString("settings_folder_sync_delete_drive", "Delete from Drive"))
+                        Text(readerString("settings_folder_sync_delete_icloud", "Delete from iCloud"))
                     }
                 }
             },

@@ -110,6 +110,7 @@ import com.aryan.reader.BuildConfig
 import com.aryan.reader.R
 import com.aryan.reader.RenderMode
 import com.aryan.reader.shared.ReaderMotionPolicy
+import com.aryan.reader.shared.SharedReaderTtsAvailability
 import com.aryan.reader.shared.formatMicrosUsd
 import com.aryan.reader.shared.formatSpendGuardCountdown
 import com.aryan.reader.shared.parseSpendGuardSentinel
@@ -135,7 +136,9 @@ import com.aryan.reader.shared.ui.SharedReaderToolbarPlacement
 import com.aryan.reader.shared.ui.sharedEpubToolbarTools
 import com.aryan.reader.loadNativeVoice
 import com.aryan.reader.paginatedreader.EpubPageSpread
+import com.aryan.reader.shared.ui.SharedMobileAutoScrollChapterAdvance
 import com.aryan.reader.shared.ui.SharedMobileAutoScrollControls
+import com.aryan.reader.shared.ui.SharedMobileAutoScrollHelpLabels
 import com.aryan.reader.shared.ui.SharedMobileAutoScrollLabels
 import com.aryan.reader.shared.ui.SharedMobileEpubJumpHistoryBar
 import com.aryan.reader.shared.ui.SharedMobileEpubScrubBubble
@@ -309,6 +312,8 @@ fun EpubReaderTopBar(
     onToggleSearch: () -> Unit,
     onOpenAiHub: () -> Unit,
     onToggleTts: () -> Unit,
+    /** Read-aloud availability, so the shared control can say why it is unavailable. */
+    readAloudAvailability: SharedReaderTtsAvailability = SharedReaderTtsAvailability.AVAILABLE,
     onToggleMediaOverlay: () -> Unit = {},
     onOpenFileInfo: () -> Unit,
     searchFocusRequester: androidx.compose.ui.focus.FocusRequester,
@@ -450,6 +455,7 @@ fun EpubReaderTopBar(
                 // The reader's chrome entry is the local engine's; cloud TTS is reached through the
                 // overflow sheet (the shared bar's cloud path is the iOS reader's).
                 cloudTtsAvailable = false,
+                readAloudAvailability = readAloudAvailability,
                 keepScreenOn = isKeepScreenOn,
                 onKeepScreenOnChange = onToggleKeepScreenOn,
                 // Android starts auto-scroll through the overflow row's callback; it has no separate
@@ -542,6 +548,8 @@ fun EpubReaderBottomBar(
     onOpenThemeSettings: () -> Unit,
     onOpenBrightness: () -> Unit,
     onToggleTts: () -> Unit,
+    /** Read-aloud availability, so the shared control can say why it is unavailable. */
+    readAloudAvailability: SharedReaderTtsAvailability = SharedReaderTtsAvailability.AVAILABLE,
     onOpenScreenOrientation: () -> Unit,
     onOpenPerceptionLines: () -> Unit,
     perceptionLinesVisible: Boolean,
@@ -599,6 +607,7 @@ fun EpubReaderBottomBar(
                 localTtsState = epubChromeReadAloudState(isTtsSessionActive),
                 onLocalTtsToggle = onToggleTts,
                 onLocalTtsStop = onToggleTts,
+                readAloudAvailability = readAloudAvailability,
                 bottomInset = bottomInset,
                 isSliderActive = isSliderActive,
             )
@@ -752,6 +761,7 @@ fun AutoScrollControls(
     modifier: Modifier = Modifier,
     isTempPaused: Boolean = false,
     onScrollToTop: (() -> Unit)? = null,
+    chapterAdvance: SharedMobileAutoScrollChapterAdvance? = null,
     readerMotionPolicy: ReaderMotionPolicy = ReaderMotionPolicy(),
 ) {
     SharedMobileAutoScrollControls(
@@ -773,8 +783,28 @@ fun AutoScrollControls(
             min = stringResource(R.string.label_min),
             max = stringResource(R.string.label_max),
             slower = stringResource(R.string.content_desc_slower),
-            faster = stringResource(R.string.content_desc_faster)
+            faster = stringResource(R.string.content_desc_faster),
+            advanceChapters = stringResource(R.string.auto_scroll_advance_chapters)
         ),
+        helpLabels = SharedMobileAutoScrollHelpLabels(
+            open = stringResource(R.string.auto_scroll_help),
+            title = stringResource(R.string.auto_scroll_help_title),
+            intro = stringResource(R.string.auto_scroll_help_intro),
+            gotIt = stringResource(R.string.action_got_it),
+            inputModeTitle = stringResource(R.string.auto_scroll_help_input_mode_title),
+            musicianModeTitle = stringResource(R.string.auto_scroll_help_musician_title),
+            expandCollapseDescription = stringResource(R.string.auto_scroll_help_expand_desc),
+            playPauseDescription = stringResource(R.string.auto_scroll_help_play_desc),
+            speedScopeDescription = stringResource(R.string.auto_scroll_help_speed_scope_desc),
+            minMaxDescription = stringResource(R.string.auto_scroll_help_min_max_desc),
+            inputModeDescription = stringResource(R.string.auto_scroll_help_input_mode_desc),
+            speedStepDescription = stringResource(R.string.auto_scroll_help_speed_step_desc),
+            scrollToTopDescription = stringResource(R.string.auto_scroll_help_scroll_top_desc),
+            musicianDescription = stringResource(R.string.auto_scroll_help_musician_desc),
+            closeDescription = stringResource(R.string.auto_scroll_help_close_desc),
+            autoAdvanceDescription = stringResource(R.string.auto_scroll_help_auto_advance_desc)
+        ),
+        chapterAdvance = chapterAdvance,
         readerMotionPolicy = readerMotionPolicy,
         isPlaying = isPlaying,
         isTempPaused = isTempPaused,

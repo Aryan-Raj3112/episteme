@@ -17,9 +17,10 @@ internal fun document(
     cloudTtsEnabled: Boolean,
     externalLookupEnabled: Boolean,
     textureDataUri: String?,
-    documentLanguage: String = "en"
+    documentLanguage: String = "en",
+    eInk: Boolean = false
 ): String {
-    val appearance = settings.toDocumentAppearanceCss(textureDataUri)
+    val appearance = settings.toDocumentAppearanceCss(textureDataUri, eInk)
     val align = settings.readerTextAlignCss()
     val webFontCss = settings.readerWebFontCss()
     val family = webFontCss.familyCss
@@ -68,12 +69,13 @@ internal fun document(
         appearance = appearance,
         align = align,
         family = family,
-        verticalMarginY = verticalMarginY
+        verticalMarginY = verticalMarginY,
+        eInk = eInk
     ).replace("\n", "\n          ")
     val script = readerDocumentScript(pageAnchorJson).replace("\n", "\n          ")
     return """
         <!doctype html>
-        <html lang="${documentLanguage.escapeHtml()}" class="${if (settings.readingMode == ReaderReadingMode.PAGINATED) "reader-paginated-root" else "reader-vertical-root"}">
+        <html lang="${documentLanguage.escapeHtml()}" class="${if (settings.readingMode == ReaderReadingMode.PAGINATED) "reader-paginated-root" else "reader-vertical-root"}${if (eInk) " reader-eink" else ""}">
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">

@@ -94,6 +94,8 @@ internal expect fun SharedMobileEpubWebView(
      * [highlightsApplyScript] is pushed, and re-apply it after a document load.
      */
     playbackBandScript: String?,
+    /** Reports the request id whose navigation script was handed to the WebView. */
+    onNavigationApplied: (requestId: Long) -> Unit,
     onBridgeMessage: (method: String, payload: String) -> Unit,
     positionController: SharedMobileEpubWebViewController? = null,
     streamPageLoader: SharedMobileEpubStreamPageLoader? = null,

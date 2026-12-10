@@ -75,7 +75,11 @@ internal object IosFolderBookScope {
      */
     fun resolvePath(ref: String?): String? {
         val decoded = SharedIosBookSourceRef.decode(ref) ?: return null
-        val folderPath = current().resolveFolderPath(decoded.folderName) ?: return null
+        // App-owned roots (cloud-folder materializations) need no security
+        // scope; a bookmark resolver knows nothing about them.
+        val folderPath = IosFolderScopeRegistry.plainPathFor(decoded.folderName)
+            ?: current().resolveFolderPath(decoded.folderName)
+            ?: return null
         return decoded.resolveAgainst(folderPath)
     }
 }
@@ -115,7 +119,40 @@ internal object IosFolderScopeRegistry {
     private val lock = NSLock()
     private val held = mutableMapOf<String, HeldScope>()
 
+    /**
+     * Folder names whose root is an app-owned directory (cloud-folder
+     * materializations) rather than a picker bookmark.
+     *
+     * Android stores these in app storage and reads them with no grant; iOS
+     * mirrors that, but folder-book sidecars still resolve their root through
+     * this registry. Registering the path keeps reading position, highlights
+     * and edited metadata on the same sidecar path Android uses instead of
+     * silently reading an empty map.
+     */
+    private val plainPaths = mutableMapOf<String, String>()
+
     private class HeldScope(val url: NSURL, var count: Int)
+
+    /** Replaces the app-owned root set (Swift publishes it after every pass). */
+    fun replacePlainPaths(paths: Map<String, String>) {
+        lock.lock()
+        plainPaths.clear()
+        paths.forEach { (name, path) ->
+            val normalizedName = name.trim()
+            val normalizedPath = path.trim()
+            if (normalizedName.isNotEmpty() && normalizedPath.isNotEmpty()) {
+                plainPaths[normalizedName] = normalizedPath
+            }
+        }
+        lock.unlock()
+    }
+
+    fun plainPathFor(folderName: String): String? {
+        lock.lock()
+        val path = plainPaths[folderName.trim()]
+        lock.unlock()
+        return path
+    }
 
     /**
      * Takes a scope on [folderName], or returns null when the folder cannot be
@@ -129,6 +166,13 @@ internal object IosFolderScopeRegistry {
      * app-owned paths that need no entitlement.
      */
     fun acquire(folderName: String): IosFolderScopeToken? {
+        // App-owned roots first: they carry no entitlement, so a picker
+        // bookmark of the same name must not shadow them (and vice versa, the
+        // driver below returns null for a name it does not own).
+        plainPathFor(folderName)?.let { folderPath ->
+            val url = NSURL.fileURLWithPath(folderPath)
+            return IosFolderScopeToken(folderName).also { token -> token.scopeURL = url }
+        }
         IosFolderBookScope.driver()?.let { driver ->
             val folderPath = driver.acquire(folderName) ?: return null
             // Swift retains the scoped NSURL and refcounts; Kotlin only needs

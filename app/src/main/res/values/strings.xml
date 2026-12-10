@@ -177,12 +177,23 @@
     <string name="audiobooks_no_ebooks">Add a book to listen with TTS</string>
     <string name="audiobooks_no_ebooks_desc">Supported ebooks will appear here automatically.</string>
     <string name="audiobooks_add">Add audiobook</string>
-    <string name="audiobooks_add_preview_desc">Choose an audiobook file. Multi-file books and folders will be added next.</string>
+    <string name="audiobooks_add_preview_desc">Choose audiobook files or import a folder.</string>
     <string name="audiobooks_coming_later">Multi-file grouping is coming in the next step.</string>
     <!-- Success banner after audiobook import. %1$s = the audiobook title. Example: "Imported The Hobbit". -->
     <string name="audiobooks_imported">Imported %1$s</string>
     <string name="audiobooks_import_failed">Could not import this audiobook.</string>
+    <string name="audiobooks_no_files_found">No audiobooks found in that folder.</string>
+    <plurals name="listen_audiobooks_imported">
+        <item quantity="one">%1$d audiobook added to Listen</item>
+        <item quantity="other">%1$d audiobooks added to Listen</item>
+    </plurals>
+    <plurals name="listen_audiobooks_imported_partial">
+        <item quantity="one">%1$d audiobook added to Listen; %2$d failed</item>
+        <item quantity="other">%1$d audiobooks added to Listen; %2$d failed</item>
+    </plurals>
     <string name="audiobook_notification_channel_name">Audiobook playback</string>
+    <string name="audiobooks_add_files">Choose audiobook files</string>
+    <string name="audiobooks_add_files_desc">Select one or more files; chapters from the same book are merged.</string>
     <string name="audiobooks_add_file">Choose one audio file</string>
     <string name="audiobooks_add_file_desc">For an M4B, MP3, or M4A stored as one file.</string>
     <string name="audiobooks_add_multiple">Choose multiple chapter files</string>
@@ -953,6 +964,22 @@
     <string name="content_desc_select_mode">Select Mode</string>
     <string name="auto_scroll_applies_all_files">Applies to all files</string>
     <string name="auto_scroll_saved_for_file">Saved for this file only</string>
+    <string name="auto_scroll_advance_chapters">Auto-advance chapters</string>
+    <string name="auto_scroll_help">Auto-scroll help</string>
+    <string name="auto_scroll_help_title">Auto-scroll controls</string>
+    <string name="auto_scroll_help_intro">Auto-scroll moves the page for you. Here is what each control does.</string>
+    <string name="auto_scroll_help_input_mode_title">Slider / Step buttons</string>
+    <string name="auto_scroll_help_musician_title">Musician mode</string>
+    <string name="auto_scroll_help_expand_desc">Folds the panel into a compact pill, or opens the full controls.</string>
+    <string name="auto_scroll_help_play_desc">Starts or pauses automatic scrolling. The spinner means a short automatic pause after a chapter change.</string>
+    <string name="auto_scroll_help_speed_scope_desc">Global applies to every book. Local is saved for this book only. The check mark shows the active choice.</string>
+    <string name="auto_scroll_help_min_max_desc">Sets the slowest and fastest speeds available to the slider and step buttons.</string>
+    <string name="auto_scroll_help_input_mode_desc">Switches between dragging a speed slider and tapping − and +.</string>
+    <string name="auto_scroll_help_speed_step_desc">Changes the speed by 0.1× per tap.</string>
+    <string name="auto_scroll_help_scroll_top_desc">Jumps to the top of the current chapter.</string>
+    <string name="auto_scroll_help_musician_desc">Turns the page into large tap zones. Hold the left side for chapter start, the right side for chapter end.</string>
+    <string name="auto_scroll_help_close_desc">Stops auto-scroll and hides these controls.</string>
+    <string name="auto_scroll_help_auto_advance_desc">When on, auto-scroll continues into the next chapter at the chapter end. When off, it stops at the end of the current chapter.</string>
     <!-- Musician Mode locks the reading position to allow hands-free page-reading while playing an instrument. -->
     <string name="content_desc_disable_musician_mode">Disable Musician Mode</string>
     <!-- Musician Mode locks the reading position to allow hands-free page-reading while playing an instrument. -->
@@ -2859,4 +2886,18 @@
     <string name="startup_behavior_open_last_desc">The book you were reading opens automatically when the app starts</string>
     <string name="startup_behavior_home">Start at your library</string>
     <string name="startup_behavior_home_desc">The app always opens on your library so you can pick what to read</string>
+
+    <!-- Listen while reading: the in-reader transport and its read-aloud conflict. Titles are
+         book/chapter data and are passed as raw text, so only the labels live here. -->
+    <string name="now_listening_audiobook">Audiobook</string>
+    <string name="now_listening_generated_narration">Generated narration</string>
+    <string name="now_listening_publisher_narration">Publisher narration</string>
+    <string name="content_desc_pause_listening">Pause listening</string>
+    <string name="content_desc_resume_listening">Resume listening</string>
+    <string name="content_desc_listen_skip_back">Previous chapter</string>
+    <string name="content_desc_listen_skip_forward">Next chapter</string>
+    <string name="content_desc_stop_listening">Stop listening</string>
+    <string name="read_aloud_unavailable_listening">Read aloud unavailable while listening</string>
+    <string name="read_aloud_unavailable_listening_desc">Stop the audiobook to read this book aloud</string>
+    <string name="content_desc_read_aloud_blocked">Read aloud unavailable while listening</string>
 </resources>

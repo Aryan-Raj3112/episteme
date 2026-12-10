@@ -119,6 +119,21 @@ class SharedMarkdownParserTest {
     }
 
     @Test
+    fun footnotesRenderAsLinkedNotes() {
+        val markdown = "Text with a note[^1].\n\n[^1]: The note body."
+
+        val html = SharedMarkdownParser.toHtml(markdown, SharedMarkdownFlags.DEFAULT)!!
+
+        // Every backend must emit the same ids so the reader can pair refs with notes.
+        assertTrue("""<sup><a href="#fn-1" id="fnref-1-1" role="doc-noteref">1</a></sup>""" in html)
+        assertTrue("""<section class="footnotes">""" in html)
+        assertTrue("""<li id="fn-1" role="doc-noteref">""" in html)
+        assertTrue("The note body." in html)
+        assertTrue("""href="#fnref-1-1"""" in html)
+        assertTrue("[^1]" !in html)
+    }
+
+    @Test
     fun fallbackBackendMatchesConverter() {
         if (native) return
         val markdown = "# Fallback\n\ntext"

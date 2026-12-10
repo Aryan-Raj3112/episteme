@@ -2,6 +2,44 @@
 <resources>
     <style name="Theme.Reader" parent="Theme.AppCompat.DayNight.NoActionBar" />
 
+    <!--
+      The text selection handles and the platform's own text highlight are drawn by the
+      framework against the WebView's context theme, not by any Compose surface we own, so
+      they arrive in the platform teal no matter what the app palette says. On a 16-level
+      panel that is the last saturated pixel on the screen, so the reader wraps its WebView
+      in one of these themes while the e-ink profile is on. Both are plain styles applied
+      through a ContextThemeWrapper: they change nothing app-wide and disappear with the
+      wrapper when the mode is off.
+    -->
+    <style name="Theme.Reader.EInkPaper" parent="">
+        <item name="android:colorAccent">#FF000000</item>
+        <item name="android:colorControlActivated">#FF000000</item>
+        <item name="android:colorControlHighlight">#33000000</item>
+        <item name="android:textColorHighlight">#FFDDDDDD</item>
+    </style>
+
+    <style name="Theme.Reader.EInkInk" parent="">
+        <item name="android:colorAccent">#FFFFFFFF</item>
+        <item name="android:colorControlActivated">#FFFFFFFF</item>
+        <item name="android:colorControlHighlight">#33FFFFFF</item>
+        <item name="android:textColorHighlight">#FF333333</item>
+    </style>
+
+    <!--
+      The application theme, used for the window the system draws before the first frame of
+      Compose. It follows the e-ink profile the same way the app palette does: an e-ink
+      reader opens on white paper or on black ink, never on the platform's dark theme,
+      because a wrong-polarity starting window is a full-panel flash on every cold start.
+      The flag is read in MainActivity and only ever changes which of these two is applied.
+    -->
+    <style name="Theme.Reader.EInkApplication.Paper" parent="Theme.Reader">
+        <item name="android:windowBackground">#FFFFFFFF</item>
+    </style>
+
+    <style name="Theme.Reader.EInkApplication.Ink" parent="Theme.Reader">
+        <item name="android:windowBackground">#FF000000</item>
+    </style>
+
     <!-- Modern Splash Screen Theme -->
     <style name="Theme.App.Starting" parent="Theme.SplashScreen">
         <!-- You can specify a background color here if needed, otherwise it defaults to the system's window background -->

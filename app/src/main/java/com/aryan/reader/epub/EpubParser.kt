@@ -79,6 +79,7 @@ import com.aryan.reader.shared.reader.sharedMediaOverlayIndex
 import com.aryan.reader.shared.reader.toMobileEpubExtractionCacheChapter
 import com.aryan.reader.shared.reader.MobileEpubExtractionDirectoryMode
 import com.aryan.reader.shared.reader.mobileEpubExtractionLifecycle
+import com.aryan.reader.shared.reader.filteredMobileEpubTocRows
 
 class EpubParser(private val context: Context) {
     private val jsonSerializer = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -620,7 +621,10 @@ class EpubParser(private val context: Context) {
             chapters = logicalBookContent.chapters, chaptersForPagination = logicalBookContent.chapters,
             images = images,
             pageList = pageTargets,
-            tableOfContents = logicalBookContent.tableOfContents,
+            tableOfContents = filteredMobileEpubTocRows(
+                entries = logicalBookContent.tableOfContents,
+                hiddenChapterPaths = logicalBookContent.chapters.filterNot { it.isInToc }.map { it.absPath }.toSet()
+            ),
             extractionBasePath = extractionBasePath,
             css = cssContent,
             seriesName = metadata.seriesName,
@@ -645,14 +649,16 @@ class EpubParser(private val context: Context) {
             return LogicalBookContent(spineChapters, tableOfContents)
         }
 
-        val tocByPath = tableOfContents
-            .filter { !it.fragmentId.isNullOrBlank() }
-            .groupBy { it.absolutePath }
+        // Every row of a document is tracked, not only the ones that carry a fragment: a parent
+        // row without a fragment still names the document and must follow it into its sections.
+        val tocByPath = tableOfContents.groupBy { it.absolutePath }
         val remappedEntries = mutableMapOf<EpubTocEntry, EpubTocEntry>()
         val logicalChapters = mutableListOf<EpubChapter>()
 
         spineChapters.forEach { spineChapter ->
-            val entries = tocByPath[spineChapter.absPath].orEmpty().distinctBy { it.fragmentId }
+            val documentEntries = tocByPath[spineChapter.absPath].orEmpty()
+            val entries = documentEntries.distinctBy { it.fragmentId }
+                .filter { !it.fragmentId.isNullOrBlank() }
             val sourceFile = File(extractionRoot, spineChapter.contentFilePath())
             if (entries.size < 2 || !sourceFile.isFile) {
                 logicalChapters += spineChapter
@@ -700,9 +706,9 @@ class EpubParser(private val context: Context) {
                 return@forEach
             }
 
+            val sectionRanges = mutableListOf<Pair<String, IntRange>>()
             mergedSections.forEach { section ->
                 val entry = section.entry
-                val rangeEntries = listOf(entry) + section.absorbedEntries
                 // Only the shell (doctype, <html> attributes, <head>) is kept from the clone;
                 // the body is rebuilt from the section's children below.
                 val sectionDocument = cloneDocumentShell(sourceDocument)
@@ -728,8 +734,24 @@ class EpubParser(private val context: Context) {
                     depth = entry.depth,
                     isInToc = true
                 )
-                rangeEntries.forEach { rangeEntry ->
-                    remappedEntries[rangeEntry] = rangeEntry.copy(absolutePath = sectionPath)
+                sectionRanges += sectionPath to (section.startChildIndex until section.endChildIndexExclusive)
+            }
+
+            // A row means "this document, from this anchor". Point each row at the section that
+            // actually holds its anchor — absorbed rows to their merged section, rows whose anchor
+            // collides with an earlier one to the section owning that child, and rows with no
+            // anchor at all to the document's first section. Leaving any row on the original
+            // document path orphaned it: no chapter kept that path once the file was split, so a
+            // tap found no chapter and the reader stayed exactly where it was.
+            documentEntries.forEach { documentEntry ->
+                val anchorChildIndex = documentEntry.fragmentId?.let { fragmentId ->
+                    idChildIndices[fragmentId] ?: nameChildIndices[fragmentId]
+                }
+                val targetSection = anchorChildIndex
+                    ?.let { childIndex -> sectionRanges.lastOrNull { childIndex in it.second } }
+                    ?: sectionRanges.firstOrNull()
+                if (targetSection != null) {
+                    remappedEntries[documentEntry] = documentEntry.copy(absolutePath = targetSection.first)
                 }
             }
         }
@@ -892,6 +914,9 @@ class EpubParser(private val context: Context) {
                                 fallbackTitle = res.title,
                                 navigationMetadata = ncxMetadataMap
                             )
+                            // A section the publisher keeps out of the TOC still reads in
+                            // order, but the drawer must not offer a row for it.
+                            val unlisted = document.isMobileEpubUnlistedSection()
 
                             TempEpubChapter(
                                 url = absPath,
@@ -901,7 +926,7 @@ class EpubParser(private val context: Context) {
                                 plainTextContent = plainText,
                                 htmlContent = "", // OPTIMIZATION: Don't store HTML in memory, it's on disk
                                 depth = navigation.depth,
-                                isInToc = navigation.isInToc
+                                isInToc = navigation.isInToc && !unlisted
                             )
                         }
                         MobileEpubSpineResourceKind.IMAGE -> {

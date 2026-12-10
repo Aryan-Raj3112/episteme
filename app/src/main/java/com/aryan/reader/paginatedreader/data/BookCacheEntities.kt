@@ -25,8 +25,8 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-const val LATEST_PROCESSING_VERSION = 31
-const val LATEST_PAGE_CACHE_VERSION = 10
+const val LATEST_PROCESSING_VERSION = 35
+const val LATEST_PAGE_CACHE_VERSION = 16
 
 @Entity(tableName = "processed_books")
 data class ProcessedBook(

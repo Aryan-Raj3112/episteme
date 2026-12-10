@@ -32,6 +32,7 @@ object MdFlag {
     const val PERMISSIVE_WWW_AUTOLINKS = 0x400
     const val TASKLISTS = 0x800
     const val LATEX_MATH_SPANS = 0x1000
+    const val FOOTNOTES = 0x100000
 }
 
 /**
@@ -47,5 +48,6 @@ object SharedMarkdownFlags {
             MdFlag.PERMISSIVE_URL_AUTOLINKS or
             MdFlag.PERMISSIVE_EMAIL_AUTOLINKS or
             MdFlag.PERMISSIVE_WWW_AUTOLINKS or
-            MdFlag.LATEX_MATH_SPANS
+            MdFlag.LATEX_MATH_SPANS or
+            MdFlag.FOOTNOTES
 }

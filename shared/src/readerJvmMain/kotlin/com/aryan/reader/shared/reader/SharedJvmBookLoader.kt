@@ -20,7 +20,7 @@ import com.aryan.reader.paginatedreader.UserAgentStylesheet
 import com.aryan.reader.paginatedreader.htmlToSemanticBlocks
 import com.aryan.reader.shared.FileType
 import com.aryan.reader.shared.docparse.SharedDocxDocumentParser
-import com.aryan.reader.shared.docparse.SharedOfficeHtmlChapters
+import com.aryan.reader.shared.docparse.SharedDocumentOutline
 import com.aryan.reader.shared.office.SharedOfficeOxide
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -473,9 +473,12 @@ object SharedJvmBookLoader {
             )
             val title = metadata.title.takeUnlessBlank() ?: file.nameWithoutExtension
             val author = metadata.author.takeUnlessBlank()
-            val chapters = parsed?.chapters?.map { chapter ->
-                ParsedChapter(title = chapter.title.orEmpty(), html = chapter.html, plainText = "")
-            }.orEmpty()
+            val chapters = parsed?.let { SharedDocumentOutline.split(it.html) }
+                ?.chapters
+                ?.map { chapter ->
+                    ParsedChapter(title = chapter.title.orEmpty(), html = chapter.html, plainText = "")
+                }
+                .orEmpty()
             if (chapters.isEmpty()) {
                 return htmlBook(
                     file = file,
@@ -513,7 +516,7 @@ object SharedJvmBookLoader {
                 chapterTitle = title
             )
         }
-        val chapters = SharedOfficeHtmlChapters.split(html).map { chapter ->
+        val chapters = SharedDocumentOutline.split(html).chapters.map { chapter ->
             ParsedChapter(title = chapter.title.orEmpty(), html = chapter.html, plainText = "")
         }
         return ParsedDocument(title = title, chapters = chapters)
@@ -535,14 +538,24 @@ object SharedJvmBookLoader {
         }
 
         val title = metadata.title.takeUnlessBlank() ?: file.nameWithoutExtension
+        val author = metadata.author.takeUnlessBlank()
         val html = parseOdtBody(contentBytes)
-        return htmlBook(
-            file = file,
+        if (html.isBlank()) {
+            return htmlBook(
+                file = file,
+                title = title,
+                author = author,
+                html = "<p>This document did not contain readable text.</p>",
+                chapterTitle = title
+            )
+        }
+        return ParsedDocument(
             title = title,
-            author = metadata.author.takeUnlessBlank(),
-            html = html.ifBlank { "<p>This document did not contain readable text.</p>" },
-            chapterTitle = title
-        )
+            author = author,
+            chapters = SharedDocumentOutline.split(html).chapters.map { chapter ->
+                ParsedChapter(title = chapter.title.orEmpty(), html = chapter.html, plainText = "")
+            }
+        ).toBook(file, parseCssRules(emptyMap()))
     }
 
     private fun loadMobi(file: File): SharedEpubBook {

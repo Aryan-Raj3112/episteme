@@ -192,6 +192,81 @@ class EpubParserUnitTest {
     }
 
     @Test
+    fun `toc rows of a split document remap to section files and keep the document opening`() = runTest {
+        val parser = EpubParser(contextWithCache(temp.newFolder("cache-split-document-toc")))
+        val book = parser.createEpubBook(
+            inputStream = ByteArrayInputStream(splitDocumentTocEpubBytes()),
+            bookId = "split-document-toc",
+            shouldUseToc = true,
+            originalBookNameHint = "split-document-toc.epub",
+            extractionDirOverride = temp.newFolder("extract-split-document-toc")
+        )
+
+        // Calibre writes a parent TOC row without a fragment and child rows that name anchors in
+        // the same document. Splitting the document used to leave the parent row pointing at the
+        // now-missing original file, so tapping it did nothing at all.
+        assertEquals(listOf("Chapter One", "Scene Two", "Scene Three"), book.tableOfContents.map { it.label })
+        assertEquals(listOf(0, 1, 1), book.tableOfContents.map { it.depth })
+        assertEquals(2, book.chapters.size)
+        val chapterPaths = book.chapters.map { it.absPath }.toSet()
+        assertTrue(
+            "every TOC row must resolve to an extracted chapter: " +
+                book.tableOfContents.map { it.absolutePath },
+            book.tableOfContents.all { it.absolutePath in chapterPaths }
+        )
+        assertEquals(
+            listOf(book.chapters[0].absPath, book.chapters[0].absPath, book.chapters[1].absPath),
+            book.tableOfContents.map { it.absolutePath }
+        )
+
+        // The pre-anchor document opening belongs to the first section instead of being dropped.
+        assertTrue(book.chapters[0].plainTextContent.contains("Opening paragraph"))
+        assertTrue(book.chapters[0].plainTextContent.contains("Second part text"))
+        assertFalse(book.chapters[0].plainTextContent.contains("Third part text"))
+        assertTrue(book.chapters[1].plainTextContent.contains("Third part text"))
+        val sectionHtmlFiles = book.chapters.map { File(book.extractionBasePath, it.htmlFilePath).readText() }
+        assertTrue(sectionHtmlFiles[0].contains("id=\"s2\""))
+        assertFalse(sectionHtmlFiles[0].contains("id=\"s3\""))
+        assertTrue(sectionHtmlFiles[1].contains("id=\"s3\""))
+    }
+
+    @Test
+    fun `toc rows whose anchors share one body child stay resolvable after sectioning`() = runTest {
+        val parser = EpubParser(contextWithCache(temp.newFolder("cache-shared-anchor-toc")))
+        val book = parser.createEpubBook(
+            inputStream = ByteArrayInputStream(sharedAnchorTocEpubBytes()),
+            bookId = "shared-anchor-toc",
+            shouldUseToc = true,
+            originalBookNameHint = "shared-anchor-toc.epub",
+            extractionDirOverride = temp.newFolder("extract-shared-anchor-toc")
+        )
+
+        // "Part A note" anchors inside Part A's body child, so both rows are cut at the same
+        // child and only one of them can own the section boundary.
+        assertEquals(listOf("Part A", "Part A note", "Part B"), book.tableOfContents.map { it.label })
+        // Both anchors sit in the same body child, so only one of them can title the section.
+        assertEquals(2, book.chapters.size)
+        assertTrue(book.chapters.all { it.title.isNotBlank() })
+        val chapterPaths = book.chapters.map { it.absPath }.toSet()
+        assertTrue(
+            "every TOC row must resolve to an extracted chapter: " +
+                book.tableOfContents.map { it.absolutePath },
+            book.tableOfContents.all { it.absolutePath in chapterPaths }
+        )
+        assertEquals(
+            listOf(book.chapters[0].absPath, book.chapters[0].absPath, book.chapters[1].absPath),
+            book.tableOfContents.map { it.absolutePath }
+        )
+
+        // The nested anchor stays in the section it is read from, so the page-level anchor
+        // lookup still finds it when the row is tapped.
+        val firstSectionHtml = File(book.extractionBasePath, book.chapters[0].htmlFilePath).readText()
+        assertTrue(firstSectionHtml.contains("id=\"part-a\""))
+        assertTrue(firstSectionHtml.contains("id=\"note\""))
+        assertFalse(firstSectionHtml.contains("id=\"part-b\""))
+    }
+
+    @Test
     fun `cloneDocumentShell skips the body copy without changing shell output or the source document`() {
         val source = Jsoup.parse(
             """
@@ -917,6 +992,71 @@ class EpubParserUnitTest {
             <!DOCTYPE html>
             <html><head><title>Fragment</title><meta name="head-marker" content="kept"/></head>
             <body><h1 id="book">Book</h1><h2 id="nested">Nested</h2><h1 id="later">Later</h1></body></html>
+        """.trimIndent()
+    )
+
+    private fun splitDocumentTocEpubBytes(): ByteArray = zipBytes(
+        "META-INF/container.xml" to """
+            <container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>
+        """.trimIndent(),
+        "OEBPS/content.opf" to """
+            <package xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <metadata><dc:title>Split TOC</dc:title></metadata>
+                <manifest>
+                    <item id="chapter" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                </manifest>
+                <spine toc="toc"><itemref idref="chapter"/></spine>
+            </package>
+        """.trimIndent(),
+        "OEBPS/toc.ncx" to """
+            <ncx><navMap>
+                <navPoint><navLabel><text>Chapter One</text></navLabel><content src="chapter1.xhtml"/>
+                    <navPoint><navLabel><text>Scene Two</text></navLabel><content src="chapter1.xhtml#s2"/></navPoint>
+                    <navPoint><navLabel><text>Scene Three</text></navLabel><content src="chapter1.xhtml#s3"/></navPoint>
+                </navPoint>
+            </navMap></ncx>
+        """.trimIndent(),
+        "OEBPS/chapter1.xhtml" to """
+            <!DOCTYPE html>
+            <html><head><title>Split</title></head>
+            <body>
+                <div><h1>Chapter One</h1><p>Opening paragraph that belongs before the first anchor.</p></div>
+                <div id="s2"><h2>Scene Two</h2><p>Second part text.</p></div>
+                <div id="s3"><h2>Scene Three</h2><p>Third part text.</p></div>
+            </body></html>
+        """.trimIndent()
+    )
+
+    private fun sharedAnchorTocEpubBytes(): ByteArray = zipBytes(
+        "META-INF/container.xml" to """
+            <container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>
+        """.trimIndent(),
+        "OEBPS/content.opf" to """
+            <package xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <metadata><dc:title>Shared Anchor</dc:title></metadata>
+                <manifest>
+                    <item id="chapter" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                </manifest>
+                <spine toc="toc"><itemref idref="chapter"/></spine>
+            </package>
+        """.trimIndent(),
+        "OEBPS/toc.ncx" to """
+            <ncx><navMap>
+                <navPoint><navLabel><text>Part A</text></navLabel><content src="chapter1.xhtml#part-a"/>
+                    <navPoint><navLabel><text>Part A note</text></navLabel><content src="chapter1.xhtml#note"/></navPoint>
+                </navPoint>
+                <navPoint><navLabel><text>Part B</text></navLabel><content src="chapter1.xhtml#part-b"/></navPoint>
+            </navMap></ncx>
+        """.trimIndent(),
+        "OEBPS/chapter1.xhtml" to """
+            <!DOCTYPE html>
+            <html><head><title>Anchor</title></head>
+            <body>
+                <div id="part-a"><h1>Part A</h1><p>Alpha text.</p><p><a id="note"></a>Note text.</p></div>
+                <div id="part-b"><h1>Part B</h1><p>Beta text.</p></div>
+            </body></html>
         """.trimIndent()
     )
 

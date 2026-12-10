@@ -1100,6 +1100,7 @@ internal fun com.aryan.reader.tts.TtsPlaybackManager.TtsState.toSharedTtsPlaybac
     com.aryan.reader.shared.SharedTtsPlaybackSnapshot(
         playbackSource = playbackSource,
         bookId = bookId,
+        bookTitle = bookTitle,
         isPlaying = isPlaying,
         isLoading = isLoading,
         chapterTitle = chapterTitle,

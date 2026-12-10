@@ -5,11 +5,13 @@ import android.net.Uri
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.aryan.reader.data.AppDatabase
 import com.aryan.reader.epub.EpubBook
 import com.aryan.reader.epub.EpubParser
 import com.aryan.reader.epub.Fb2Parser
@@ -31,6 +33,7 @@ import com.aryan.reader.search.brief
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,6 +59,9 @@ class GlobalSearchIndexWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        val batchIds = inputData.getStringArray(KEY_BOOK_IDS)?.filterNotNull()?.toTypedArray()
+        if (!batchIds.isNullOrEmpty()) return indexBatch(batchIds)
+
         val bookId = inputData.getString(KEY_BOOK_ID).orEmpty()
         val uriString = inputData.getString(KEY_URI).orEmpty()
         val typeName = inputData.getString(KEY_TYPE).orEmpty()
@@ -69,21 +75,79 @@ class GlobalSearchIndexWorker(
                 GlobalSearchLog.d { "input rejected: unknown type='$typeName' bookId=$bookId" }
                 return Result.failure()
             }
-        if (bookId.isBlank() || uriString.isBlank() || contentHash.isBlank()) {
-            GlobalSearchLog.d { "input rejected: blank field bookId='$bookId' uri='$uriString' hash='$contentHash'" }
-            return Result.failure()
+        val coordinator = SharedGlobalSearchCoordinator(
+            GlobalSearchFileStorage.fromFilesDir(applicationContext.filesDir)
+        )
+        return when (indexBook(coordinator, bookId, uriString, type, displayName, contentHash)) {
+            IndexOutcome.SUCCESS -> Result.success()
+            IndexOutcome.RETRY -> Result.retry()
+            IndexOutcome.FAILURE -> Result.failure()
         }
+    }
 
-        val storage = GlobalSearchFileStorage.fromFilesDir(applicationContext.filesDir)
-        val coordinator = SharedGlobalSearchCoordinator(storage)
+    /**
+     * One work request indexes a bounded batch. The input carries only book ids (a few dozen
+     * bytes each), and the small projection is loaded here, so the Data limit cannot be hit even
+     * with very long SAF URIs.
+     */
+    private suspend fun indexBatch(bookIds: Array<String>): Result {
+        val books = AppDatabase.getDatabase(applicationContext)
+            .recentFileDao()
+            .getSearchIndexBooks(bookIds.toList())
+            .associateBy { it.bookId }
+        val coordinator = SharedGlobalSearchCoordinator(
+            GlobalSearchFileStorage.fromFilesDir(applicationContext.filesDir)
+        )
+        var retry = false
+        var failure = false
+        for (bookId in bookIds) {
+            if (isStopped) return Result.retry()
+            val book = books[bookId] ?: continue
+            val contentHash = "${book.fileSize}:${book.fileContentModifiedTimestamp}"
+            when (
+                indexBook(
+                    coordinator = coordinator,
+                    bookId = book.bookId,
+                    uriString = book.uriString.orEmpty(),
+                    type = book.type,
+                    displayName = book.displayName,
+                    contentHash = contentHash,
+                )
+            ) {
+                IndexOutcome.SUCCESS -> Unit
+                IndexOutcome.RETRY -> retry = true
+                IndexOutcome.FAILURE -> failure = true
+            }
+        }
+        return when {
+            retry -> Result.retry()
+            failure -> Result.failure()
+            else -> Result.success()
+        }
+    }
+
+    private suspend fun indexBook(
+        coordinator: SharedGlobalSearchCoordinator,
+        bookId: String,
+        uriString: String,
+        type: FileType,
+        displayName: String,
+        contentHash: String,
+    ): IndexOutcome {
+        if (bookId.isBlank() || uriString.isBlank() || contentHash.isBlank()) {
+            GlobalSearchLog.d {
+                "input rejected: blank field bookId='$bookId' uri='$uriString' hash='$contentHash'"
+            }
+            return IndexOutcome.FAILURE
+        }
         if (!coordinator.needsIndex(bookId, contentHash)) {
             GlobalSearchLog.d { "already fresh, no work bookId=$bookId hash=$contentHash" }
-            return Result.success()
+            return IndexOutcome.SUCCESS
         }
         if (!SharedGlobalSearchPolicy.isContentSearchable(type)) {
             GlobalSearchLog.d { "unsupported type=$type bookId=$bookId -> removing payload" }
             coordinator.removeBook(bookId)
-            return Result.success()
+            return IndexOutcome.SUCCESS
         }
 
         val uri = Uri.parse(uriString)
@@ -93,26 +157,28 @@ class GlobalSearchIndexWorker(
         } catch (_: FileNotFoundException) {
             GlobalSearchLog.w { "failure: file vanished bookId=$bookId uri=$uriString" }
             coordinator.removeBook(bookId)
-            return Result.failure()
+            return IndexOutcome.FAILURE
         } catch (e: IOException) {
             GlobalSearchLog.w { "retry: transient IO bookId=$bookId cause=${e.brief()}" }
-            return Result.retry()
+            return IndexOutcome.RETRY
         } catch (e: Exception) {
             GlobalSearchLog.w { "failure: unparseable bookId=$bookId cause=${e.brief()}" }
             coordinator.upsertBookChunks(bookId, contentHash, emptyList())
-            return Result.success()
+            return IndexOutcome.SUCCESS
         }
         if (isStopped) {
             GlobalSearchLog.w { "retry: stopped mid-run bookId=$bookId chunksSoFar=${chunks.size}" }
-            return Result.retry()
+            return IndexOutcome.RETRY
         }
         val indexed = coordinator.upsertBookChunks(bookId, contentHash, chunks)
         GlobalSearchLog.d {
             "done bookId=$bookId chunks=${chunks.size} indexed=$indexed " +
                 "tombstone=${!indexed} status=${coordinator.statusOf(bookId)}"
         }
-        return Result.success()
+        return IndexOutcome.SUCCESS
     }
+
+    private enum class IndexOutcome { SUCCESS, RETRY, FAILURE }
 
     private suspend fun extractNativeChunks(
         uri: Uri,
@@ -293,9 +359,18 @@ class GlobalSearchIndexWorker(
         internal const val KEY_TYPE = "type"
         internal const val KEY_NAME = "name"
         internal const val KEY_HASH = "hash"
+        internal const val KEY_BOOK_IDS = "book_ids"
         private const val TAG = "GlobalSearchIndex"
     }
 }
+
+data class GlobalSearchIndexRequest(
+    val bookId: String,
+    val uriString: String?,
+    val type: FileType,
+    val displayName: String,
+    val contentHash: String,
+)
 
 /**
  * Scheduler seam for [GlobalSearchIndexWorker]. Callers pass library books;
@@ -304,6 +379,7 @@ class GlobalSearchIndexWorker(
  */
 object GlobalSearchIndexer {
     private const val WORK_PREFIX = "global_search_"
+    private const val MAX_BATCH_SIZE = 25
     const val WORK_TAG = "global-search-index"
 
     fun workName(bookId: String): String = "$WORK_PREFIX$bookId"
@@ -361,8 +437,62 @@ object GlobalSearchIndexer {
         }
     }
 
+    /**
+     * Groups backfills into bounded work requests. A 10k-book library used to enqueue 10k unique
+     * works (each a scheduler transaction); 25 per request cuts that to 400 while keeping each
+     * worker comfortably inside WorkManager's execution window.
+     */
+    fun enqueueBatch(context: Context, requests: List<GlobalSearchIndexRequest>) {
+        val valid = requests.filter { request ->
+            val valid = request.bookId.isNotBlank() &&
+                !request.uriString.isNullOrBlank() &&
+                request.contentHash.isNotBlank()
+            if (!valid) {
+                GlobalSearchLog.d {
+                    "batch enqueue skipped bookId=$request.bookId type=$request.type"
+                }
+            }
+            valid
+        }
+        valid.chunked(MAX_BATCH_SIZE).forEach { batch ->
+            val ids: Array<String?> = batch.map { it.bookId }.toTypedArray()
+            val request = OneTimeWorkRequestBuilder<GlobalSearchIndexWorker>()
+                .setInputData(
+                    Data.Builder()
+                        .putStringArray(GlobalSearchIndexWorker.KEY_BOOK_IDS, ids)
+                        .build(),
+                )
+                .addTag(WORK_TAG)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiresBatteryNotLow(true)
+                        .build(),
+                )
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
+                .build()
+            val workName = batchWorkName(batch)
+            WorkManager.getInstance(context)
+                .enqueueUniqueWork(workName, ExistingWorkPolicy.KEEP, request)
+            GlobalSearchLog.d {
+                "enqueued batch books=${ids.size} work=$workName ids=${ids.joinToString(",")}"
+            }
+        }
+    }
+
     fun enqueueBook(context: Context, book: BookItem) {
         enqueue(context, book.id, book.path, book.type, book.displayName, contentHashFor(book))
+    }
+
+    private fun batchWorkName(requests: List<GlobalSearchIndexRequest>): String {
+        val key = requests
+            .map { "${it.bookId}:${it.contentHash}" }
+            .sorted()
+            .joinToString("|")
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+        val suffix = digest.take(8).joinToString("") {
+            (it.toInt() and 0xff).toString(16).padStart(2, '0')
+        }
+        return "${WORK_PREFIX}batch_$suffix"
     }
 
     fun cancel(context: Context, bookId: String) {

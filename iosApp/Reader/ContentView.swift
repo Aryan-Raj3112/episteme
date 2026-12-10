@@ -282,9 +282,9 @@ struct ContentView: View {
             audiobookPlayer.onPlaybackSessionEnded = {
                 bridge.notifyAudiobookSessionEnded()
             }
-            bridge.setAudiobookPlayHandler { filePath, positionMs, speed in
+            bridge.setAudiobookPlayHandler { queueJSON, positionMs, speed in
                 audiobookPlayer.play(
-                    filePath: filePath,
+                    queueJSON: queueJSON,
                     positionMs: positionMs.doubleValue,
                     speed: speed.doubleValue
                 )
@@ -437,6 +437,12 @@ struct ContentView: View {
                     deviceId: localAccount.folderSyncDeviceID()
                 )
             }
+            bridge.setCloudFolderMaterializationHandler { [cloudFolderSync] rootId, modeRaw, revision in
+                // Kotlin function-type parameters box `Long`.
+                cloudFolderSync.ensureMaterializationBinding(
+                    rootId: rootId, modeRaw: modeRaw, revision: revision.int64Value
+                )
+            }
             bridge.setCloudFolderConflictResolveHandler { [cloudFolderSync, localAccount] rootId, conflictId, resolution in
                 guard let uid = localAccount.folderSyncAccountID() else { return }
                 cloudFolderSync.resolveConflict(uid: uid, rootId: rootId, conflictId: conflictId, resolutionRaw: resolution)
@@ -468,8 +474,14 @@ struct ContentView: View {
             // the BGTaskScheduler/foreground paths handle the work instead.
             // Same pull-only entry point the BG task uses, so the push path
             // cannot diverge from the scheduled one.
-            IosPushNotifications.pullHandler = { [localAccount] in
+            // A zone-change push can come from either CloudKit zone, so the
+            // wake drives both: the library outbox and the folder executor.
+            // Folder requests coalesce by key, so a burst of pushes still
+            // costs one pass.
+            IosPushNotifications.pullHandler = { [localAccount, cloudFolderSync] in
                 await localAccount.handleBackgroundRefresh()
+                cloudFolderSync.requestSyncAll(replace: false)
+                await cloudFolderSync.awaitIdle()
             }
             #if DEBUG
             // Verifies the push -> pull -> completion chain on a simulator,
@@ -500,17 +512,12 @@ struct ContentView: View {
                 Task { @MainActor in
                     await localStoreKit.handleForegroundResume()
                     localAccount.handleForegroundResume()
-                    // Android parity (CloudFolderHeadListenerCoordinator):
-                    // foreground-only head wake; other-device folder changes
-                    // pull automatically via the debounced listener.
-                    cloudFolderSync.startFolderHeadListener()
                 }
             } else {
                 bridge.updateAppActive(active: false)
                 // Give in-flight cloud sync a grace period to finish, mirroring
                 // WorkManager continuing after the activity stops. Sync work
                 // is idempotent so expiration mid-pass is safe to retry.
-                cloudFolderSync.stopFolderHeadListener()
                 IosBackgroundSync.beginGrace()
                 IosBackgroundSync.scheduleRefresh()
             }

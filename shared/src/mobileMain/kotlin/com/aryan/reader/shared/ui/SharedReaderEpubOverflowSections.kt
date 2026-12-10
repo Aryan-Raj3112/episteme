@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.EpubOverflowMenuSection
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.ReaderTool
 import com.aryan.reader.shared.epubOverflowMenuSections
 import com.aryan.reader.shared.reader.ReaderReadingMode
@@ -315,13 +316,18 @@ fun SharedReaderEpubOverflowSection(
             onCheckedChange = { callbacks.onToggleVolumeScroll?.invoke(it) },
         )
 
-        EpubOverflowMenuSection.PAGE_TURN_ANIM -> EpubOverflowSwitchItem(
-            label = labels.realisticPageTurns,
-            leadingIcon = SharedReaderIcons.PageTurn,
-            checked = state.pageTurnAnimationEnabled,
-            enabled = state.isPaginated,
-            onCheckedChange = callbacks.onTogglePageTurnAnimation,
-        )
+        // E-ink panels cannot animate a curl without leaving a trail of half-painted
+        // frames, so the switch is shown off and disabled instead of pretending to work.
+        EpubOverflowMenuSection.PAGE_TURN_ANIM -> {
+            val eInk = LocalEInkDisplay.current.enabled
+            EpubOverflowSwitchItem(
+                label = labels.realisticPageTurns,
+                leadingIcon = SharedReaderIcons.PageTurn,
+                checked = state.pageTurnAnimationEnabled && !eInk,
+                enabled = state.isPaginated && !eInk,
+                onCheckedChange = callbacks.onTogglePageTurnAnimation,
+            )
+        }
 
         EpubOverflowMenuSection.KEEP_SCREEN_ON -> EpubOverflowSwitchItem(
             label = labels.keepScreenOn,

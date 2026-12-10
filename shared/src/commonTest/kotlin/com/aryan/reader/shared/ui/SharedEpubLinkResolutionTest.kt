@@ -106,6 +106,110 @@ class SharedEpubLinkResolutionTest {
         assertNull(book.locatorForLink("missing.xhtml", "one.xhtml", pages))
     }
 
+    @Test
+    fun `toc tap falls back to the parent row when the tapped row names a missing document`() {
+        val book = anchorBook()
+        val pages = listOf(
+            page(0, chapterIndex = 0, startOffset = 0, endOffset = 50, text = "Chapter one opening."),
+            page(1, chapterIndex = 0, startOffset = 51, endOffset = 100, text = "Second page."),
+            page(2, chapterIndex = 1, startOffset = 0, endOffset = 20, text = "Chapter two text.")
+        )
+        val entries = listOf(
+            SharedEpubTocEntry(label = "Part One", href = "one.xhtml", fragmentId = null, depth = 0),
+            SharedEpubTocEntry(label = "Missing scene", href = "missing.xhtml#scene", fragmentId = "scene", depth = 1)
+        )
+
+        val jump = assertNotNull(book.resolveTocJump(entries, 1, pages))
+
+        assertEquals(0, jump.rowIndex)
+        assertEquals(0, jump.locator.chapterIndex)
+        assertEquals(0, jump.locator.pageIndex)
+    }
+
+    @Test
+    fun `toc tap with no resolvable row or neighbour reports nothing to jump to`() {
+        val book = anchorBook()
+        val pages = listOf(page(0, chapterIndex = 0, startOffset = 0, endOffset = 50, text = "Chapter one opening."))
+        val entries = listOf(
+            SharedEpubTocEntry(label = "Ghost", href = "ghost.xhtml", fragmentId = null, depth = 0)
+        )
+
+        assertNull(book.resolveTocJump(entries, 0, pages))
+    }
+
+    @Test
+    fun `bare fragment resolves across chapters when the owner chapter does not define it`() {
+        val book = tocPageBook()
+        val pages = listOf(
+            page(0, chapterIndex = 0, startOffset = 0, endOffset = 20, text = "Contents"),
+            page(1, chapterIndex = 1, startOffset = 0, endOffset = 40, text = "Chapter One text"),
+            page(2, chapterIndex = 2, startOffset = 0, endOffset = 40, text = "Chapter Two text")
+        )
+
+        // A Word TOC page links `#_Toc1002` while the heading it names was split into
+        // another chapter and neither chapter has a baseHref to match a path against.
+        val (locator, fragment) = assertNotNull(
+            book.locatorForLink("#_Toc1002", ownerHref = null, pages = pages, ownerChapterIndex = 0)
+        )
+
+        assertEquals(2, locator.chapterIndex)
+        assertEquals(2, locator.pageIndex)
+        assertEquals("_Toc1002", fragment)
+    }
+
+    @Test
+    fun `link follows the anchor when its path names a chapter without it`() {
+        val book = tocPageBook()
+        val pages = listOf(
+            page(0, chapterIndex = 0, startOffset = 0, endOffset = 20, text = "Contents"),
+            page(1, chapterIndex = 1, startOffset = 0, endOffset = 40, text = "Chapter One text"),
+            page(2, chapterIndex = 2, startOffset = 0, endOffset = 40, text = "Chapter Two text")
+        )
+
+        val (locator, _) = assertNotNull(
+            book.locatorForLink("page_1.html#_Toc1001", "page_1.html", pages, ownerChapterIndex = 0)
+        )
+
+        assertEquals(1, locator.chapterIndex)
+        assertEquals(1, locator.pageIndex)
+    }
+
+    /** An office import: the TOC is its own page, the headings became separate pages, no baseHref. */
+    private fun tocPageBook(): SharedEpubBook = SharedEpubBook(
+        id = "toc-page-book",
+        fileName = "toc.docx",
+        title = "TOC Page Book",
+        author = null,
+        chapters = listOf(
+            SharedEpubChapter(
+                id = "page-one",
+                title = "Page 1",
+                plainText = "Contents Chapter One Chapter Two",
+                htmlContent = """
+                    <html><body>
+                    <p><a href="#_Toc1001">Chapter One</a></p>
+                    <p><a href="#_Toc1002">Chapter Two</a></p>
+                    </body></html>
+                """.trimIndent(),
+                baseHref = "page_1.html"
+            ),
+            SharedEpubChapter(
+                id = "page-two",
+                title = "Chapter One",
+                plainText = "Chapter One text",
+                htmlContent = """<html><body><h1><a id="_Toc1001"></a>Chapter One</h1><p>Chapter One text</p></body></html>""",
+                baseHref = null
+            ),
+            SharedEpubChapter(
+                id = "page-three",
+                title = "Chapter Two",
+                plainText = "Chapter Two text",
+                htmlContent = """<html><body><h1><a id="_Toc1002"></a>Chapter Two</h1><p>Chapter Two text</p></body></html>""",
+                baseHref = null
+            )
+        )
+    )
+
     private fun anchorBook(): SharedEpubBook {
         val first = SemanticParagraph(
             text = "Chapter one opening.",

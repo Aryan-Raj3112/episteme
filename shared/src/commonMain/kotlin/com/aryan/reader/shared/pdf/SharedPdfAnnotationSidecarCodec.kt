@@ -66,10 +66,18 @@ object SharedPdfAnnotationSidecarCodec {
     }
 
     fun withCanonicalAnnotations(data: JsonObject): JsonObject {
-        if (data[KEY_PDF_ANNOTATIONS] != null) return data
+        val deletions = annotationDeletionsFromData(data)
+        if (data[KEY_PDF_ANNOTATIONS] != null) {
+            // Canonical annotations are authoritative. When a delete exists, old readers and
+            // the Android artifact files still consume the legacy mirrors, so repair those
+            // mirrors instead of leaving deleted IDs behind in `ink`/`textBoxes`/`highlights`.
+            if (deletions.isEmpty() || !data.hasLegacyAndroidAnnotationPayload()) return data
+            return legacyAndroidDataFromAnnotations(annotationsFromData(data), data)
+        }
         val annotations = annotationsFromData(data)
-        if (annotations.isEmpty() && !data.hasLegacyAndroidAnnotationPayload()) return data
-        return JsonObject(data + (KEY_PDF_ANNOTATIONS to encodeAnnotationsElement(annotations)))
+        if (annotations.isEmpty() && !data.hasLegacyAndroidAnnotationPayload() && deletions.isEmpty()) return data
+        val canonical = JsonObject(data + (KEY_PDF_ANNOTATIONS to encodeAnnotationsElement(annotations)))
+        return if (deletions.isEmpty()) canonical else legacyAndroidDataFromAnnotations(annotations, canonical)
     }
 
     fun canonicalizeDataJson(rawDataJson: String): String {
@@ -184,7 +192,11 @@ object SharedPdfAnnotationSidecarCodec {
         } else {
             base.remove(KEY_PDF_ANNOTATION_DELETIONS)
         }
-        return json.encodeToString(JsonElement.serializer(), JsonObject(base))
+        // Repair the legacy mirrors against the merged canonical snapshot. Merging without this
+        // can keep a deleted annotation in `ink`/`textBoxes`/`highlights` even though the
+        // tombstone removed it from `pdfAnnotations`, so the other device imports stale files.
+        val merged = withCanonicalAnnotations(JsonObject(base))
+        return json.encodeToString(JsonElement.serializer(), merged)
     }
 
     fun mergeAnnotationSnapshots(
@@ -270,11 +282,14 @@ object SharedPdfAnnotationSidecarCodec {
 
     fun legacyAndroidDataJsonFromCanonical(rawDataJson: String): String {
         val data = parseObjectOrNull(rawDataJson) ?: return rawDataJson
-        val annotations = annotationsFromData(data)
-        if (annotations.isEmpty() && data[KEY_PDF_ANNOTATIONS] == null) return rawDataJson
+        // A deletion-only payload is meaningful even when it has no live annotations: peers
+        // must receive explicit empty artifact arrays or their deleted copies survive import.
+        val canonical = withCanonicalAnnotations(data)
+        val annotations = annotationsFromData(canonical)
+        if (annotations.isEmpty() && canonical[KEY_PDF_ANNOTATIONS] == null) return rawDataJson
         return json.encodeToString(
             JsonElement.serializer(),
-            legacyAndroidDataFromAnnotations(annotations, data)
+            legacyAndroidDataFromAnnotations(annotations, canonical)
         )
     }
 

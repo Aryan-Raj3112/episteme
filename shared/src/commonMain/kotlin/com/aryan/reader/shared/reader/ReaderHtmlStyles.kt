@@ -8,7 +8,8 @@ internal fun readerDocumentStyles(
     appearance: ReaderDocumentAppearanceCss,
     align: String,
     family: String,
-    verticalMarginY: Int
+    verticalMarginY: Int,
+    eInk: Boolean = false
 ): String = """
           <style>
             $bookCss
@@ -40,6 +41,7 @@ internal fun readerDocumentStyles(
               --reader-align: $align;
               --reader-family: $family;
             }
+            ${if (eInk) readerEInkDocumentCss() else ""}
             html, body {
               min-height: 100%;
               /* Android benchmark (epub_reader.js) uses !important for body
@@ -746,4 +748,43 @@ internal fun readerDocumentStyles(
             }
           </style>
           <style id="reader-texture-style">${appearance.textureOverlayCss}</style>
+""".trimIndent()
+
+/**
+ * E-ink rules layered on top of the normal reader document.
+ *
+ * These are hardware rules, not preferences: an e-ink panel has no frame rate to
+ * animate at, dithers any colour it is handed, and ghosts every half-painted pixel.
+ * The publication's typography, margins and alignment are deliberately untouched.
+ */
+fun readerEInkDocumentCss(): String = """
+            html.reader-eink {
+              scroll-behavior: auto !important;
+              -webkit-tap-highlight-color: transparent !important;
+            }
+            /* Every painted pixel of book content, wherever the pipeline puts it. A cover
+               page is often an `<svg><image></svg>` outside any content wrapper, and a
+               pipeline-specific class must not decide whether it is desaturated. */
+            html.reader-eink img,
+            html.reader-eink svg,
+            html.reader-eink video,
+            html.reader-eink canvas,
+            html.reader-eink [style*="background-image"] {
+              filter: grayscale(1) !important;
+            }
+            html.reader-eink a {
+              color: var(--reader-fg) !important;
+              text-decoration: underline !important;
+              background: none !important;
+            }
+            html.reader-eink ::selection {
+              background: var(--reader-fg) !important;
+              color: var(--reader-bg) !important;
+            }
+            html.reader-eink .reader-highlight {
+              background: var(--reader-highlight) !important;
+              text-decoration: underline dotted !important;
+              text-decoration-thickness: 1px !important;
+              text-underline-offset: 2px !important;
+            }
 """.trimIndent()

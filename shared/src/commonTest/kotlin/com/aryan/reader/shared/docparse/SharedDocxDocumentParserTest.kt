@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 class SharedDocxDocumentParserTest {
 
     @Test
-    fun splitsChaptersAtHeadingStylesAndFormatsRuns() {
+    fun rendersHeadingStylesAndFormatsRuns() {
         val documentXml = """
             <w:document xmlns:w="urn:schemas">
               <w:body>
@@ -20,14 +20,15 @@ class SharedDocxDocumentParserTest {
             </w:document>
         """.trimIndent()
 
-        val result = assertNotNull(SharedDocxDocumentParser.parse(documentXml))
-        // Content before the first heading forms its own untitled section, like
-        // Android's HTML import pipeline.
-        assertEquals(listOf("Book Title", null, "Chapter One", null), result.chapters.map { it.title })
-        assertTrue("<h1>Book Title</h1>" in result.chapters[0].html)
-        assertTrue("<strong><em>Bold italic</em></strong>" in result.chapters[1].html)
-        assertTrue(" plain</p>" in result.chapters[1].html)
-        assertTrue("<p>Body text</p>" in result.chapters[3].html)
+        val parsed = assertNotNull(SharedDocxDocumentParser.parse(documentXml))
+        val outline = SharedDocumentOutline.split(parsed.html)
+
+        // Chaptering is the outline's job now: one chapter per top-level heading, body included.
+        assertEquals(listOf("Book Title", "Chapter One"), outline.chapters.map { it.title })
+        assertTrue("<h1 id=\"sec-1\">Book Title</h1>" in outline.chapters[0].html)
+        assertTrue("<strong><em>Bold italic</em></strong>" in outline.chapters[0].html)
+        assertTrue(" plain</p>" in outline.chapters[0].html)
+        assertTrue("<p>Body text</p>" in outline.chapters[1].html)
     }
 
     @Test
@@ -51,11 +52,10 @@ class SharedDocxDocumentParserTest {
         """.trimIndent()
 
         val result = assertNotNull(SharedDocxDocumentParser.parse(documentXml, numberingXml))
-        val html = result.chapters.single().html
-        assertTrue("<ol>" in html)
-        assertTrue("<li>first</li>" in html)
-        assertTrue("</ol>\n<ul>" in html)
-        assertTrue("<li>bullet</li>" in html)
+        assertTrue("<ol>" in result.html)
+        assertTrue("<li>first</li>" in result.html)
+        assertTrue("</ol>\n<ul>" in result.html)
+        assertTrue("<li>bullet</li>" in result.html)
     }
 
     @Test
@@ -78,7 +78,7 @@ class SharedDocxDocumentParserTest {
         val result = assertNotNull(
             SharedDocxDocumentParser.parse(documentXml, hyperlinkTargets = targets),
         )
-        assertTrue("""<a href="https://example.com">link text</a>""" in result.chapters.single().html)
+        assertTrue("""<a href="https://example.com">link text</a>""" in result.html)
     }
 
     @Test
@@ -103,6 +103,34 @@ class SharedDocxDocumentParserTest {
                 if (id == "img1") "data:image/png;base64,QUJD" else null
             }),
         )
-        assertTrue("""<img src="data:image/png;base64,QUJD" />""" in result.chapters.single().html)
+        assertTrue("""<img src="data:image/png;base64,QUJD" />""" in result.html)
+    }
+
+    @Test
+    fun emitsAnchorsForWordBookmarksSoTocLinksResolve() {
+        // A Word TOC is `w:hyperlink w:anchor` pointing at `w:bookmarkStart`;
+        // without the anchor the rendered link has nowhere to go.
+        val documentXml = """
+            <w:document xmlns:w="urn:schemas">
+              <w:body>
+                <w:p><w:hyperlink w:anchor="_Toc1001"><w:r><w:t>Chapter One</w:t></w:r></w:hyperlink></w:p>
+                <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+                  <w:bookmarkStart w:id="0" w:name="_Toc1001"/>
+                  <w:r><w:t>Chapter One</w:t></w:r>
+                  <w:bookmarkEnd w:id="0"/>
+                </w:p>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+
+        val result = assertNotNull(SharedDocxDocumentParser.parse(documentXml))
+
+        assertTrue("""<a href="#_Toc1001">Chapter One</a>""" in result.html)
+        val outline = SharedDocumentOutline.split(result.html)
+        val heading = outline.entries.single { it.label == "Chapter One" }
+        assertEquals("_Toc1001", heading.anchorId)
+        assertTrue("""<a id="_Toc1001"></a>""" in outline.chapters[heading.chapterIndex].html)
+        // The outline reuses the bookmark instead of injecting a second id.
+        assertTrue("<h1 id=\"" !in outline.chapters[heading.chapterIndex].html)
     }
 }

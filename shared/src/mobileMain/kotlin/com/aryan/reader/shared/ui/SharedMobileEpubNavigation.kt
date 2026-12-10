@@ -72,6 +72,8 @@ import com.aryan.reader.shared.reader.SharedEpubBook
 import com.aryan.reader.shared.reader.SharedEpubTocEntry
 import com.aryan.reader.shared.reader.SharedMediaOverlayProjection
 import com.aryan.reader.shared.reader.findElementOffset
+import com.aryan.reader.shared.reader.normalizeMobileEpubPath
+import com.aryan.reader.shared.reader.percentDecodeMobileEpubPath
 import com.aryan.reader.paginatedreader.SemanticTextBlock
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json

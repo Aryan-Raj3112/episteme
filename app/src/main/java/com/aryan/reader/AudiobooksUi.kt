@@ -1,9 +1,15 @@
 package com.aryan.reader
 
+import com.aryan.reader.data.toSharedAudiobook
 import com.aryan.reader.shared.calculateSharedTtsAudiobookProgress
+import com.aryan.reader.shared.chapterAt
 import com.aryan.reader.shared.compareByNatural
 import com.aryan.reader.shared.compareNatural
+import com.aryan.reader.shared.effectiveDurationMs
+import com.aryan.reader.shared.effectiveParts
 import com.aryan.reader.shared.isOverlay
+import com.aryan.reader.shared.progressFraction
+import com.aryan.reader.shared.toPlaybackRequest
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -71,6 +77,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -118,7 +125,11 @@ import com.aryan.reader.tts.saveListenNativeVoice
 import com.aryan.reader.tts.saveListenTtsMode
 import com.aryan.reader.tts.saveListenTtsSpeaker
 import com.aryan.reader.tts.saveListenTtsSpeakerName
+import com.aryan.reader.data.AudiobookChapterEntity
 import com.aryan.reader.data.AudiobookEntity
+import com.aryan.reader.data.AudiobookImporter
+import com.aryan.reader.data.AudiobookPartEntity
+import com.aryan.reader.data.AudiobookWithParts
 import com.aryan.reader.data.RecentFileItem
 import com.aryan.reader.epubreader.loadTtsPitch
 import com.aryan.reader.epubreader.loadTtsSpeechRate
@@ -185,6 +196,7 @@ internal data class AudiobookUiItem(
     val autoStart: Boolean = false,
     val addedAt: Long = 0L,
     val lastListenedAt: Long = 0L,
+    val sharedAudiobook: com.aryan.reader.shared.SharedAudiobook? = null,
 )
 
 internal fun filterAudiobooks(items: List<AudiobookUiItem>, status: AudiobookUiStatus): List<AudiobookUiItem> =
@@ -295,63 +307,41 @@ internal fun listenVoicePickKey(context: android.content.Context): String =
         loadListenNativeVoice(context),
     ).joinToString("\u001F")
 
-internal fun AudiobookEntity.toUiItem(
-    libraryItem: RecentFileItem? = null
-): AudiobookUiItem {
-    val progress = if (durationMs > 0L) {
-        positionMs.toFloat() / durationMs.toFloat()
-    } else {
-        0f
-    }
-
-    val minutes = (durationMs - positionMs)
-        .coerceAtLeast(0L) / 60_000L
+internal fun AudiobookWithParts.toUiItem(): AudiobookUiItem {
+    val model = toSharedAudiobook()
+    val progress = model.progressFraction
+    val remainingMs = (model.effectiveDurationMs - model.positionMs).coerceAtLeast(0L)
+    val minutes = remainingMs / 60_000L
 
     val remaining = when {
-        durationMs <= 0L -> "Duration unavailable"
+        model.effectiveDurationMs <= 0L -> "Duration unavailable"
         minutes >= 60L -> "${minutes / 60} hr ${minutes % 60} min"
         else -> "$minutes min"
     }
-
-    val lastListenedAt = if (positionMs > 0L) {
-        maxOf(
-            libraryItem?.readingPositionModifiedTimestamp ?: 0L,
-            libraryItem?.timestamp ?: 0L
-        )
-    } else {
-        0L
-    }
+    val chapter = model.chapterAt(model.positionMs)?.title
+        ?: model.effectiveParts.takeIf { it.size > 1 }?.let { "${it.size} parts" }
+        ?: model.format
 
     return AudiobookUiItem(
-        id = bookId,
-        title = title,
-        author = author ?: "Unknown author",
-        narrator = narrator ?: author ?: "Unknown narrator",
-        chapter = format,
-        progress = progress.coerceIn(0f, 1f),
+        id = model.bookId,
+        title = model.title,
+        author = model.author ?: "Unknown author",
+        narrator = model.narrator ?: model.author ?: "Unknown narrator",
+        chapter = chapter,
+        progress = progress,
         remaining = remaining,
-        playbackRequest = AudiobookPlaybackRequest(
-            bookId = bookId,
-            filePath = filePath,
-            title = title,
-            author = author,
-            narrator = narrator,
-            album = album,
-            coverPath = coverPath,
-            positionMs = positionMs,
-            durationMs = durationMs,
-            speed = playbackSpeed
-        ),
-        coverPath = coverPath,
-        addedAt = addedAt,
-        lastListenedAt = lastListenedAt
+        playbackRequest = model.toPlaybackRequest(),
+        coverPath = model.coverPath,
+        addedAt = model.addedAt,
+        lastListenedAt = model.lastListenedAt,
+        sharedAudiobook = model,
     )
 }
 
 @Composable
 internal fun AudiobooksLibrarySection(
     modifier: Modifier,
-    audiobooks: List<AudiobookEntity>,
+    audiobooks: List<AudiobookWithParts>,
     libraryBooks: List<RecentFileItem>,
     ttsProgress: List<BookTtsListeningProgressEntity>,
     playback: com.aryan.reader.shared.SharedAudiobookPlaybackState,
@@ -364,32 +354,8 @@ internal fun AudiobooksLibrarySection(
     onPlayAudiobookClick: (AudiobookUiItem) -> Unit = onAudiobookClick,
 ) {
     val adapterLibraryBooksById = remember(libraryBooks) { libraryBooks.associateBy(RecentFileItem::bookId) }
-    val sharedAudiobooks = remember(audiobooks, adapterLibraryBooksById) {
-        audiobooks.map { audiobook ->
-            val libraryItem = adapterLibraryBooksById[audiobook.bookId]
-            com.aryan.reader.shared.SharedAudiobook(
-                bookId = audiobook.bookId,
-                filePath = audiobook.filePath,
-                format = audiobook.format,
-                title = audiobook.title,
-                author = audiobook.author,
-                album = audiobook.album,
-                narrator = audiobook.narrator,
-                durationMs = audiobook.durationMs,
-                positionMs = audiobook.positionMs,
-                playbackSpeed = audiobook.playbackSpeed,
-                coverPath = audiobook.coverPath,
-                addedAt = audiobook.addedAt,
-                lastListenedAt = if (audiobook.positionMs > 0L) {
-                    maxOf(
-                        libraryItem?.readingPositionModifiedTimestamp ?: 0L,
-                        libraryItem?.timestamp ?: 0L,
-                    )
-                } else {
-                    0L
-                },
-            )
-        }
+    val sharedAudiobooks = remember(audiobooks) {
+        audiobooks.map(AudiobookWithParts::toSharedAudiobook)
     }
     val sharedTtsItems = remember(libraryBooks, ttsProgress) {
         com.aryan.reader.shared.buildSharedTtsListenItems(
@@ -418,13 +384,13 @@ internal fun AudiobooksLibrarySection(
         ttsItems = sharedTtsItems,
         ttsPlayback = ttsPlayback,
         onOpenPlayer = { sharedBook ->
-            audiobooks.firstOrNull { it.bookId == sharedBook.bookId }
-                ?.toUiItem(adapterLibraryBooksById[sharedBook.bookId])
+            audiobooks.firstOrNull { it.audiobook.bookId == sharedBook.bookId }
+                ?.toUiItem()
                 ?.let(onAudiobookClick)
         },
         onPlayAudiobook = { sharedBook ->
-            audiobooks.firstOrNull { it.bookId == sharedBook.bookId }
-                ?.toUiItem(adapterLibraryBooksById[sharedBook.bookId])
+            audiobooks.firstOrNull { it.audiobook.bookId == sharedBook.bookId }
+                ?.toUiItem()
                 ?.let(onPlayAudiobookClick)
         },
         onOpenTtsPlayer = { item, _ ->
@@ -597,38 +563,14 @@ private fun AudiobookContinueCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AudiobookAddSheet(
-    onChooseFile: () -> Unit,
-    onChooseMultiple: () -> Unit,
+    onChooseFiles: () -> Unit,
     onChooseFolder: () -> Unit,
-    onDismiss: () -> Unit,
-    onChooseTtsBook: (() -> Unit)? = null
-) {
-    com.aryan.reader.shared.ui.SharedMobileAudiobookAddSheet(
-        onChooseFile = onChooseFile,
-        onChooseMultiple = onChooseMultiple,
-        onChooseFolder = onChooseFolder,
-        onDismiss = onDismiss,
-        onChooseTtsBook = onChooseTtsBook,
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun TtsBookPickerSheet(
-    books: List<RecentFileItem>,
-    onBookSelected: (RecentFileItem) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val booksById = remember(books) { books.associateBy(RecentFileItem::bookId) }
-    com.aryan.reader.shared.ui.SharedMobileTtsBookPickerSheet(
-        books = remember(books) { books.map(RecentFileItem::toSharedBookItem) },
-        onBookSelected = { sharedBook -> booksById[sharedBook.id]?.let(onBookSelected) },
+    com.aryan.reader.shared.ui.SharedMobileAudiobookAddSheet(
+        onChooseFiles = onChooseFiles,
+        onChooseFolder = onChooseFolder,
         onDismiss = onDismiss,
-        coverContent = { sharedBook, modifier ->
-            booksById[sharedBook.id]?.let { book ->
-                ThemedBookCover(item = book, modifier = modifier, contentDescription = book.cardTitle())
-            }
-        },
     )
 }
 
@@ -637,10 +579,11 @@ internal fun TtsBookPickerSheet(
     item: AudiobookUiItem,
     onBeforePlay: () -> Unit,
     onDismiss: () -> Unit,
-    getAuthToken: suspend () -> String? = { null }
+    getAuthToken: suspend () -> String? = { null },
+    listenTtsController: BookTtsAudiobookController? = null,
 ) {
     if (item.isTts) {
-        BookTtsPlayerSheet(item, onDismiss, getAuthToken)
+        BookTtsPlayerSheet(item, onDismiss, getAuthToken, listenTtsController)
         return
     }
     val context = LocalContext.current
@@ -661,7 +604,7 @@ internal fun TtsBookPickerSheet(
     DisposableEffect(controller) { onDispose(controller::release) }
     val request = item.playbackRequest
     val sharedAudiobook = remember(item) {
-        com.aryan.reader.shared.SharedAudiobook(
+        item.sharedAudiobook ?: com.aryan.reader.shared.SharedAudiobook(
             bookId = item.id,
             filePath = request?.filePath.orEmpty(),
             format = item.chapter,
@@ -675,6 +618,8 @@ internal fun TtsBookPickerSheet(
             coverPath = item.coverPath,
             addedAt = item.addedAt,
             lastListenedAt = item.lastListenedAt,
+            parts = request?.parts.orEmpty(),
+            chapters = request?.chapters.orEmpty(),
         )
     }
     com.aryan.reader.shared.ui.SharedMobileAudiobookPlayerSheet(
@@ -702,14 +647,18 @@ internal fun TtsBookPickerSheet(
 private fun BookTtsPlayerSheet(
     item: AudiobookUiItem,
     onDismiss: () -> Unit,
-    getAuthToken: suspend () -> String? = { null }
+    getAuthToken: suspend () -> String? = { null },
+    listenTtsController: BookTtsAudiobookController? = null,
 ) {
     val context = LocalContext.current
     var customSleepTimers by remember(context) { mutableStateOf(loadCustomSleepTimerMinutes(context)) }
     val sourceBook = item.sourceBook ?: return
-    val controller = remember(sourceBook.bookId) {
+    // The app-scoped controller is shared with the host that keeps the session audible after the
+    // sheet closes; a sheet-local fallback keeps previews and tests working without a host.
+    val controller = listenTtsController ?: remember(sourceBook.bookId) {
         BookTtsAudiobookController(context, authTokenProvider = getAuthToken)
     }
+    val ownsController = listenTtsController == null
     val prepared by controller.uiState.collectAsStateWithLifecycle()
     val playback by controller.listenPlaybackState.collectAsStateWithLifecycle()
     val overlayInfo by controller.overlayInfo.collectAsStateWithLifecycle()
@@ -799,7 +748,9 @@ private fun BookTtsPlayerSheet(
         listenSource = listenSource,
         onListenSourceChange = { source -> controller.selectListenSource(source) },
     )
-    DisposableEffect(controller) { onDispose(controller::release) }
+    DisposableEffect(controller) {
+        onDispose { if (ownsController) controller.release() }
+    }
 
     // Voice picks across every tab (engine, cloud speaker, device voice)
     // funnel through one restart: the service applies voice/mode only at

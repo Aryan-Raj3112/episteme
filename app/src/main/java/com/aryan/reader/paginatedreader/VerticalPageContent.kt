@@ -35,6 +35,7 @@ import coil.request.ImageRequest.Builder
 import com.aryan.reader.epubreader.UserHighlight
 import java.io.File
 import timber.log.Timber
+import com.aryan.reader.shared.LocalEInkImageColorFilter
 import com.aryan.reader.shared.reader.SharedPlaybackFragment
 import com.aryan.reader.shared.reader.sharedPlaybackFragmentRangeInBlock
 
@@ -403,7 +404,8 @@ private fun VerticalPageImageBlock(
                 .offset(y = topDecorDp)
                 .width(with(density) { widthPx.toDp() })
                 .height(with(density) { heightPx.toDp() }),
-            contentScale = imageContentScale(block.style)
+            contentScale = imageContentScale(block.style),
+            colorFilter = LocalEInkImageColorFilter.current,
         )
     }
 }

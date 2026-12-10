@@ -19,6 +19,7 @@
  */
 package com.aryan.reader.epub
 
+import com.aryan.reader.shared.reader.mobileEpubUnlistedChapterClasses
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
@@ -77,4 +78,18 @@ class EpubXMLFileParser(
             effectiveHtmlPath = pathWithFragment
         )
     }
+}
+
+/**
+ * Whether a spine document is *unlisted*: it keeps its place in the reading
+ * order but the publisher left it out of the table of contents.
+ *
+ * Only the document's own landmark heading is consulted — the first `<h1>`..`<h6>`
+ * — because that is where a book declares what a section is. Without this the
+ * drawer shows such a section as an unlabelled gap: a row for a front-matter
+ * crumb nobody asked to browse.
+ */
+fun Document.isMobileEpubUnlistedSection(): Boolean {
+    val heading = selectFirst("h1, h2, h3, h4, h5, h6") ?: return false
+    return heading.classNames().any { it.lowercase() in mobileEpubUnlistedChapterClasses }
 }

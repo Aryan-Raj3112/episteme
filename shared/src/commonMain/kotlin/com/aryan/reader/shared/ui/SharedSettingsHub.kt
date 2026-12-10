@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.BuiltInPdfReaderThemes
 import com.aryan.reader.shared.CustomFontItem
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.eInkTextureNote
 import com.aryan.reader.shared.ReaderAction
 import com.aryan.reader.shared.ReaderTheme
 import com.aryan.reader.shared.ReaderToolbarPreferences
@@ -939,6 +941,16 @@ private fun SettingsEmptySearch(
     }
 }
 
+/**
+ * Explains where textured themes and strength went while a display profile owns the
+ * page. Without it the hidden controls read as a bug rather than a rule.
+ */
+@Composable
+internal fun SharedReaderEInkTextureNote() {
+    if (!LocalEInkDisplay.current.enabled) return
+    SettingsInlineNote(eInkTextureNote)
+}
+
 @Composable
 private fun SettingsInlineNote(note: SharedSettingsItemModel) {
     Row(
@@ -1011,6 +1023,7 @@ private fun SettingsDetailPage(
                         )
                     }
                     SharedSettingsDestination.EPUB_THEME_TEXTURE -> {
+                        SharedReaderEInkTextureNote()
                         SharedReaderThemeControls(
                             settings = settings,
                             customThemes = customReaderThemes,
@@ -1042,6 +1055,7 @@ private fun SettingsDetailPage(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            SharedReaderEInkTextureNote()
                             SharedReaderThemeControls(
                                 settings = pdfSettings,
                                 builtInThemes = BuiltInPdfReaderThemes,
@@ -1206,6 +1220,7 @@ private fun SharedSettingsAction.iconForSettings(): ImageVector {
         SharedSettingsAction.TEST_SPEECH_BUBBLE_DETECTION -> Icons.Default.BugReport
         SharedSettingsAction.EXPORT_LOGS -> Icons.Default.Share
         SharedSettingsAction.FPS_OVERLAY -> Icons.Default.Tune
+        SharedSettingsAction.DEBUG_MARKETING_THEME -> Icons.Default.Palette
         SharedSettingsAction.HELP_FEEDBACK -> Icons.Default.Feedback
         SharedSettingsAction.SUPPORT -> Icons.Default.Favorite
         SharedSettingsAction.ABOUT -> Icons.Default.Info

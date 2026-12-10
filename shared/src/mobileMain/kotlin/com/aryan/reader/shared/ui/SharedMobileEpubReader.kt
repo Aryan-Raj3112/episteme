@@ -12,7 +12,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.pager.HorizontalPager
@@ -80,9 +79,12 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.BookItem
+import com.aryan.reader.shared.SystemUiMode
 import com.aryan.reader.shared.isReaderOwnedTtsSession
 import com.aryan.reader.shared.Tag
 import com.aryan.reader.shared.CustomFontItem
+import com.aryan.reader.shared.LocalEInkDisplay
+import com.aryan.reader.shared.forEInk
 import com.aryan.reader.shared.ReaderLocator
 import com.aryan.reader.shared.reader.logSharedReaderDiagnostic
 import com.aryan.reader.paginatedreader.EpubChapterTextIndex
@@ -116,7 +118,10 @@ import com.aryan.reader.shared.PageInfoPosition
 import com.aryan.reader.shared.ReaderTool
 import com.aryan.reader.shared.ReaderToolbarPreferences
 import com.aryan.reader.shared.migrateReaderBottomToolIds
+import com.aryan.reader.shared.SharedNowListeningBarState
+import com.aryan.reader.shared.SharedReaderTtsAvailability
 import com.aryan.reader.shared.SharedReaderTtsMiniBarState
+import com.aryan.reader.shared.sharedReaderTtsAvailability
 import com.aryan.reader.shared.ReaderTtsReplacementPreferences
 import com.aryan.reader.shared.ReaderTtsOverlaySize
 import com.aryan.reader.shared.readerTtsOverlayAlignmentBias
@@ -130,6 +135,7 @@ import com.aryan.reader.shared.withoutMatchingReaderBookmarks
 import com.aryan.reader.shared.readerLifecycleAction
 import com.aryan.reader.shared.readerAutoScrollPixelsPerSecond
 import com.aryan.reader.shared.readerAutoScrollBoundaryAction
+import com.aryan.reader.shared.readerAutoScrollManualStartAdvancesChapter
 import com.aryan.reader.shared.migrateLegacyIosReaderAutoScrollSpeed
 import com.aryan.reader.shared.migrateAndroidEpubFormatSettings
 import com.aryan.reader.shared.shouldFollowReaderTtsChunk
@@ -324,6 +330,8 @@ fun SharedMobileEpubReaderScreen(
     onAutoScrollUseSliderPreferenceChange: (Boolean) -> Unit = {},
     initialAutoScrollMusicianMode: Boolean = false,
     onAutoScrollMusicianModePreferenceChange: (Boolean) -> Unit = {},
+    initialAutoScrollAdvanceChapters: Boolean = true,
+    onAutoScrollAdvanceChaptersPreferenceChange: (Boolean) -> Unit = {},
     initialPageSliderVisible: Boolean = false,
     onPageSliderVisibilityPreferenceChange: (Boolean) -> Unit = {},
     initialPerceptionLines: ReaderPerceptionLinesSettings = ReaderPerceptionLinesSettings(),
@@ -375,6 +383,21 @@ fun SharedMobileEpubReaderScreen(
     onMediaOverlayStopped: () -> Unit = {},
     /** Reports mini-bar state to an app-level host (global TTS bar). */
     onReaderTtsSessionChange: (SharedReaderTtsMiniBarState?) -> Unit = {},
+    /**
+     * The listen session that is playing while this book is open, if any.
+     *
+     * The host owns the session; the reader only renders its transport and refuses to start a
+     * second voice over it. Passing null is the normal case, and it is what re-enables read-aloud
+     * the moment the session is stopped, however it was stopped.
+     */
+    nowListening: SharedNowListeningBarState? = null,
+    onNowListeningTogglePlayback: () -> Unit = {},
+    onNowListeningSkipBack: () -> Unit = {},
+    onNowListeningSkipForward: () -> Unit = {},
+    /** One spoken passage either way; only a generated narration offers these. */
+    onNowListeningSkipChunkBack: () -> Unit = {},
+    onNowListeningSkipChunkForward: () -> Unit = {},
+    onNowListeningStop: () -> Unit = {},
     /**
      * Library inside-files hit to land on. The reader opens at the hit's
      * chapter (the host passes a book copy positioned there), pre-loads
@@ -506,6 +529,11 @@ fun SharedMobileEpubReaderScreen(
     // render) uses uncapped settings so iOS fills viewport width like Android
     // instead of letterboxing at the persisted/desktop pageWidth (760 default).
     // Pagination and rendering share this instance so they stay identical.
+    // E-ink is a display profile, not a setting: the saved theme stays untouched and only
+    // what gets rendered is mapped, so switching the mode off restores the reader exactly.
+    val eInkProfile = LocalEInkDisplay.current
+    val eInkEnabled = eInkProfile.enabled
+    val renderSettings = remember(settings, eInkProfile) { settings.forEInk(eInkProfile) }
     val paginatedSettings = remember(settings) { settings.withUncappedPageWidth() }
     // Measurement and rendering must share one real typeface (notably the
     // bundled Lato/Lexend files, plus imported custom fonts) or pagination
@@ -570,6 +598,32 @@ fun SharedMobileEpubReaderScreen(
     // pending start; leaving the reader cancels via the screen scope.
     var ttsPlanJob by remember(book.id) { mutableStateOf<Job?>(null) }
 
+    // Entering the reader must not look like "the audio stopped". Chrome is hidden on entry, so
+    // the listen bar shows itself for a few seconds and then gets out of the way.
+    var listenBarReveal by remember { mutableStateOf(nowListening != null) }
+    // Keyed on the session appearing, not just on first composition: the host state can arrive a
+    // frame later, and the reveal is the user's answer to "did my audio stop?".
+    LaunchedEffect(nowListening != null) {
+        if (nowListening != null) {
+            listenBarReveal = true
+            kotlinx.coroutines.delay(4_000)
+            listenBarReveal = false
+        }
+    }
+
+    /**
+     * Routes a read-aloud start through the listen gate.
+     *
+     * Every chrome entry point (top bar, bottom bar, overflow rows, voice sheets) funnels through
+     * here, so the rule cannot be forgotten by a new one. While a listen session owns the audio the
+     * start is dropped rather than queued: the chrome shows read-aloud as unavailable, and the
+     * listen bar's stop button is the reader's way to free it.
+     */
+    fun requestReadAloudStart(action: () -> Unit) {
+        if (sharedReaderTtsAvailability(nowListening) == SharedReaderTtsAvailability.BLOCKED_BY_LISTEN) return
+        action()
+    }
+
     fun cancelTtsPlanning() {
         ttsPlanJob?.cancel()
         ttsPlanJob = null
@@ -628,6 +682,12 @@ fun SharedMobileEpubReaderScreen(
                 }
             }
         }
+    }
+
+    /** Starts read-aloud at the current chapter: the start both chrome bars request. */
+    fun startReadAloudFromPage() {
+        cloudTts?.stop()
+        currentTtsChapterIndex()?.let { chapter -> startLocalTtsFromChapter(chapter) }
     }
 
     fun startCloudTtsFromChapter(fromChapter: Int, continued: Boolean) {
@@ -694,9 +754,11 @@ fun SharedMobileEpubReaderScreen(
                     cancelTtsPlanning()
                     return@let
                 }
-                println("[$ReaderTtsStartTag] ui cloudToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
-                localTts.stop()
-                currentTtsChapterIndex()?.let { chapter -> startCloudTtsFromChapter(chapter, continued = false) }
+                requestReadAloudStart {
+                    println("[$ReaderTtsStartTag] ui cloudToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
+                    localTts.stop()
+                    currentTtsChapterIndex()?.let { chapter -> startCloudTtsFromChapter(chapter, continued = false) }
+                }
             }
         }
     }
@@ -766,9 +828,11 @@ fun SharedMobileEpubReaderScreen(
     var autoScroll by remember(book.id) { mutableStateOf(false) }
     var autoScrollUseSlider by remember { mutableStateOf(initialAutoScrollUseSlider) }
     var autoScrollMusicianMode by remember { mutableStateOf(initialAutoScrollMusicianMode) }
+    var autoScrollAdvanceChapters by remember { mutableStateOf(initialAutoScrollAdvanceChapters) }
     var autoScrollCollapsed by remember(book.id) { mutableStateOf(false) }
     var autoScrollTemporarilyPaused by remember(book.id) { mutableStateOf(false) }
     var autoScrollPauseRequestId by remember(book.id) { mutableLongStateOf(0L) }
+    var autoScrollStoppedAtChapterEnd by remember(book.id) { mutableStateOf(false) }
     var autoScrollIsLocal by remember(book.id) { mutableStateOf(book.readerAutoScrollIsLocal) }
     var useNativeVerticalRenderer by remember(book.id) { mutableStateOf(initialUseNativeVerticalRenderer) }
     val nativeVerticalScrollController = remember(book.id) { SharedNativeVerticalScrollController() }
@@ -800,8 +864,8 @@ fun SharedMobileEpubReaderScreen(
     // Android parity (EpubReaderDrawer): the drawer's pager state is hoisted so the
     // last-viewed tab survives open/close cycles for this reading session; nothing
     // forces a tab when the drawer opens (the TOC tool just opens it).
-    // Sections mirror the Android drawer exactly: the text-tab list only appears when this reader
-    // actually owns tabs, and it always leads so switching tabs never means scrolling the tab row.
+    // Sections mirror the Android drawer exactly: chapters always lead and the text-tab list only
+    // appears when this reader actually owns tabs.
     val drawerSections = remember(textTabsEnabled, textTabs.isNotEmpty()) {
         epubDrawerSections(
             EpubDrawerCapabilities(
@@ -818,7 +882,12 @@ fun SharedMobileEpubReaderScreen(
     var explicitNavigationChunkHtml by remember(book.id) { mutableStateOf<String?>(null) }
     var navigationRequestId by remember(book.id) { mutableLongStateOf(0L) }
     var commandScript by remember(book.id) { mutableStateOf<String?>(null) }
+    // One-shot user gesture (scroll-to-top / musician jump). Kept apart from the auto-scroll
+    // start/stop command so only the former suppresses the retrying locator restore.
+    var directNavigationCommandScript by remember(book.id) { mutableStateOf<String?>(null) }
+    var directNavigationRequestId by remember(book.id) { mutableLongStateOf(Long.MIN_VALUE) }
     var readerViewport by remember(book.id) { mutableStateOf(ReaderViewportSpec(0, 0)) }
+    var paginatedStableTopInset by remember { mutableStateOf(0.dp) }
     val readerDensity = LocalDensity.current
     val readerTextMeasurer = rememberTextMeasurer()
     val paginationCacheWriteScope = rememberCoroutineScope()
@@ -872,7 +941,10 @@ fun SharedMobileEpubReaderScreen(
     // the maximum bottom safe pad, like Android's exact bar height) and stays
     // stable across chrome toggles: the live chrome-dependent pad would
     // repaginate on every tap, so the paginator uses the chrome-independent
-    // maximum and the render box shares it.
+    // maximum and the render box shares it. Chrome and the tab strip themselves
+    // paint over the page; reserving their height on every page left a blank
+    // band at the top while reading.
+    val readerTabStripVisible = textTabsEnabled && textTabs.isNotEmpty() && !tabStripHidden
     val pageInfoBarContentHeight = sharedMobileEpubPageInfoBarContentHeight()
     val nativePaginatedPageInfoReserveTop = if (
         settings.pageInfoPosition == PageInfoPosition.TOP &&
@@ -899,6 +971,11 @@ fun SharedMobileEpubReaderScreen(
         contentHeight = pageInfoBarContentHeight,
         bottomPad = nativePaginatedPageInfoMaxBottomPad
     )
+    // Chrome and the tab strip paint over the page. Reserving their height
+    // permanently left a blank band above every page, so the pager keeps the
+    // full page height and the transient chrome draws on top. Page position and
+    // page breaks stay fixed when chrome toggles.
+    val nativePaginatedTopReserve = nativePaginatedPageInfoReserveTop
 
     fun refreshSelectedTocIndex(
         locator: ReaderLocator? = currentLocator,
@@ -943,38 +1020,24 @@ fun SharedMobileEpubReaderScreen(
         }
     }
 
-    // Android parity (PaginatedReader 400ms debounce): format sliders fire
-    // onSettingsChange per pixel; without a debounce every tick pays a full
-    // ReaderEngine.createSession + repaginate + persist, which froze iOS while
-    // fiddling with font settings. Initial open stays fast (no delay when no
-    // pages yet); subsequent layout changes wait for 400ms quiet.
-    LaunchedEffect(loadedBook, paginatedSettings.layoutSignature()) {
-        val epub = loadedBook ?: return@LaunchedEffect
-        if (pages.isNotEmpty()) delay(400)
-        if (measuredPagesApplied) return@LaunchedEffect
-        val locator = currentLocator ?: book.readerPosition
-        val sessionMark = sharedEpubOpenTraceMark()
-        val readerState = withContext(Dispatchers.Default) {
-            ReaderEngine().createSession(
-                book = epub,
-                settings = paginatedSettings,
-                initialPageIndex = currentPageIndex,
-                initialLocator = locator
-            ).reader
-        }
-        sharedEpubOpenTrace { "readerScreen estimateSession ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(sessionMark))} pages=${readerState.pages.size}" }
-        pages = readerState.pages
-        currentPageIndex = readerState.currentPageIndex.coerceIn(0, readerState.pages.lastIndex.coerceAtLeast(0))
-    }
-
     // Android parity (PaginatedReader BoxWithConstraints): onSizeChanged above
     // observes the pre-inset fullscreen box, but the pager renders inside the
     // status inset and the PageInfo reserve. Deriving the paginated viewport
     // arithmetically keeps measured pagination and rendering on the same box.
-    val paginatedViewportTopInset = if (!systemUiHidden) {
-        WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
-    } else {
+    // Android benchmark (EpubReaderScreen stableChromeTopPadding): paginate
+    // against the status-bar height even while the status bar is hidden with
+    // the chrome. Using the visible inset here made every chrome toggle change
+    // the measured viewport by 62pt on iOS and reflow the page.
+    val currentSafeTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    LaunchedEffect(currentSafeTopInset) {
+        if (currentSafeTopInset > paginatedStableTopInset) {
+            paginatedStableTopInset = currentSafeTopInset
+        }
+    }
+    val paginatedViewportTopInset = if (settings.systemUiMode == SystemUiMode.HIDDEN) {
         0.dp
+    } else {
+        maxOf(currentSafeTopInset, paginatedStableTopInset)
     }
     // iOS landscape notch: the physical cutout lives in the horizontal
     // safeDrawing insets even when status bars hide. Pagination must measure
@@ -988,7 +1051,7 @@ fun SharedMobileEpubReaderScreen(
         readerViewport,
         paginatedViewportTopInset,
         paginatedViewportHorizontalInsets,
-        nativePaginatedPageInfoReserveTop,
+        nativePaginatedTopReserve,
         nativePaginatedPageInfoReserveBottom,
         settings.readingMode,
         readerDensity
@@ -999,7 +1062,7 @@ fun SharedMobileEpubReaderScreen(
             with(readerDensity) {
                 val usedHeightPx = (
                     paginatedViewportTopInset.roundToPx() +
-                        nativePaginatedPageInfoReserveTop.roundToPx() +
+                        nativePaginatedTopReserve.roundToPx() +
                         nativePaginatedPageInfoReserveBottom.roundToPx()
                     ).coerceAtLeast(0)
                 val usedWidthPx = paginatedViewportHorizontalInsets.roundToPx().coerceAtLeast(0)
@@ -1009,6 +1072,34 @@ fun SharedMobileEpubReaderScreen(
                 )
             }
         }
+    }
+
+    // Android parity (PaginatedReader 400ms debounce): format sliders fire
+    // onSettingsChange per pixel; without a debounce every tick pays a full
+    // ReaderEngine.createSession + repaginate + persist, which froze iOS while
+    // fiddling with font settings. Initial open stays fast (no delay when no
+    // pages yet); subsequent layout changes wait for 400ms quiet.
+    LaunchedEffect(loadedBook, paginatedSettings.layoutSignature(), paginatedContentViewport) {
+        val epub = loadedBook ?: return@LaunchedEffect
+        if (pages.isNotEmpty()) delay(400)
+        if (measuredPagesApplied) return@LaunchedEffect
+        val locator = currentLocator ?: book.readerPosition
+        val sessionMark = sharedEpubOpenTraceMark()
+        val readerState = withContext(Dispatchers.Default) {
+            ReaderEngine(
+                density = readerDensity.density,
+                fontScale = readerDensity.fontScale
+            ).createSession(
+                book = epub,
+                settings = paginatedSettings,
+                initialPageIndex = currentPageIndex,
+                initialLocator = locator,
+                viewport = paginatedContentViewport.takeIf { it.isSpecified }
+            ).reader
+        }
+        sharedEpubOpenTrace { "readerScreen estimateSession ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(sessionMark))} pages=${readerState.pages.size}" }
+        pages = readerState.pages
+        currentPageIndex = readerState.currentPageIndex.coerceIn(0, readerState.pages.lastIndex.coerceAtLeast(0))
     }
 
     LaunchedEffect(
@@ -1099,12 +1190,21 @@ fun SharedMobileEpubReaderScreen(
     }
     LaunchedEffect(autoScroll, autoScrollProfile.speed, autoScrollTemporarilyPaused, useNativeVerticalRenderer) {
         if (useNativeVerticalRenderer) return@LaunchedEffect
-        commandScript = if (autoScroll && !autoScrollTemporarilyPaused) {
-            sharedMobileEpubAutoScrollStartScript(autoScrollProfile.speed)
-        } else {
-            SharedMobileEpubAutoScrollStopScript
+        when {
+            !autoScroll -> {
+                commandScript = SharedMobileEpubAutoScrollStopScript
+                navigationRequestId++
+            }
+            autoScrollTemporarilyPaused -> {
+                // The pause path and direct gestures own the command channel while paused. Writing a
+                // stop here would overwrite an up-arrow or musician jump that was requested in the same
+                // click that started the pause.
+            }
+            else -> {
+                commandScript = sharedMobileEpubAutoScrollStartScript(autoScrollProfile.speed)
+                navigationRequestId++
+            }
         }
-        navigationRequestId++
     }
     LaunchedEffect(localTts.isSessionActive) {
         if (!localTts.isSessionActive) detachedTtsChunkIndex = null
@@ -1352,6 +1452,13 @@ fun SharedMobileEpubReaderScreen(
     fun temporarilyPauseAutoScroll(durationMillis: Long) {
         if (!autoScrollModeActive || !autoScroll) return
         val requestId = ++autoScrollPauseRequestId
+        // Stop the running JS loop immediately. Direct gestures overwrite this with their own
+        // stop+scroll command; the auto-scroll effect deliberately leaves the channel alone while
+        // temporarily paused.
+        if (!useNativeVerticalRenderer) {
+            commandScript = SharedMobileEpubAutoScrollStopScript
+            navigationRequestId++
+        }
         autoScrollTemporarilyPaused = true
         scope.launch {
             delay(durationMillis)
@@ -1361,27 +1468,44 @@ fun SharedMobileEpubReaderScreen(
         }
     }
 
+    fun requestDirectNavigation(script: String) {
+        directNavigationCommandScript = script
+        navigationRequestId++
+        directNavigationRequestId = navigationRequestId
+    }
+
     fun performMusicianGesture(plan: ReaderMusicianGesturePlan) {
         temporarilyPauseAutoScroll(plan.pauseMillis)
         if (useNativeVerticalRenderer && settings.readingMode == ReaderReadingMode.VERTICAL) {
             when (plan.target) {
-                ReaderMusicianNavigationTarget.START -> scope.launch { nativeVerticalScrollController.scrollToStart() }
+                ReaderMusicianNavigationTarget.START -> scope.launch {
+                    // Android parity: the musician hold-left gesture is a chapter jump, not a
+                    // whole-book jump. Shared native vertical renders the whole book in one list.
+                    nativeVerticalScrollController.scrollToChapterStart(currentChapterIndex)
+                }
                 ReaderMusicianNavigationTarget.END -> scope.launch { nativeVerticalScrollController.scrollToEnd() }
                 ReaderMusicianNavigationTarget.RELATIVE -> scope.launch {
                     nativeVerticalScrollController.scrollByViewportFraction(plan.relativeViewportDelta)
                 }
             }
         } else {
-            commandScript = when (plan.target) {
-                ReaderMusicianNavigationTarget.START ->
-                    "window.scrollTo({ top: 0, behavior: 'auto' });"
-                ReaderMusicianNavigationTarget.END ->
-                    "window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' });"
-                ReaderMusicianNavigationTarget.RELATIVE ->
-                    "window.scrollBy({ top: window.innerHeight * ${plan.relativeViewportDelta}, behavior: '${motionPolicy.webViewScrollBehavior()}' });"
-            }
+            val stopScript = "if (window.autoScroll) window.autoScroll.stop();"
+            requestDirectNavigation(
+                stopScript + "\n" + when (plan.target) {
+                    ReaderMusicianNavigationTarget.START ->
+                        "window.scrollTo({ top: 0, behavior: 'auto' });"
+                    ReaderMusicianNavigationTarget.END ->
+                        "window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' });"
+                    ReaderMusicianNavigationTarget.RELATIVE ->
+                        "window.scrollBy({ top: window.innerHeight * ${plan.relativeViewportDelta}, behavior: '${motionPolicy.webViewScrollBehavior()}' });"
+                }
+            )
         }
-        navigationRequestId++
+    }
+
+    fun scrollWebViewToTop() {
+        temporarilyPauseAutoScroll(1_000L)
+        requestDirectNavigation(sharedMobileEpubScrollToTopScript())
     }
 
     fun navigate(
@@ -1389,6 +1513,7 @@ fun SharedMobileEpubReaderScreen(
         fragment: String? = null,
         detachFromTts: Boolean = true,
     ) {
+        autoScrollStoppedAtChapterEnd = false
         clearRestoreAnchor("explicit_navigate")
         if (detachFromTts) detachVerticalReaderFromTts()
         val epub = loadedBook
@@ -1418,6 +1543,7 @@ fun SharedMobileEpubReaderScreen(
         explicitNavigationChunkIndex = targetChunkIndex
         explicitNavigationChunkHtml = targetChunkIndex?.let(targetChunks::getOrNull)
         commandScript = null
+        directNavigationCommandScript = null
         navigationRequestId++
         currentLocator = locator
         locator.pageIndex?.let { currentPageIndex = it.coerceIn(0, pageCount - 1) }
@@ -1530,6 +1656,7 @@ fun SharedMobileEpubReaderScreen(
 
     fun navigateChapter(direction: Int) {
         val epub = loadedBook ?: return
+        autoScrollStoppedAtChapterEnd = false
         clearRestoreAnchor("chapter_turn")
         val targetChapterIndex = (currentChapterIndex + direction).coerceIn(0, epub.chapters.lastIndex)
         if (targetChapterIndex == currentChapterIndex) return
@@ -1556,6 +1683,7 @@ fun SharedMobileEpubReaderScreen(
         explicitNavigationFragment = null
         explicitNavigationChunkIndex = null
         explicitNavigationChunkHtml = null
+        directNavigationCommandScript = null
         commandScript = if (useNativeVerticalRenderer) {
             null
         } else {
@@ -2255,29 +2383,35 @@ fun SharedMobileEpubReaderScreen(
                                 }
                             }
                         }
-                        EpubDrawerSection.CHAPTERS -> SharedMobileEpubToc(
-                            entries = loadedBook?.effectiveReaderTocEntries().orEmpty(),
-                            activeIndex = selectedTocIndex,
-                            onEntryClick = { index, entry ->
-                                selectedTocIndex = index
-                                loadedBook?.locatorForTocEntry(entry, pages)?.let { locator ->
-                                    recordJumpAndNavigate(locator, entry.fragmentId)
+                        EpubDrawerSection.CHAPTERS -> {
+                            val drawerTocEntries = loadedBook?.effectiveReaderTocEntries().orEmpty()
+                            SharedMobileEpubToc(
+                                entries = drawerTocEntries,
+                                activeIndex = selectedTocIndex,
+                                onEntryClick = { index, _ ->
+                                    loadedBook?.resolveTocJump(drawerTocEntries, index, pages)?.let { jump ->
+                                        selectedTocIndex = jump.rowIndex
+                                        recordJumpAndNavigate(jump.locator, jump.fragmentId)
+                                    }
+                                    // Android closes the drawer on every TOC tap; leaving it open
+                                    // after a tap that could not move the reader looks like a
+                                    // missed gesture.
                                     scope.launch { drawerState.close() }
-                                }
-                            },
-                            labelOf = { it.label },
-                            depthOf = { it.depth },
-                            keyOf = { index, entry -> "${entry.href}_${entry.fragmentId}_$index" },
-                            collapseDescription = readerString("content_desc_collapse", "Collapse"),
-                            expandDescription = readerString("content_desc_expand", "Expand"),
-                            scrollbar = { listState ->
-                                SharedDrawerScrollbar(
-                                    listState = listState,
-                                    modifier = Modifier.align(Alignment.CenterEnd),
-                                )
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                                },
+                                labelOf = { it.label },
+                                depthOf = { it.depth },
+                                keyOf = { index, entry -> "${entry.href}_${entry.fragmentId}_$index" },
+                                collapseDescription = readerString("content_desc_collapse", "Collapse"),
+                                expandDescription = readerString("content_desc_expand", "Expand"),
+                                scrollbar = { listState ->
+                                    SharedDrawerScrollbar(
+                                        listState = listState,
+                                        modifier = Modifier.align(Alignment.CenterEnd),
+                                    )
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         EpubDrawerSection.BOOKMARKS -> SharedEpubBookmarksList(
                             bookmarks = bookmarks.deduplicatedReaderBookmarks(),
                             rowOf = { bookmark ->
@@ -2383,8 +2517,11 @@ fun SharedMobileEpubReaderScreen(
                     // horizontal insets, keeping measure and render aligned.
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .then(
-                        if (!systemUiHidden) {
-                            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                        if (settings.systemUiMode != SystemUiMode.HIDDEN) {
+                            // Hold the status-bar inset even while chrome (and the
+                            // bar) is hidden, so pagination and rendering keep the
+                            // same top edge across chrome toggles.
+                            Modifier.padding(top = paginatedViewportTopInset)
                         } else {
                             Modifier
                         }
@@ -2403,7 +2540,7 @@ fun SharedMobileEpubReaderScreen(
                             ).mapNotNull(pages::getOrNull)
                             val paginatedRenderPlan = ReaderContentRenderPlan.NativePaginatedPages(
                                 visiblePages = visiblePages,
-                                settings = paginatedSettings,
+                                settings = paginatedSettings.forEInk(eInkProfile),
                                 searchQuery = searchQuery,
                                 searchOptions = ReaderSearchOptions(),
                                 highlightPalette = readerHighlightPalette,
@@ -2772,7 +2909,9 @@ fun SharedMobileEpubReaderScreen(
                                             if (!settings.hideImages) {
                                                 SharedMobileEpubNativeImage(
                                                     image = image,
-                                                    modifier = imageModifier
+                                                    modifier = imageModifier,
+                                                    decodeMaxWidthPx = paginatedContentViewport.widthPx,
+                                                    decodeMaxHeightPx = paginatedContentViewport.heightPx,
                                                 )
                                             }
                                         }
@@ -2782,11 +2921,14 @@ fun SharedMobileEpubReaderScreen(
                             // Android parity (EpubReaderRenderSurfaces paginated):
                             // shrink the pager by the PageInfo reserve instead of
                             // overlaying the bar, so the chapter end lands above it.
-                            // Matches paginatedContentViewport above.
+                            // Chrome and the tab strip paint over the page, as on
+                            // Android; reserving them here would leave a blank top
+                            // band on every page. Matches paginatedContentViewport
+                            // above.
                             Box(
                                 Modifier.fillMaxSize()
                                     .padding(
-                                        top = nativePaginatedPageInfoReserveTop,
+                                        top = nativePaginatedTopReserve,
                                         bottom = nativePaginatedPageInfoReserveBottom
                                     )
                             ) {
@@ -2831,7 +2973,7 @@ fun SharedMobileEpubReaderScreen(
                                         } else if (link.href.isExternalEpubLink()) {
                                             pendingExternalLink = link.href
                                         } else {
-                                            loadedBook.locatorForLink(link.href, sourceHref, pages)?.let { (locator, fragment) ->
+                                            loadedBook.locatorForLink(link.href, sourceHref, pages, ownerChapterIndex = sourceChapter)?.let { (locator, fragment) ->
                                                 recordJumpAndNavigate(locator, fragment)
                                             }
                                         }
@@ -2869,7 +3011,9 @@ fun SharedMobileEpubReaderScreen(
                                         if (!settings.hideImages) {
                                             SharedMobileEpubNativeImage(
                                                 image = image,
-                                                modifier = imageModifier
+                                                modifier = imageModifier,
+                                                decodeMaxWidthPx = paginatedContentViewport.widthPx,
+                                                decodeMaxHeightPx = paginatedContentViewport.heightPx,
                                             )
                                         }
                                     }
@@ -2909,7 +3053,7 @@ fun SharedMobileEpubReaderScreen(
                                 book = loadedBook,
                                 pages = pages,
                                 currentPageIndex = currentPageIndex,
-                                settings = settings,
+                                settings = renderSettings,
                                 searchQuery = searchQuery,
                                 searchOptions = ReaderSearchOptions(),
                                 highlightPalette = readerHighlightPalette,
@@ -2961,7 +3105,7 @@ fun SharedMobileEpubReaderScreen(
                                 } else if (link.href.isExternalEpubLink()) {
                                     pendingExternalLink = link.href
                                 } else {
-                                    loadedBook.locatorForLink(link.href, sourceHref, pages)?.let { (locator, fragment) ->
+                                    loadedBook.locatorForLink(link.href, sourceHref, pages, ownerChapterIndex = sourceChapter)?.let { (locator, fragment) ->
                                         recordJumpAndNavigate(locator, fragment)
                                     }
                                 }
@@ -2977,7 +3121,9 @@ fun SharedMobileEpubReaderScreen(
                                 if (!settings.hideImages) {
                                     SharedMobileEpubNativeImage(
                                         image = image,
-                                        modifier = imageModifier
+                                        modifier = imageModifier,
+                                        decodeMaxWidthPx = readerViewport.widthPx,
+                                        decodeMaxHeightPx = readerViewport.heightPx,
                                     )
                                 }
                             },
@@ -3016,12 +3162,15 @@ fun SharedMobileEpubReaderScreen(
                         val initialHtml = remember(
                             loadedBook.id,
                             currentChapterIndex,
-                            chapterChunks
+                            chapterChunks,
+                            // The document root carries the panel class, so the flag is
+                            // part of the document's identity, not just a style script.
+                            eInkEnabled
                         ) {
                             val htmlMark = sharedEpubOpenTraceMark()
                             val html = ReaderHtmlDocumentBuilder.verticalDocument(
                                 book = loadedBook,
-                                settings = settings,
+                                settings = renderSettings,
                                 highlights = emptyList(),
                                 highlightPalette = readerHighlightPalette,
                                 navigationLocator = currentLocator,
@@ -3035,7 +3184,8 @@ fun SharedMobileEpubReaderScreen(
                                 renderedChapterRange = currentChapterIndex..currentChapterIndex,
                                 virtualizedChapterChunks = mapOf(currentChapterIndex to chapterChunks),
                                 virtualizedInitialChunkIndex = initialVirtualChunkIndex,
-                                showChapterTitles = false
+                                showChapterTitles = false,
+                                eInk = eInkEnabled
                             )
                             sharedEpubOpenTrace {
                                 "readerScreen verticalDocument chapterIndex=$currentChapterIndex chars=${html.length} " +
@@ -3043,8 +3193,8 @@ fun SharedMobileEpubReaderScreen(
                             }
                             html
                         }
-                        val appearanceScript = remember(settings, pages, currentChapterIndex, loadedBook.id) {
-                            ReaderHtmlDocumentBuilder.appearanceUpdateScript(settings) + "\n" +
+                        val appearanceScript = remember(renderSettings, pages, currentChapterIndex, loadedBook.id) {
+                            ReaderHtmlDocumentBuilder.appearanceUpdateScript(renderSettings, eInk = eInkEnabled) + "\n" +
                                 ReaderHtmlDocumentBuilder.pageAnchorsUpdateScript(pages) + "\n" +
                                 sharedMobileEpubActiveTocScript(loadedBook, currentChapterIndex) + "\n" +
                                 "window.readerIosPullEnabled=${settings.pullToTurnEnabled};" +
@@ -3079,30 +3229,31 @@ fun SharedMobileEpubReaderScreen(
                                 ttsLocator = (activeTtsChunk ?: activeCloudTtsChunk)?.toLocator()
                             )
                         }
-                        val navigationScript = buildList {
-                            commandScript?.let(::add)
-                            (explicitNavigationLocator ?: currentLocator)?.let { locator ->
-                                add(
-                                    sharedMobileEpubNavigationScript(
-                                        locator = locator,
-                                        fragment = explicitNavigationFragment,
-                                        targetChunkIndex = navigationChunkIndex,
-                                        targetChunkHtml = navigationChunkHtml,
-                                        // No explicit target and no command means this
-                                        // script carries the reopen restore: land it
-                                        // exact only (never ratio/host_top against a
-                                        // still-settling document). Every user-initiated
-                                        // navigation keeps its approximate feedback.
-                                        preferExact = explicitNavigationLocator == null && commandScript == null
-                                    )
-                                )
-                            }
-                            // Narration and read-aloud do **not** go here. A band moves several times a
-                            // second and none of those moves are navigations, so riding
-                            // `navigationScript` meant the paint was requested once per chapter load —
-                            // when the projection was still null — and never again. It is its own
-                            // channel below, applied whenever it changes.
-                        }.joinToString(separator = "\n")
+                        val restoreScript = (explicitNavigationLocator ?: currentLocator)?.let { locator ->
+                            sharedMobileEpubNavigationScript(
+                                locator = locator,
+                                fragment = explicitNavigationFragment,
+                                targetChunkIndex = navigationChunkIndex,
+                                targetChunkHtml = navigationChunkHtml,
+                                // No explicit target and no direct command means this
+                                // script carries the reopen restore: land it
+                                // exact only (never ratio/host_top against a
+                                // still-settling document). Every user-initiated
+                                // navigation keeps its approximate feedback.
+                                preferExact = explicitNavigationLocator == null &&
+                                    directNavigationCommandScript == null
+                            )
+                        }
+                        val navigationScript = sharedMobileEpubCompositeNavigationScript(
+                            directCommandScript = directNavigationCommandScript,
+                            autoScrollCommandScript = commandScript,
+                            restoreScript = restoreScript,
+                        )
+                        // Narration and read-aloud do **not** go here. A band moves several times a
+                        // second and none of those moves are navigations, so riding
+                        // `navigationScript` meant the paint was requested once per chapter load —
+                        // when the projection was still null — and never again. It is its own
+                        // channel below, applied whenever it changes.
                         // Android parity (EpubReaderRenderSurfaces): shrink the WebView
                         // by the full PageInfo bar height instead of overlaying it, so the
                         // chapter end lands above the bar and window.innerHeight
@@ -3167,6 +3318,11 @@ fun SharedMobileEpubReaderScreen(
                             streamPageLoader = streamPageLoader,
                             streamPageUnavailableLabel = streamPageUnavailableLabel,
                             contentBackgroundArgb = webViewContentBackgroundArgb,
+                            onNavigationApplied = { appliedRequestId ->
+                                if (appliedRequestId == directNavigationRequestId) {
+                                    directNavigationCommandScript = null
+                                }
+                            },
                             onBridgeMessage = { method, payload ->
                                 when (method) {
                                     "readerPointerActivity" -> {
@@ -3177,6 +3333,7 @@ fun SharedMobileEpubReaderScreen(
                                         // is the user's now, so stop dropping reports
                                         // below the restore anchor. Autoscroll is
                                         // JS-driven and never posts this.
+                                        autoScrollStoppedAtChapterEnd = false
                                         clearRestoreAnchor("user_drag")
                                         temporarilyPauseAutoScroll(300L)
                                     }
@@ -3280,7 +3437,13 @@ fun SharedMobileEpubReaderScreen(
                                         "next" -> navigateChapter(1)
                                     }
                                     "readerAutoScrollChapterEnd" -> {
-                                        when (readerAutoScrollBoundaryAction(currentChapterIndex, loadedBook.chapters.size)) {
+                                        when (
+                                            readerAutoScrollBoundaryAction(
+                                                currentChapterIndex = currentChapterIndex,
+                                                chapterCount = loadedBook.chapters.size,
+                                                autoAdvanceChapters = autoScrollAdvanceChapters,
+                                            )
+                                        ) {
                                             ReaderAutoScrollBoundaryAction.NEXT_CHAPTER -> {
                                                 navigateChapter(1)
                                                 temporarilyPauseAutoScroll(1_000L)
@@ -3289,6 +3452,13 @@ fun SharedMobileEpubReaderScreen(
                                                 autoScroll = false
                                                 autoScrollTemporarilyPaused = false
                                                 autoScrollPauseRequestId++
+                                                autoScrollStoppedAtChapterEnd =
+                                                    !autoScrollAdvanceChapters &&
+                                                    readerAutoScrollManualStartAdvancesChapter(
+                                                        atChapterEnd = true,
+                                                        currentChapterIndex = currentChapterIndex,
+                                                        chapterCount = loadedBook.chapters.size,
+                                                    )
                                             }
                                         }
                                     }
@@ -3309,7 +3479,12 @@ fun SharedMobileEpubReaderScreen(
                                         } else if (link.href.isExternalEpubLink()) {
                                             pendingExternalLink = link.href
                                         } else {
-                                            loadedBook.locatorForLink(link.href, link.chapterHref, pages)?.let { (locator, fragment) ->
+                                            loadedBook.locatorForLink(
+                                                link.href,
+                                                link.chapterHref,
+                                                pages,
+                                                ownerChapterIndex = currentChapterIndex,
+                                            )?.let { (locator, fragment) ->
                                                 recordJumpAndNavigate(locator, fragment)
                                             }
                                         }
@@ -3501,9 +3676,10 @@ fun SharedMobileEpubReaderScreen(
                                         cancelTtsPlanning()
                                         return@let
                                     }
-                                    println("[$ReaderTtsStartTag] ui localToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
-                                    cloudTts?.stop()
-                                    currentTtsChapterIndex()?.let { chapter -> startLocalTtsFromChapter(chapter) }
+                                    requestReadAloudStart {
+                                        println("[$ReaderTtsStartTag] ui localToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
+                                        startReadAloudFromPage()
+                                    }
                                 }
                                 SharedMobileEpubLocalTtsState.SPEAKING -> localTts.pause()
                                 SharedMobileEpubLocalTtsState.PAUSED -> localTts.resume()
@@ -3514,6 +3690,7 @@ fun SharedMobileEpubReaderScreen(
                         },
                         cloudTtsState = cloudTtsState,
                         cloudTtsAvailable = cloudTtsAvailable,
+                        readAloudAvailability = sharedReaderTtsAvailability(nowListening),
                         onCloudTtsToggle = ::toggleCloudTts,
                         onCloudTtsStop = cloudTts?.let { controller -> { cancelTtsPlanning(); controller.stop() } } ?: {},
                         keepScreenOn = keepScreenOn,
@@ -3544,7 +3721,7 @@ fun SharedMobileEpubReaderScreen(
                         onToggleMediaOverlay = ::toggleMediaOverlay,
                         // Same rule as the page renderer's strip: the reflow reader only ever offers
                         // tabs it can open in place, and a derived reflow view owns none.
-                        tabStrip = if (textTabsEnabled && textTabs.isNotEmpty() && !tabStripHidden) {
+                        tabStrip = if (readerTabStripVisible) {
                             {
                                 SharedReaderTabStrip(
                                     tabs = remember(textTabs, displayNameMode) {
@@ -3637,9 +3814,10 @@ fun SharedMobileEpubReaderScreen(
                                             cancelTtsPlanning()
                                             return@let
                                         }
-                                        println("[$ReaderTtsStartTag] ui localToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
-                                        cloudTts?.stop()
-                                        currentTtsChapterIndex()?.let { chapter -> startLocalTtsFromChapter(chapter) }
+                                        requestReadAloudStart {
+                                            println("[$ReaderTtsStartTag] ui localToggle bookId=${book.id} page=$currentPageIndex mode=${settings.readingMode}")
+                                            startReadAloudFromPage()
+                                        }
                                     }
                                     SharedMobileEpubLocalTtsState.SPEAKING -> localTts.pause()
                                     SharedMobileEpubLocalTtsState.PAUSED -> localTts.resume()
@@ -3647,6 +3825,7 @@ fun SharedMobileEpubReaderScreen(
                             },
                             cloudTtsState = cloudTtsState,
                             cloudTtsAvailable = cloudTtsAvailable,
+                            readAloudAvailability = sharedReaderTtsAvailability(nowListening),
                             onCloudTtsToggle = ::toggleCloudTts,
                             onLocalTtsStop = {
                             cancelTtsPlanning(); localTts.stop()
@@ -3690,27 +3869,25 @@ fun SharedMobileEpubReaderScreen(
                 // padding above the toolbar (inset + 45dp bar + 16dp gap) so
                 // the card never overlaps the bottom bar. The old fixed
                 // -52dp offset ignored the home-indicator inset.
-                val epubTtsBottomPadding by animateDpAsState(
+                val epubTtsBottomPadding = rememberAnimatedDpState(
                     targetValue = if (showChrome) {
                         epubEffectiveBottomInset + SharedReaderEpubBottomBarHeight + 16.dp
                     } else {
                         32.dp
                     },
-                    animationSpec = tween(motionPolicy.durationMillis(200)),
-                    label = "EpubTtsBottomPadding"
+                    durationMillis = motionPolicy.durationMillis(200),
                 )
                 // The narration card's own lift. It shares the read-aloud overlay's numbers, which
                 // reserve for the toolbar alone, but it is taller and has to clear the jump bar and
                 // a bottom page info bar as well — so it gets the whole stack rather than a guess.
-                val epubNarrationBottomPadding by animateDpAsState(
+                val epubNarrationBottomPadding = rememberAnimatedDpState(
                     targetValue = sharedMobileEpubMediaOverlayBottomPadding(
                         bottomChromePadding = epubBottomChromePadding,
                         pageInfoReserve = epubPageInfoReserve,
                         jumpBarVisible = epubJumpVisible,
                         chromeVisible = showChrome
                     ),
-                    animationSpec = tween(motionPolicy.durationMillis(200)),
-                    label = "EpubNarrationBottomPadding"
+                    durationMillis = motionPolicy.durationMillis(200),
                 )
                 val epubTtsAlignBias by animateFloatAsState(
                     targetValue = readerTtsOverlayAlignmentBias(ttsOverlaySize),
@@ -3737,7 +3914,7 @@ fun SharedMobileEpubReaderScreen(
                         },
                         modifier = Modifier
                             .padding(horizontal = 12.dp)
-                            .padding(bottom = epubTtsBottomPadding)
+                            .animatedPadding(bottom = epubTtsBottomPadding)
                     )
                 }
                 AnimatedVisibility(
@@ -3763,7 +3940,7 @@ fun SharedMobileEpubReaderScreen(
                             },
                             modifier = Modifier
                                 .padding(horizontal = 12.dp)
-                                .padding(bottom = epubTtsBottomPadding),
+                                .animatedPadding(bottom = epubTtsBottomPadding),
                             credits = aiCredits,
                             walletMicros = walletMicros,
                             walletMigrated = walletMigrated,
@@ -3779,7 +3956,7 @@ fun SharedMobileEpubReaderScreen(
                     exit = slideOutVertically(animationSpec = tween(motionPolicy.durationMillis(200))) { it } + fadeOut(animationSpec = tween(motionPolicy.durationMillis(200))),
                     modifier = Modifier
                         .align(BiasAlignment(1f, 1f))
-                        .padding(bottom = epubNarrationBottomPadding)
+                        .animatedPadding(bottom = epubNarrationBottomPadding)
                         .padding(horizontal = 16.dp)
                 ) {
                     val session = mediaOverlaySession
@@ -3809,6 +3986,32 @@ fun SharedMobileEpubReaderScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                // The in-reader listen transport. It follows the chrome, and it also shows
+                // itself for a few seconds on entry: a reader who opens a book while an
+                // audiobook is playing needs to see that the audio survived the navigation.
+                val epubListenBottomPadding = rememberAnimatedDpState(
+                    targetValue = if (showChrome) {
+                        epubEffectiveBottomInset + SharedReaderEpubBottomBarHeight + 16.dp
+                    } else {
+                        32.dp
+                    },
+                    durationMillis = motionPolicy.durationMillis(200),
+                )
+                SharedMobileNowListeningBarHost(
+                    visible = showChrome || listenBarReveal,
+                    state = nowListening,
+                    onTogglePlayback = onNowListeningTogglePlayback,
+                    onSkipBack = onNowListeningSkipBack,
+                    onSkipForward = onNowListeningSkipForward,
+                    onSkipChunkBack = onNowListeningSkipChunkBack,
+                    onSkipChunkForward = onNowListeningSkipChunkForward,
+                    onStop = onNowListeningStop,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp)
+                        .animatedPadding(bottom = epubListenBottomPadding),
+                )
+
                 // Android parity (EpubReaderScreen autoScrollPadding /
                 // autoScrollAlignmentBias): the overlay clears the bottom
                 // toolbar plus the home-indicator inset when the chrome is
@@ -3816,10 +4019,9 @@ fun SharedMobileEpubReaderScreen(
                 // right edge while collapsed and centring when expanded. The
                 // old fixed -52.dp/-12.dp offset ignored the inset, which is
                 // why it overlapped the bottom bar on device.
-                val epubAutoScrollBottomPadding by animateDpAsState(
+                val epubAutoScrollBottomPadding = rememberAnimatedDpState(
                     targetValue = sharedMobileEpubAutoScrollBottomPadding(showChrome, epubEffectiveBottomInset),
-                    animationSpec = tween(motionPolicy.durationMillis(200)),
-                    label = "EpubAutoScrollBottomPadding"
+                    durationMillis = motionPolicy.durationMillis(200),
                 )
                 val epubAutoScrollAlignBias by animateFloatAsState(
                     targetValue = sharedMobileAutoScrollAlignmentBias(autoScrollCollapsed),
@@ -3834,7 +4036,7 @@ fun SharedMobileEpubReaderScreen(
                     exit = slideOutVertically(animationSpec = tween(motionPolicy.durationMillis(200))) { it } + fadeOut(animationSpec = tween(motionPolicy.durationMillis(200))),
                     modifier = Modifier
                         .align(BiasAlignment(epubAutoScrollAlignBias, 1f))
-                        .padding(bottom = epubAutoScrollBottomPadding)
+                        .animatedPadding(bottom = epubAutoScrollBottomPadding)
                         .padding(horizontal = SharedMobileAutoScrollHorizontalPadding)
                 ) {
                     SharedMobileAutoScrollControls(
@@ -3856,7 +4058,15 @@ fun SharedMobileEpubReaderScreen(
                                 autoScroll = false
                                 autoScrollTemporarilyPaused = false
                                 autoScrollPauseRequestId++
+                                autoScrollStoppedAtChapterEnd = false
                             } else {
+                                val shouldAdvance = readerAutoScrollManualStartAdvancesChapter(
+                                    atChapterEnd = autoScrollStoppedAtChapterEnd,
+                                    currentChapterIndex = currentChapterIndex,
+                                    chapterCount = loadedBook?.chapters?.size ?: 0,
+                                )
+                                autoScrollStoppedAtChapterEnd = false
+                                if (shouldAdvance) navigateChapter(1)
                                 autoScroll = true
                                 autoScrollTemporarilyPaused = false
                             }
@@ -3892,13 +4102,26 @@ fun SharedMobileEpubReaderScreen(
                             if (autoScrollMusicianMode) showChrome = false
                         },
                         onCollapseChange = { autoScrollCollapsed = it },
-                        onScrollToTop = {
-                            performMusicianGesture(
-                                planReaderMusicianGesture(
-                                    isRightRegion = false,
-                                    isLongPress = true,
-                                )
+                        chapterAdvance = if (useNativeVerticalRenderer) {
+                            null
+                        } else {
+                            SharedMobileAutoScrollChapterAdvance(
+                                enabled = autoScrollAdvanceChapters,
+                                onEnabledChange = { enabled ->
+                                    autoScrollAdvanceChapters = enabled
+                                    onAutoScrollAdvanceChaptersPreferenceChange(enabled)
+                                }
                             )
+                        },
+                        onScrollToTop = {
+                            if (useNativeVerticalRenderer && settings.readingMode == ReaderReadingMode.VERTICAL) {
+                                temporarilyPauseAutoScroll(1_000L)
+                                scope.launch {
+                                    nativeVerticalScrollController.scrollToChapterStart(currentChapterIndex)
+                                }
+                            } else {
+                                scrollWebViewToTop()
+                            }
                         },
                         onLocalModeChange = { useLocal ->
                             if (useLocal != autoScrollIsLocal) {
@@ -3917,6 +4140,7 @@ fun SharedMobileEpubReaderScreen(
                             autoScroll = false
                             autoScrollModeActive = false
                             autoScrollTemporarilyPaused = false
+                            autoScrollStoppedAtChapterEnd = false
                             // Android parity (AutoScrollControls onClose):
                             // closing the overlay restores the chrome.
                             showChrome = true

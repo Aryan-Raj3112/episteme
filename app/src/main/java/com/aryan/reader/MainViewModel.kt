@@ -31,6 +31,7 @@ import android.database.Cursor
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import com.aryan.reader.audiobook.NowListeningHost
 import com.aryan.reader.tts.TtsController
 import com.aryan.reader.tts.TtsPlaybackManager
 import com.aryan.reader.paginatedreader.LocatorConverter
@@ -89,6 +90,7 @@ import com.aryan.reader.epub.EpubParser
 import com.aryan.reader.epub.ImportedFileCache
 import com.aryan.reader.epub.MobiParser
 import com.aryan.reader.epub.SingleFileImporter
+import com.aryan.reader.search.GlobalSearchIndexRequest
 import com.aryan.reader.search.GlobalSearchIndexer
 import com.aryan.reader.search.GlobalSearchLog
 import com.aryan.reader.search.brief
@@ -297,6 +299,26 @@ internal const val CLOUD_READING_POSITION_FLUSH_INTERVAL_MILLIS = 2L * 60L * 1_0
  */
 internal fun shouldFlushBookMetadataToCloud(isFolderBook: Boolean, isSyncEnabled: Boolean): Boolean =
     isFolderBook || isSyncEnabled
+
+/**
+ * Captures a remote read failure so the caller's `try`/`catch` still sees it.
+ *
+ * `async` children that fail cancel their `coroutineScope`, and that failure is
+ * then rethrown at the scope boundary - after a `try`/`catch` placed inside the
+ * scope body. A rejected Firestore read (for example PERMISSION_DENIED while a
+ * sign-out races a running sync) therefore escaped as an uncaught
+ * `FirebaseFirestoreException` and crashed the process. Keeping the failure in
+ * a `Result` leaves the throw on the caller's stack, where normal error handling
+ * applies. Cancellation is never captured.
+ */
+internal suspend fun <T> captureRemoteFailure(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
 
 private const val LOCAL_FOLDER_INVENTORY_REFRESH_MILLIS = 5L * 60L * 1_000L
 private const val LOCAL_FOLDER_INVENTORY_RETRY_MILLIS = 30L * 1_000L
@@ -718,6 +740,15 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
     // Connecting creates TtsService. Keep it lazy so browsing the app never starts
     // the user's system TTS engine; TtsController.start() connects on demand.
     val ttsController by lazy { TtsController(appContext) }
+
+    // The listen surfaces the reader has to keep audible and quiet read-aloud around. Owned by the
+    // ViewModel, not a composable: a configuration change (theme, locale, font scale) recreates the
+    // activity, and a remembered host would come back with a disconnected controller while the
+    // media service keeps playing, leaving the reader with no bar and no gate.
+    private val nowListeningHostDelegate = lazy {
+        NowListeningHost(appContext) { getAuthToken() }
+    }
+    val nowListeningHost by nowListeningHostDelegate
 
     private var backgroundTtsBook: EpubBook? = null
     private var backgroundTtsBookId: String? = null
@@ -3549,6 +3580,9 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
      * manifest, so they go through [folderMirrorStore] instead.
      */
     private suspend fun flushBookMetadataToCloud(bookId: String, reason: String) {
+        // Cloud/sidecar reads still come from the legacy library row; copy the latest progress
+        // just before reading it. This runs on the slow flush cadence, not on every page turn.
+        bookStore.mirrorReadingProgressToRecentFiles(bookId)
         val book = bookStore.getFileByBookId(bookId)
         val isFolderBook = book?.sourceFolderUri != null
         if (!shouldFlushBookMetadataToCloud(isFolderBook, uiState.value.isSyncEnabled)) return
@@ -4294,6 +4328,8 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                 // by the interval ticker afterwards.
                 closingBookId?.let { pendingReadingPositionFlushes.remove(it) }
                 awaitReaderStateWrites(uriString, closingBookId)
+                // One library-row write per close, not one per page turn.
+                closingBookId?.let { bookStore.mirrorReadingProgressToRecentFiles(it) }
                 cloudFolderLogD(
                     "event=reader_state_wait_end operation=$closeOperation correlation=$closeCorrelation " +
                         "book=${cloudFolderSafeId(closingBookId)} result=complete",
@@ -6267,11 +6303,14 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             val deviceId = getInstallationId()
+            // A failed remote read must be reported to the catch below, not
+            // cancel this scope: an `async` failure inside `coroutineScope` is
+            // rethrown at the scope boundary, after that catch.
             val remoteBooksDeferred = async(Dispatchers.IO) {
-                firestoreRepository.getAllBooks(currentUser.uid)
+                captureRemoteFailure { firestoreRepository.getAllBooks(currentUser.uid) }
             }
             val remoteShelvesDeferred = async(Dispatchers.IO) {
-                firestoreRepository.getAllShelves(currentUser.uid)
+                captureRemoteFailure { firestoreRepository.getAllShelves(currentUser.uid) }
             }
             val localBooks = withContext(Dispatchers.IO) {
                 val allFiles = bookStore.getAllFilesForSync()
@@ -6285,9 +6324,9 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                     .filterNot { it.isManualOnlyReaderFile() }
             }
 
-            val remoteBooks = remoteBooksDeferred.await()
+            val remoteBooks = remoteBooksDeferred.await().getOrThrow()
                 .filterNot { it.isManualOnlyReaderFile() }
-            val rawRemoteShelves = remoteShelvesDeferred.await()
+            val rawRemoteShelves = remoteShelvesDeferred.await().getOrThrow()
             val initialDriveFiles = withContext(Dispatchers.IO) {
                 googleDriveRepository.getFilesOrThrow(accessToken).files.associateBy { it.name }
             }
@@ -6851,10 +6890,8 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                         "appliedAnnTs=$appliedAnnotationTimestamp rawPreview=${jsonString.take(80).replace('\n', ' ')}"
                 }
 
-                val inkFile = pdfAnnotationRepository.getAnnotationFileForSync(bookId) ?: File(
-                    appContext.filesDir, "annotations/annotation_$bookId.json"
-                )
-                val deletedInkFile = File(appContext.filesDir, "annotations/deleted_annotation_$bookId.json")
+                val inkFile = pdfAnnotationRepository.getAnnotationFilePath(bookId)
+                val deletedInkFile = pdfAnnotationRepository.getDeletedAnnotationsFilePath(bookId)
                 val richTextFile = pdfRichTextRepository.getFileForSync(bookId)
                 val layoutFile = pageLayoutRepository.getLayoutFile(bookId)
                 val textBoxFile = pdfTextBoxRepository.getFileForSync(bookId)
@@ -8584,46 +8621,44 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         Timber.d("Saving EPUB position locally: URI=$uri, Locator=$locator")
         enqueueReaderStateSave(uri.toString()) {
-            val existing = bookStore.getFileByUri(uri.toString())
-                ?: selectedBookRowForManagedFile(uri)
-            existing?.let { book ->
+            // Resolve only the primary key: the old full 33-column read existed solely to log
+            // book metadata that this hot, per-page-turn path never used.
+            val bookId = bookStore.getBookIdByUri(uri.toString())
+                ?: selectedBookRowForManagedFile(uri)?.bookId
+            bookId?.let {
                 logCloudSyncTrace {
-                    "android.reader.position_save_start book=${book.bookId} beforeTs=${book.lastModifiedTimestamp} " +
+                    "android.reader.position_save_start book=$it " +
                         "locator={chapter=${locator.chapterIndex} block=${locator.blockIndex} char=${locator.charOffset}} " +
                         "progress=$progress cfi=${cfiForWebView.cloudSyncPreview()}"
                 }
-                val positionOperation = cloudFolderOperationId("reader-position", book.bookId, "epub")
-                val positionCorrelation = cloudFolderSyncCorrelationId("reader-position", book.bookId, "epub")
+                val positionOperation = cloudFolderOperationId("reader-position", it, "epub")
+                val positionCorrelation = cloudFolderSyncCorrelationId("reader-position", it, "epub")
                 cloudFolderLogD(
                     "event=reader_position_save_start operation=$positionOperation correlation=$positionCorrelation " +
-                        "book=${cloudFolderSafeId(book.bookId)} kind=epub " +
-                        "beforeReadTs=${book.effectiveReadingPositionModifiedTimestamp()} " +
+                        "book=${cloudFolderSafeId(it)} kind=epub " +
                         "chapter=${locator.chapterIndex} block=${locator.blockIndex} char=${locator.charOffset} progress=$progress",
                 )
                 val positionWritten = bookStore.updateEpubReadingPosition(
-                    bookId = book.bookId,
+                    bookId = it,
                     locator = locator,
                     cfiForWebView = cfiForWebView,
                     progress = progress
                 )
-                // The repository reports whether the row was updated; no read-back is needed to
-                // log the outcome, and this path runs on every page turn.
                 val writeResult = if (positionWritten) "success" else "missing"
                 logCloudSyncTrace {
-                    "android.reader.position_save_done beforeTs=${book.lastModifiedTimestamp} " +
-                        "result=$writeResult " +
+                    "android.reader.position_save_done book=$it result=$writeResult " +
                         "locator={chapter=${locator.chapterIndex} block=${locator.blockIndex} char=${locator.charOffset}} " +
                         "progress=$progress"
                 }
                 cloudFolderLogD(
                     "event=reader_position_save_end operation=$positionOperation correlation=$positionCorrelation " +
-                        "book=${cloudFolderSafeId(book.bookId)} kind=epub result=$writeResult " +
+                        "book=${cloudFolderSafeId(it)} kind=epub result=$writeResult " +
                         "afterChapter=${locator.chapterIndex} afterBlock=${locator.blockIndex} " +
                         "afterChar=${locator.charOffset} afterProgress=$progress",
                 )
-                // Room is the durable record; the cloud copy follows on the
-                // slow cadence. See scheduleReadingPositionFlush.
-                scheduleReadingPositionFlush(book.bookId, reason = "epub_position")
+                // The progress table is the durable record; the library row is mirrored on close
+                // and process start, so this hot path cannot invalidate the library projection.
+                scheduleReadingPositionFlush(it, reason = "epub_position")
             }
         }
     }
@@ -9445,18 +9480,18 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             val entries = globalSearchEntries(items)
             val missing = globalSearchSession.syncLibrary(entries)
             GlobalSearchLog.d { "reconcile books=${entries.size} missing=${missing.size}" }
-            for (entry in missing) {
+            val requests = missing.mapNotNull { entry ->
                 booksById[entry.bookId]?.let { item ->
-                    GlobalSearchIndexer.enqueue(
-                        appContext,
-                        item.bookId,
-                        item.uriString,
-                        item.type,
-                        item.displayName,
-                        entry.contentHash,
+                    GlobalSearchIndexRequest(
+                        bookId = item.bookId,
+                        uriString = item.uriString,
+                        type = item.type,
+                        displayName = item.displayName,
+                        contentHash = entry.contentHash,
                     )
                 }
             }
+            GlobalSearchIndexer.enqueueBatch(appContext, requests)
         }
     }
 
@@ -9946,6 +9981,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         mlDispatcher.close()
 
         ttsController.release()
+        if (nowListeningHostDelegate.isInitialized()) nowListeningHost.release()
 
         Timber.d("ViewModel instance cleared (onCleared).")
     }

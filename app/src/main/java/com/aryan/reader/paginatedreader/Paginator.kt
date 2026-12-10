@@ -117,6 +117,11 @@ class SuspendingAndroidBlockMeasurementProvider(
 ) : BlockMeasurementProvider {
     private val measurementCache = ConcurrentHashMap<Int, Int>()
     private val chantUnitMeasurementCache = ConcurrentHashMap<Int, Pair<Int, Int>>()
+    // Container children are measured at their container's content width, which differs from
+    // [constraints], so they need their own cache. Without it every split re-measured every
+    // remaining child of the container: a chapter held in one tall flex box (The Truth of Fact,
+    // the Truth of Feeling is a single 100k-px column) took seconds per page to paginate.
+    private val containerChildMeasurementCache = ConcurrentHashMap<Long, Int>()
 
     override suspend fun measure(block: ContentBlock): Int {
         coroutineContext.ensureActive()
@@ -172,7 +177,8 @@ class SuspendingAndroidBlockMeasurementProvider(
         children: List<ContentBlock>,
         availableContentHeight: Int,
         contentConstraints: Constraints,
-        itemSpacingPx: Int = 0
+        itemSpacingPx: Int = 0,
+        marginsArePreCollapsed: Boolean = false
     ): Pair<List<ContentBlock>, List<ContentBlock>>? {
         coroutineContext.ensureActive()
         if (children.isEmpty() || availableContentHeight <= 0) return null
@@ -184,7 +190,15 @@ class SuspendingAndroidBlockMeasurementProvider(
         for (child in children) {
             contentHeights += measureChildForSplit(child, contentConstraints)
             val gap = with(density) {
-                collapsedVerticalMarginPxForPagination(previousBottomMarginPx, child.style.margin.top.toPx())
+                val topMarginPx = child.style.margin.top.toPx()
+                if (marginsArePreCollapsed) {
+                    // A caller that already collapsed its children paints the previous bottom and
+                    // this top one after the other, so the gap is their sum. Collapsing again
+                    // would lose the previous bottom and plan the fragment a few pixels short.
+                    ((previousBottomMarginPx ?: 0f) + topMarginPx).roundToInt()
+                } else {
+                    collapsedVerticalMarginPxForPagination(previousBottomMarginPx, topMarginPx)
+                }
             }
             // A flex `gap` is not a margin, so it has to be added to the space the
             // child needs on top of whatever the margins already collapsed to.
@@ -235,9 +249,19 @@ class SuspendingAndroidBlockMeasurementProvider(
     /**
      * Measures a child at its container's content constraints. Unlike [measure], this cannot
      * use the provider-wide cache because the width differs per container.
+     *
+     * The centred-text safety line is a page-level reserve, not a per-child one: a container
+     * with twenty centred paragraphs would otherwise reserve twenty extra lines that it then
+     * lays out without, and the split walker stops hundreds of pixels before the page is
+     * actually full (Exhalation's copyright page paid 600px for this). Container children are
+     * laid out at exactly this width, and the fragment is verified against its own measurement.
      */
     private suspend fun measureChildForSplit(child: ContentBlock, contentConstraints: Constraints): Int {
-        return measureBlockHeight(
+        val cacheKey = (child.hashCode().toLong() shl 32) xor
+            (contentConstraints.maxWidth.toLong() and 0xFFFFFFFFL)
+        containerChildMeasurementCache[cacheKey]?.let { return it }
+
+        val measured = measureBlockHeight(
             block = child,
             textMeasurer = textMeasurer,
             constraints = contentConstraints,
@@ -245,8 +269,11 @@ class SuspendingAndroidBlockMeasurementProvider(
             headerStyle = textStyle.copy(fontWeight = FontWeight.Bold),
             density = density,
             imageSizeMultiplier = imageSizeMultiplier,
-            hideImages = hideImages
+            hideImages = hideImages,
+            includeCenteredTextSafetyPadding = false
         )
+        containerChildMeasurementCache[cacheKey] = measured
+        return measured
     }
 
     private fun isVerticallyFragmentable(child: ContentBlock): Boolean = when (child) {
@@ -371,7 +398,8 @@ class SuspendingAndroidBlockMeasurementProvider(
         var lastFittingTextOffset = 0
         val wrappingContentWidth = (constraints.maxWidth - imageWidthPx).toInt().coerceAtLeast(0)
 
-        while (textOffset < fullText.length) {
+        var reachedLimit = false
+        while (textOffset < fullText.length && !reachedLimit) {
             coroutineContext.ensureActive()
             val isBesideImage = currentY < imageHeightPx
             val currentMaxWidth = if (isBesideImage) wrappingContentWidth else constraints.maxWidth
@@ -396,43 +424,60 @@ class SuspendingAndroidBlockMeasurementProvider(
                 )
             }
 
-            val firstLineEndOffset = layoutResult.getLineEnd(0, visibleEnd = true)
-            val lineHeight = layoutResult.getLineBottom(0)
+            var consumed = 0
+            for (lineIndex in 0 until layoutResult.lineCount) {
+                // The float ends here: measure the remainder once at full width rather than laying
+                // out the whole suffix again for every subsequent line.
+                if (isBesideImage && currentY >= imageHeightPx) break
 
-            val endOfLineVisibleCharIndex = textOffset + firstLineEndOffset - 1
-            val paraIndex = paragraphEndOffsetMap[endOfLineVisibleCharIndex]
-
-            var gapHeight = 0f
-            if (paraIndex != null && paraIndex < block.paragraphsToWrap.lastIndex) {
-                val currentPara = block.paragraphsToWrap[paraIndex]
-                val nextPara = block.paragraphsToWrap[paraIndex + 1]
-                with(density) {
-                    val marginBottom = currentPara.style.margin.bottom.toPx()
-                    val marginTop = nextPara.style.margin.top.toPx()
-                    gapHeight = maxOf(marginBottom, marginTop)
+                val firstLineEndOffset = layoutResult.getLineEnd(lineIndex, visibleEnd = true)
+                if (firstLineEndOffset == 0) {
+                    if (remainingText.isNotEmpty()) consumed = 1
+                    break
                 }
+                val lineBottom = layoutResult.getLineBottom(lineIndex)
+                val previousBottom = if (lineIndex == 0) 0f else layoutResult.getLineBottom(lineIndex - 1)
+                val lineHeight = lineBottom - previousBottom
+
+                val endOfLineVisibleCharIndex = textOffset + firstLineEndOffset - 1
+                val paraIndex = paragraphEndOffsetMap[endOfLineVisibleCharIndex]
+
+                var gapHeight = 0f
+                if (paraIndex != null && paraIndex < block.paragraphsToWrap.lastIndex) {
+                    val currentPara = block.paragraphsToWrap[paraIndex]
+                    val nextPara = block.paragraphsToWrap[paraIndex + 1]
+                    with(density) {
+                        val marginBottom = currentPara.style.margin.bottom.toPx()
+                        val marginTop = nextPara.style.margin.top.toPx()
+                        gapHeight = maxOf(marginBottom, marginTop)
+                    }
+                }
+
+                if (currentY + lineHeight + gapHeight > availableHeight) {
+                    if (currentY + lineHeight <= availableHeight) {
+                        lastFittingTextOffset = textOffset + firstLineEndOffset
+                    }
+                    reachedLimit = true
+                    break
+                }
+
+                currentY += lineHeight + gapHeight
+                consumed = firstLineEndOffset
+                lastFittingTextOffset = textOffset + consumed
             }
 
-            if (currentY + lineHeight + gapHeight > availableHeight) {
-                if (currentY + lineHeight <= availableHeight) {
-                    lastFittingTextOffset = textOffset + firstLineEndOffset
+            if (reachedLimit) break
+            if (consumed == 0) {
+                if (isBesideImage) {
+                    currentY = imageHeightPx
+                    continue
                 }
                 break
             }
-
-            currentY += lineHeight + gapHeight
-
-            textOffset += firstLineEndOffset
-            lastFittingTextOffset = textOffset
-
+            textOffset += consumed
             while (textOffset < fullText.length && fullText[textOffset].isWhitespace()) {
                 textOffset++
             }
-
-            if (textOffset < fullText.length && firstLineEndOffset == 0) {
-                textOffset++; continue
-            }
-            if (firstLineEndOffset == 0) break
         }
 
         if (lastFittingTextOffset == 0) {
@@ -478,24 +523,7 @@ class SuspendingAndroidBlockMeasurementProvider(
                     paragraphsForPart1.add(originalPara.copy(content = part1Text))
                 }
                 if (part2Text.isNotEmpty()) {
-                    val part2TextWithoutIndent = buildAnnotatedString {
-                        append(part2Text)
-                        part2Text.paragraphStyles.firstOrNull { it.start == 0 && it.item.textIndent != null }?.let { styleRange ->
-                            val originalIndent = styleRange.item.textIndent
-                            if (originalIndent != null) {
-                                addStyle(
-                                    style = styleRange.item.copy(
-                                        textIndent = TextIndent(
-                                            firstLine = 0.sp,
-                                            restLine = originalIndent.restLine
-                                        )
-                                    ),
-                                    start = 0,
-                                    end = styleRange.end.coerceAtMost(this.length)
-                                )
-                            }
-                        }
-                    }
+                    val part2TextWithoutIndent = part2Text.withoutFirstLineIndent()
                     remainingBlocksForPart2.add(originalPara.copy(content = part2TextWithoutIndent))
                 }
                 splitOccurred = true
@@ -763,24 +791,60 @@ class SuspendingAndroidBlockMeasurementProvider(
         val availableContentHeight = (availableHeight - decorationTop - decorationBottom).coerceAtLeast(0)
         if (availableContentHeight <= 0) return null
 
-        // Children are measured margin-free for flex pagination, so the walker sees zero gaps.
-        // The walker fragments an overflowing child in place when possible, which also allows
-        // a split at child index 0 (a box whose first paragraph alone exceeds the page).
+        // Children keep the margins the browser draws around them, so the walker reserves the
+        // same gaps the renderer paints. It fragments an overflowing child in place when
+        // possible, which also allows a split at child index 0 (a box whose first paragraph
+        // alone exceeds the page).
         // Children must be measured and split at the container's CONTENT width so fragment
         // heights match how they render inside the box.
         val flexGapPx = with(density) {
             block.style.flexMainAxisGap.takeIf { it.isSpecified }?.toPx()?.roundToInt() ?: 0
         }
-        val (headChildren, tailChildren) = splitVerticalContentList(
-            children = block.childrenForFlexPaginationMeasurement(),
-            availableContentHeight = availableContentHeight,
-            contentConstraints = boxMetrics.contentConstraints,
-            itemSpacingPx = flexGapPx
+        // The walker predicts the fragment height and the fragment then measures itself; when the
+        // two disagree the paginator would reject the split and force the whole container onto a
+        // single overflowing page, so the fragment is verified here and re-planned within a
+        // smaller budget if needed.
+        // The walker receives children whose margins are already collapsed. Their painted gap is
+        // the previous bottom PLUS this (collapsed) top, so the walker must not collapse again:
+        // doing so dropped each previous bottom and planned fragments a few pixels too tall.
+        val flexChildren = block.childrenWithFlexMargins()
+        val fragmentStyle = block.style.copy(margin = block.style.margin.copy(bottom = 0.dp))
+        val (headChildren, tailChildren) = splitStackFragmentWithinBudget(
+            splitBudgetPx = availableContentHeight,
+            maxFragmentHeightPx = availableHeight,
+            split = { budget ->
+                splitVerticalContentList(
+                    children = flexChildren,
+                    availableContentHeight = budget,
+                    contentConstraints = boxMetrics.contentConstraints,
+                    itemSpacingPx = flexGapPx,
+                    marginsArePreCollapsed = true
+                )
+            },
+            fragmentHeight = { head ->
+                measureBlockHeight(
+                    block = block.copy(children = head, style = fragmentStyle),
+                    textMeasurer = textMeasurer,
+                    constraints = constraints,
+                    defaultStyle = textStyle,
+                    headerStyle = textStyle.copy(fontWeight = FontWeight.Bold),
+                    density = density,
+                    imageSizeMultiplier = imageSizeMultiplier,
+                    hideImages = hideImages
+                )
+            },
+            onOvershoot = { plannedPx, measuredPx ->
+                logAndroidEpubCutoff(
+                    "cutoff_probe layer=android_paginator_flex_fragment_overshoot " +
+                        "block=" + block.blockIndex + " plannedBudgetPx=" + plannedPx +
+                        " measuredPx=" + measuredPx + " acceptedPx=" + availableHeight
+                )
+            }
         ) ?: return null
 
         val part1 = block.copy(
             children = headChildren,
-            style = block.style.copy(margin = block.style.margin.copy(bottom = 0.dp))
+            style = fragmentStyle
         )
         val part2 = block.copy(
             children = tailChildren,
@@ -1005,7 +1069,8 @@ private suspend fun measureBlockHeight(
             var textOffset = 0
             val wrappingContentWidth = (adjustedConstraints.maxWidth - imageWidthPx).toInt().coerceAtLeast(0)
 
-            // Loop until all text is measured.
+            // Lay out each width region once. Measuring the remaining suffix for every line made
+            // this O(lines^2) in shaping work, and each line also paid a main-thread dispatch.
             while (textOffset < fullText.length) {
                 coroutineContext.ensureActive()
                 val isBesideImage = currentY < imageHeightPx
@@ -1035,31 +1100,48 @@ private suspend fun measureBlockHeight(
                     )
                 }
 
-                val firstLineEndOffset = layoutResult.getLineEnd(0, visibleEnd = true)
+                var consumed = 0
+                var lineIndex = 0
+                while (lineIndex < layoutResult.lineCount) {
+                    // The image ends at this height: re-layout the rest at the full width.
+                    if (isBesideImage && currentY >= imageHeightPx) break
 
-                if (textOffset < fullText.length && firstLineEndOffset == 0) {
-                    textOffset++
-                    continue
-                }
-                if (firstLineEndOffset == 0) break
-
-                val lineHeight = layoutResult.getLineBottom(0)
-                currentY += lineHeight
-
-                val endOfLineVisibleCharIndex = textOffset + firstLineEndOffset - 1
-                val paraIndex = paragraphEndOffsetMap[endOfLineVisibleCharIndex]
-
-                if (paraIndex != null && paraIndex < block.paragraphsToWrap.lastIndex) {
-                    val currentPara = block.paragraphsToWrap[paraIndex]
-                    val nextPara = block.paragraphsToWrap[paraIndex + 1]
-                    with(density) {
-                        val marginBottom = currentPara.style.margin.bottom.toPx()
-                        val marginTop = nextPara.style.margin.top.toPx()
-                        currentY += maxOf(marginBottom, marginTop)
+                    val lineEnd = layoutResult.getLineEnd(lineIndex, visibleEnd = true)
+                    if (lineEnd == 0) {
+                        if (remainingText.isNotEmpty()) consumed = 1
+                        break
                     }
+
+                    val lineBottom = layoutResult.getLineBottom(lineIndex)
+                    val previousBottom = if (lineIndex == 0) 0f else layoutResult.getLineBottom(lineIndex - 1)
+                    currentY += lineBottom - previousBottom
+
+                    val endOfLineVisibleCharIndex = textOffset + lineEnd - 1
+                    val paraIndex = paragraphEndOffsetMap[endOfLineVisibleCharIndex]
+
+                    if (paraIndex != null && paraIndex < block.paragraphsToWrap.lastIndex) {
+                        val currentPara = block.paragraphsToWrap[paraIndex]
+                        val nextPara = block.paragraphsToWrap[paraIndex + 1]
+                        with(density) {
+                            val marginBottom = currentPara.style.margin.bottom.toPx()
+                            val marginTop = nextPara.style.margin.top.toPx()
+                            currentY += maxOf(marginBottom, marginTop)
+                        }
+                    }
+
+                    consumed = lineEnd
+                    lineIndex++
                 }
 
-                textOffset += firstLineEndOffset
+                if (consumed == 0) {
+                    if (isBesideImage) {
+                        currentY = imageHeightPx
+                        continue
+                    }
+                    break
+                }
+
+                textOffset += consumed
 
                 while (textOffset < fullText.length && fullText[textOffset].isWhitespace()) {
                     textOffset++
@@ -1071,15 +1153,40 @@ private suspend fun measureBlockHeight(
         }
         is FlexContainerBlock -> {
             val isRow = block.style.isFlexRow
-            val childrenForMeasure = block.childrenForFlexPaginationMeasurement()
+            val childrenForMeasure = block.childrenWithFlexMargins()
+            // A flex child's margins are painted around it and are outside its measured height,
+            // so the container has to add them back or the page reserves less room than it uses.
+            fun marginPx(child: ContentBlock, pick: (BoxBorders) -> Dp): Int =
+                with(density) { pick(child.style.margin).toPx().coerceAtLeast(0f).roundToInt() }
+            fun verticalMarginPx(child: ContentBlock): Int =
+                marginPx(child) { it.top } + marginPx(child) { it.bottom }
+            // `centeredTextSafetyPaddingPx` reserves a whole line per centered block to absorb
+            // Compose's centering round-off. Inside a container that is split and verified as a
+            // unit that reserve multiplies by the number of children — Exhalation's copyright
+            // page (19 centred lines) reserved 550px it never used, so the paginator believed
+            // the page was full one third of the way down. The fragment is measured against its
+            // rendered layout instead, which is the check that actually needs to hold.
+            suspend fun childHeightPx(child: ContentBlock): Int = measureBlockHeight(
+                child,
+                textMeasurer,
+                adjustedConstraints,
+                defaultStyle,
+                headerStyle,
+                density,
+                imageSizeMultiplier,
+                hideImages,
+                includeCenteredTextSafetyPadding = false
+            )
             val height = if (block.style.display == "reader-chant-flow") {
                 var totalHeight = 0
                 var rowWidth = 0
                 var rowHeight = 0
                 childrenForMeasure.forEach { child ->
+                    val horizontalMarginPx = marginPx(child) { it.left } + marginPx(child) { it.right }
                     val childWidth = chantUnitEstimatedWidthPx(child, defaultStyle, density)
-                        .coerceAtMost(adjustedConstraints.maxWidth)
-                    val childHeight = measureBlockHeight(child, textMeasurer, adjustedConstraints, defaultStyle, headerStyle, density, imageSizeMultiplier, hideImages)
+                        .coerceAtMost(adjustedConstraints.maxWidth) + horizontalMarginPx
+                    val childHeight = childHeightPx(child) +
+                        verticalMarginPx(child)
                     if (rowWidth > 0 && rowWidth + childWidth > adjustedConstraints.maxWidth) {
                         totalHeight += rowHeight
                         rowWidth = 0
@@ -1091,11 +1198,13 @@ private suspend fun measureBlockHeight(
                 totalHeight + rowHeight
             } else if (isRow) {
                 childrenForMeasure.maxOfOrNull { child ->
-                    measureBlockHeight(child, textMeasurer, adjustedConstraints, defaultStyle, headerStyle, density, imageSizeMultiplier, hideImages)
+                    childHeightPx(child) +
+                        verticalMarginPx(child)
                 } ?: 0
             } else {
                 val childrenHeight = childrenForMeasure.sumOf { child ->
-                    measureBlockHeight(child, textMeasurer, adjustedConstraints, defaultStyle, headerStyle, density, imageSizeMultiplier, hideImages)
+                    childHeightPx(child) +
+                        verticalMarginPx(child)
                 }
                 val gap = block.style.flexMainAxisGap
                 val gapTotal = if (gap.isSpecified && childrenForMeasure.size > 1) {
@@ -1156,6 +1265,33 @@ private suspend fun measureBlockHeight(
         Timber.tag("PAGINATION_DEBUG").v("Measure result for ${block::class.simpleName}: content=$contentHeight, paddingV=$verticalPaddingPx, borderV=$verticalBorderPx, total=$finalHeight")
     }
     return finalHeight
+}
+
+/**
+ * The continuation of a paragraph that moved to the next page: its first drawn
+ * line is a line of the paragraph, not its opening line, so the first-line
+ * indent — whether the reader's paragraph indent or one the book declared —
+ * must not be applied again. The rest-line indent is kept.
+ *
+ * Page-bottom splits and the reading position's page-start split both go
+ * through here, because a paragraph starting a page must not look like the
+ * start of a paragraph.
+ */
+internal fun AnnotatedString.withoutFirstLineIndent(): AnnotatedString {
+    val indentRange = paragraphStyles.firstOrNull { it.start == 0 && it.item.textIndent != null }
+        ?: return this
+    val originalIndent = indentRange.item.textIndent ?: return this
+    if (originalIndent.firstLine == 0.sp) return this
+    return buildAnnotatedString {
+        append(this@withoutFirstLineIndent)
+        addStyle(
+            style = indentRange.item.copy(
+                textIndent = TextIndent(firstLine = 0.sp, restLine = originalIndent.restLine)
+            ),
+            start = 0,
+            end = indentRange.end.coerceAtMost(length)
+        )
+    }
 }
 
 private fun chantUnitEstimatedWidthPx(block: ContentBlock, textStyle: TextStyle, density: Density): Int {
@@ -2074,24 +2210,7 @@ private suspend fun splitParagraphBlock(
         availableTextHeight = availableTextHeight
     )
 
-    val part2TextWithoutIndent = buildAnnotatedString {
-        append(part2Text)
-        part2Text.paragraphStyles.firstOrNull { it.start == 0 && it.item.textIndent != null }?.let { styleRange ->
-            val originalIndent = styleRange.item.textIndent
-            if (originalIndent != null) {
-                addStyle(
-                    style = styleRange.item.copy(
-                        textIndent = TextIndent(
-                            firstLine = 0.sp,
-                            restLine = originalIndent.restLine
-                        )
-                    ),
-                    start = 0,
-                    end = styleRange.end.coerceAtMost(this.length)
-                )
-            }
-        }
-    }
+    val part2TextWithoutIndent = part2Text.withoutFirstLineIndent()
 
     val originalStartOffset = block.startCharOffsetInSource
     val part1EndOffset = originalStartOffset + splitOffset

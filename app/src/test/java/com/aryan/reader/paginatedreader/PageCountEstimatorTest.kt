@@ -47,6 +47,18 @@ class PageCountEstimatorTest {
     }
 
     @Test
+    fun `lazy chapter uses indexed text length instead of looking like one page`() {
+        val lazy = PageCountEstimator.estimateChapterPageCount(
+            chapter = chapter(html = "", plainTextLength = 50_000),
+            constraints = Constraints(maxWidth = 400, maxHeight = 600),
+            textStyle = TextStyle(fontSize = 16.sp),
+            density = Density(1f)
+        )
+
+        assertTrue(lazy > 1)
+    }
+
+    @Test
     fun `larger font and line height estimate more pages`() {
         val constraints = Constraints(maxWidth = 500, maxHeight = 700)
         val density = Density(1f)
@@ -68,14 +80,15 @@ class PageCountEstimatorTest {
         assertTrue(large > compact)
     }
 
-    private fun chapter(html: String): EpubChapter {
+    private fun chapter(html: String, plainTextLength: Int = 0): EpubChapter {
         return EpubChapter(
             chapterId = "chapter",
             absPath = "chapter.xhtml",
             title = "Chapter",
             htmlFilePath = "chapter.xhtml",
             plainTextContent = "",
-            htmlContent = html
+            htmlContent = html,
+            plainTextLength = plainTextLength
         )
     }
 }

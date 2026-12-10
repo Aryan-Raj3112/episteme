@@ -7,26 +7,51 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * iOS launch scope. Google sign-in, Drive folder mirror, credits purchase, and
- * cloud TTS remain hidden; library cloud sync is visible on the pure-CloudKit
- * backend (Pro + iCloud only, no Google/Drive required). Android stays the
- * benchmark and is unaffected by these flags or the defaulted `requiresGoogle`
- * gate.
+ * iOS launch scope. Google sign-in and the destructive cloud clear stay
+ * hidden; library and folder sync are visible on the pure-CloudKit backend
+ * (Pro + iCloud only, no Google/Drive required). Android stays the benchmark
+ * and is unaffected by these flags or the defaulted `requiresGoogle` gate.
  */
 class IosFeatureGatingTest {
 
     @Test
-    fun `ios shows cloudkit library sync but hides google folder-drive-clear`() {
+    fun `ios shows cloudkit sync and hides google plus the destructive clear`() {
         assertFalse(IosFeatureGating.SHOW_GOOGLE_SIGN_IN)
         assertTrue(IosFeatureGating.SHOW_CLOUD_SYNC)
         // CloudKit authenticates with iCloud; Google/Drive must not gate sync.
         assertFalse(IosFeatureGating.REQUIRES_GOOGLE_DRIVE_FOR_SYNC)
-        assertFalse(IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC)
+        // Folder sync is CloudKit-backed too, so it must never reintroduce a
+        // Google requirement.
+        assertTrue(IosFeatureGating.SHOW_FOLDER_SYNC)
         assertFalse(IosFeatureGating.SHOW_CLOUD_DATA_CLEAR)
         assertTrue(IosFeatureGating.SHOW_WALLET_TOPUP)
         assertTrue(IosFeatureGating.SHOW_CLOUD_TTS)
     }
 
+
+    @Test
+    fun `folder setup needs pro but never google on ios`() {
+        // An Apple-only Pro account reaches the folder screen without linking
+        // anything: folder sync shares the CloudKit backend with library sync.
+        assertEquals(
+            CloudSyncSetupIntent.READY,
+            resolveCloudSyncSetupIntent(
+                isProUser = true,
+                providers = setOf(AccountAuthProvider.APPLE),
+                hasGoogleDrivePermission = false,
+                requiresGoogle = false,
+            ),
+        )
+        assertEquals(
+            CloudSyncSetupIntent.NEEDS_PRO,
+            resolveCloudSyncSetupIntent(
+                isProUser = false,
+                providers = setOf(AccountAuthProvider.APPLE),
+                hasGoogleDrivePermission = false,
+                requiresGoogle = false,
+            ),
+        )
+    }
     @Test
     fun `cloudkit gate never requires google`() {
         // Pro, Apple-only, no Drive permission -> READY on CloudKit, blocked on Drive.
@@ -66,7 +91,7 @@ class IosFeatureGatingTest {
     }
 
     @Test
-    fun `library sync row shows while drive folder and clear rows stay hidden`() {
+    fun `library and folder sync rows show while the destructive clear stays hidden`() {
         val model = sharedSettingsHubModel(
             SharedSettingsHubInput(
                 platform = SharedSettingsPlatform.IOS,
@@ -80,7 +105,7 @@ class IosFeatureGatingTest {
                     hasGoogleDrivePermission = false,
                     requiresGoogle = IosFeatureGating.REQUIRES_GOOGLE_DRIVE_FOR_SYNC,
                 ),
-                folderSyncAvailable = IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC,
+                folderSyncAvailable = IosFeatureGating.SHOW_FOLDER_SYNC,
                 includeCloudLocalDataClear = IosFeatureGating.SHOW_CLOUD_DATA_CLEAR,
             )
         )
@@ -89,7 +114,7 @@ class IosFeatureGatingTest {
         }
 
         assertTrue(SharedSettingsAction.CLOUD_SYNC in actions)
-        assertFalse(SharedSettingsAction.FOLDER_SYNC in actions)
+        assertTrue(SharedSettingsAction.FOLDER_SYNC in actions)
         assertFalse(SharedSettingsAction.CLEAR_CLOUD_LOCAL_DATA in actions)
         assertTrue(SharedSettingsAction.SIGN_OUT in actions)
     }

@@ -8,7 +8,9 @@ import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
+import platform.Foundation.NSFileSize
 import platform.Foundation.NSMutableData
+import platform.Foundation.NSNumber
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSUserDomainMask
@@ -20,7 +22,6 @@ import platform.posix.memcpy
 import kotlin.math.roundToLong
 
 private const val IosBookLoadCacheDir = "episteme_book_load_cache"
-private const val IosBookLoadCacheMaxEntries = 80
 
 @OptIn(ExperimentalForeignApi::class)
 internal class IosSharedBookLoadCacheStorage(
@@ -53,12 +54,15 @@ internal class IosSharedBookLoadCacheStorage(
                 val path = "$rootPath/$name"
                 val attributes = fileManager.attributesOfItemAtPath(path, error = null)
                 val date = attributes?.get(NSFileModificationDate) as? NSDate
-                (date?.timeIntervalSince1970?.let { it * 1000.0 } ?: 0.0).roundToLong() to path
+                SharedBookLoadCacheFile(
+                    name = name,
+                    lastModifiedMillis = (date?.timeIntervalSince1970?.let { it * 1000.0 } ?: 0.0).roundToLong(),
+                    sizeBytes = (attributes?.get(NSFileSize) as? NSNumber)?.longLongValue ?: 0L,
+                )
             }
-            ?.sortedByDescending { it.first }
             .orEmpty()
-        files.drop(IosBookLoadCacheMaxEntries).forEach { (_, path) ->
-            fileManager.removeItemAtPath(path, error = null)
+        sharedBookLoadCacheFilesToDelete(files).forEach { name ->
+            fileManager.removeItemAtPath("$rootPath/$name", error = null)
         }
     }
 

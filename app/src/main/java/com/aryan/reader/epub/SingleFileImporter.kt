@@ -22,6 +22,7 @@ package com.aryan.reader.epub
 import android.content.Context
 import com.aryan.reader.FileType
 import com.aryan.reader.paginatedreader.MathMLRenderer
+import com.aryan.reader.shared.docparse.SharedDocumentOutline
 import com.aryan.reader.shared.docparse.SharedMarkdownFlags
 import com.aryan.reader.shared.docparse.SharedMarkdownParser
 import com.aryan.reader.shared.reader.SharedTextDecoding
@@ -58,6 +59,13 @@ class SingleFileImporter(private val context: Context) {
          * pieces.
          */
         private const val MAX_HTML_CHAPTER_CHARS = 8_000_000
+
+        /**
+         * Marks an office extraction dir whose chapters come from [SharedDocumentOutline].
+         * Bump when the outline changes the chapter layout, so a cached import from the older
+         * layout is rebuilt instead of serving its stale chapter list and TOC.
+         */
+        private const val OFFICE_CHAPTER_LAYOUT_MARKER = ".office_outline_v2"
         private const val MAX_HTML_BUFFERED_LINE_CHARS = 128_000
         /**
          * How far a chapter may grow past [MAX_HTML_CHAPTER_CHARS] to keep a tag
@@ -855,7 +863,9 @@ class SingleFileImporter(private val context: Context) {
         originalBookNameHint: String,
         bookId: String,
         parseContent: Boolean,
-        extractionDirOverride: File? = null
+        extractionDirOverride: File? = null,
+        /** Office imports already own their chapter list; the stream is only a fallback then. */
+        officeOutline: SharedDocumentOutline.Result? = null,
     ): EpubBook = withContext(Dispatchers.IO) {
         if (!parseContent) {
             return@withContext EpubBook(
@@ -904,7 +914,23 @@ class SingleFileImporter(private val context: Context) {
         val cssBuilder = java.lang.StringBuilder()
         val chapters = mutableListOf<EpubChapter>()
 
-        openLenientDecodedReader(inputStream).use { reader ->
+        if (officeOutline != null) {
+            officeOutline.chapters.forEachIndexed { index, chapter ->
+                val officePage = index + 1
+                chapters.add(
+                    writeHtmlChapter(
+                        extractionDir = extractionDir,
+                        bookId = bookId,
+                        pageNum = officePage,
+                        title = title,
+                        cssStyle = cssBuilder.toString(),
+                        bodyContent = chapter.html.ifBlank { "<p>(Empty File)</p>" },
+                        chapterTitleOverride = chapter.title,
+                        dropLeadingBookTitle = officePage == 1,
+                    )
+                )
+            }
+        } else openLenientDecodedReader(inputStream).use { reader ->
             var inScript = false
             var skippedScriptLines = 0
             var scriptStartLines = 0
@@ -1154,6 +1180,7 @@ class SingleFileImporter(private val context: Context) {
             chaptersForPagination = chapters,
             images = emptyList(),
             pageList = emptyList(),
+            tableOfContents = officeOutline?.toEpubTocEntries().orEmpty(),
             extractionBasePath = extractionDir.absolutePath,
             css = emptyMap()
         )
@@ -1250,7 +1277,11 @@ class SingleFileImporter(private val context: Context) {
      * logged only, so they read the input String instead of materialising `body.html()`/`body.text()`.
      */
     internal fun sanitizeHtmlFragment(html: String, leadingTitleToDrop: String? = null): String {
-        val dirtyDocument = Jsoup.parseBodyFragment(html)
+        // Jsoup's safelist judges hrefs against a resolved absolute URL, and a body parsed
+        // without a base URI resolves nothing, so book-relative links ("chapter.xhtml#note",
+        // "../notes.xhtml#fn1") lose their target. Parsing against an in-book directory base
+        // lets them resolve to the file scheme, which the safelist accepts.
+        val dirtyDocument = Jsoup.parse(html, HTML_IMPORT_BASE_URI)
         val body = dirtyDocument.body()
         removeLeadingDuplicateTitleText(body, leadingTitleToDrop)
         val blockedNodes = body.select("script, style, noscript, template")
@@ -1261,10 +1292,13 @@ class SingleFileImporter(private val context: Context) {
         )
         blockedNodes.remove()
         retainTextAlignAttributes(body)
+        retainTextIndentAttributes(body)
+        retainNoteRoleAttributes(body)
         val leakedScriptTextNodesRemoved = removeLeakedScriptTextNodes(body)
         // `Jsoup.clean(body.html(), …)` would parse the body a second time; the Cleaner copies from
         // the document's body, so running it here is the same safelist pass on one DOM.
         val cleanedDocument = Cleaner(htmlSafelist).clean(dirtyDocument)
+        restoreImportRelativeUrls(cleanedDocument.body())
         cleanedDocument.outputSettings(htmlOutputSettings)
         val cleaned = cleanedDocument.body().html()
         val hasProductEzoicAfter = cleaned.contains("productEzoicAds", ignoreCase = true)
@@ -1467,6 +1501,12 @@ class SingleFileImporter(private val context: Context) {
             ?: ImportedFileCache.ensureActiveBookDir(context, bookId)
         val metadataFile = metadataFile(extractionDir)
 
+        // Imports from before the shared document outline were one 8 MB "Page N" chunk with no
+        // TOC. Their metadata cannot describe the new chapter list, so rebuild it once.
+        val layoutMarker = File(extractionDir, OFFICE_CHAPTER_LAYOUT_MARKER)
+        if (!layoutMarker.exists()) {
+            metadataFile.delete()
+        }
         readCachedSingleFileBook(metadataFile, extractionDir, format.tag)?.let { cachedBook ->
             Timber.tag("FileOpenPerf").d("[${format.tag}] Loaded from cache instantly | bookId=$bookId")
             return@withContext cachedBook
@@ -1482,7 +1522,6 @@ class SingleFileImporter(private val context: Context) {
 
         val fileTag = format.tag.lowercase()
         val sourceOfficeFile = File(context.cacheDir, "temp_${fileTag}_source_${UUID.randomUUID()}${format.sourceSuffix}")
-        val tempFile = File(context.cacheDir, "temp_${fileTag}_${UUID.randomUUID()}.html")
         try {
             inputStream.use { stream ->
                 FileOutputStream(sourceOfficeFile).use { output ->
@@ -1504,22 +1543,22 @@ class SingleFileImporter(private val context: Context) {
                 DocxHtmlConverter.convertDoc(sourceOfficeFile, originalBookNameHint)
             }
 
-            FileOutputStream(tempFile).bufferedWriter().use { writer ->
-                val title = originalBookNameHint.substringBeforeLast(".")
-                writer.write("<!DOCTYPE html>\n<html>\n<head>\n<title>$title</title>\n</head>\n<body>\n")
-                writeHtmlBodyContentChunked(writer, htmlContent)
-                writer.write("\n</body>\n</html>")
-            }
-
-            tempFile.inputStream().use { tempStream ->
-                return@withContext parseHtml(tempStream, originalBookNameHint, bookId, parseContent)
-            }
+            // Word's own heading structure is the chapter list (and TOC source): chunking at 8 MB
+            // produced "Page 1..N" chapters and no drawer entries.
+            val outline = SharedDocumentOutline.split(htmlContent, MAX_HTML_CHAPTER_CHARS)
+            val book = parseHtml(
+                inputStream = htmlContent.byteInputStream(),
+                originalBookNameHint = originalBookNameHint,
+                bookId = bookId,
+                parseContent = parseContent,
+                extractionDirOverride = extractionDirOverride,
+                officeOutline = outline,
+            )
+            runCatching { layoutMarker.writeText("") }
+            return@withContext book
         } finally {
             if (sourceOfficeFile.exists()) {
                 sourceOfficeFile.delete()
-            }
-            if (tempFile.exists()) {
-                tempFile.delete()
             }
         }
     }
@@ -1564,9 +1603,17 @@ class SingleFileImporter(private val context: Context) {
         pageNum: Int,
         title: String,
         cssStyle: String,
-        bodyContent: String
+        bodyContent: String,
+        /** A heading title for office imports; null keeps the HTML import's "Page N" rule. */
+        chapterTitleOverride: String? = null,
+        /**
+         * Only the first page can repeat the book title as its first node; later office
+         * chapters may legitimately be titled the same as the file.
+         */
+        dropLeadingBookTitle: Boolean = true,
     ): EpubChapter {
-        val chapterTitle = if (pageNum > 1 || bodyContent.contains("<page-break")) "Page $pageNum" else title
+        val chapterTitle = chapterTitleOverride
+            ?: if (pageNum > 1 || bodyContent.contains("<page-break")) "Page $pageNum" else title
         val fileName = "page_$pageNum.html"
         val file = File(extractionDir, fileName)
         val inputScriptTags = Regex("<script\\b", RegexOption.IGNORE_CASE).findAll(bodyContent).count()
@@ -1575,7 +1622,10 @@ class SingleFileImporter(private val context: Context) {
             "html_write_chapter_before_sanitize bookId=$bookId page=$pageNum inputChars=${bodyContent.length} " +
                 "scriptTags=$inputScriptTags productEzoic=$inputHasProductEzoic file=${file.absolutePath}"
         )
-        val sanitizedBodyContent = sanitizeHtmlFragment(bodyContent, leadingTitleToDrop = title)
+        val sanitizedBodyContent = sanitizeHtmlFragment(
+            bodyContent,
+            leadingTitleToDrop = title.takeIf { dropLeadingBookTitle },
+        )
         if (bodyContent.contains("<img")) {
             // Lengths only — the src payload may be megabytes of base64.
             val srcLens = Regex("src=\"[^\"]*\"").findAll(bodyContent)
@@ -1665,17 +1715,21 @@ class SingleFileImporter(private val context: Context) {
             onLine(currentLine.toString().trimEnd('\r'))
         }
     }
+}
 
-    private fun writeHtmlBodyContentChunked(writer: java.io.Writer, htmlContent: String) {
-        var charsSinceBreak = 0
-        for (char in htmlContent) {
-            writer.write(char.code)
-            charsSinceBreak++
-            if (char == '>' || charsSinceBreak >= MAX_HTML_BUFFERED_LINE_CHARS) {
-                writer.write('\n'.code)
-                charsSinceBreak = 0
-            }
-        }
+/**
+ * Office imports write `page_N.html` files in outline order, so a TOC row is just (file, anchor).
+ * Depth is relative to the shallowest heading present, which keeps an all-`h2` document flat.
+ */
+internal fun SharedDocumentOutline.Result.toEpubTocEntries(): List<EpubTocEntry> {
+    val minLevel = entries.minOfOrNull { it.level } ?: return emptyList()
+    return entries.map { entry ->
+        EpubTocEntry(
+            label = entry.label,
+            absolutePath = "page_${entry.chapterIndex + 1}.html",
+            fragmentId = entry.anchorId,
+            depth = (entry.level - minLevel).coerceAtLeast(0),
+        )
     }
 }
 

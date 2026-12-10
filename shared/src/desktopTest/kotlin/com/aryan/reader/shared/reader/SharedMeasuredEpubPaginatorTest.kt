@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aryan.reader.paginatedreader.BlockStyle
+import com.aryan.reader.paginatedreader.BlockStyleReset
 import com.aryan.reader.paginatedreader.BoxBorders
 import com.aryan.reader.paginatedreader.CssStyle
 import com.aryan.reader.paginatedreader.SemanticImage
@@ -256,6 +257,45 @@ class SharedMeasuredEpubPaginatorTest {
         assertEquals(TextAlign.Justify, forcedJustifyStyle.textAlign)
         assertEquals(TextIndent(firstLine = 20.sp, restLine = 4.sp), defaultAlignStyle.textIndent)
         assertEquals(Hyphens.Auto, defaultAlignStyle.hyphens)
+    }
+
+    @Test
+    fun `a book that zeroes paragraph margins keeps them zero on the measured page`() {
+        // Standard Ebooks resets `p { margin: 0 }`; the WebView then runs paragraphs
+        // together. Pagination must not recover the reader's default gap for a margin
+        // the publication declared, or pages end early and never match the WebView.
+        val declaredZero = BlockStyle(
+            margin = BoxBorders(top = 0.dp, bottom = 0.dp),
+            explicitZero = BlockStyleReset.MARGIN_TOP or BlockStyleReset.MARGIN_BOTTOM
+        )
+
+        assertEquals(0, measuredBottomMarginPx(declaredZero, fallbackSpacingPx = 42) { it.value.toInt() })
+        assertEquals(
+            0,
+            measuredCollapsedGapPx(declaredZero, declaredZero, fallbackSpacingPx = 42) { it.value.toInt() }
+        )
+    }
+
+    @Test
+    fun `an unspecified margin still gets the reader fallback gap`() {
+        val undeclared = BlockStyle()
+
+        assertEquals(42, measuredBottomMarginPx(undeclared, fallbackSpacingPx = 42) { it.value.toInt() })
+        assertEquals(
+            42,
+            measuredCollapsedGapPx(undeclared, undeclared, fallbackSpacingPx = 42) { it.value.toInt() }
+        )
+    }
+
+    @Test
+    fun `a declared margin wins over the fallback gap`() {
+        val declared = BlockStyle(margin = BoxBorders(top = 4.dp, bottom = 6.dp))
+
+        assertEquals(6, measuredBottomMarginPx(declared, fallbackSpacingPx = 42) { it.value.toInt() })
+        assertEquals(
+            6,
+            measuredCollapsedGapPx(declared, declared, fallbackSpacingPx = 42) { it.value.toInt() }
+        )
     }
 
     @Test

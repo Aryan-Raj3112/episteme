@@ -87,6 +87,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.aryan.reader.shared.BookItem
 import com.aryan.reader.shared.HighlightStyle
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.ReaderExternalLookupAction
 import com.aryan.reader.shared.readerExternalLookupActionsAvailable
 import com.aryan.reader.shared.readerLookupUsesAiDictionary
@@ -1207,6 +1208,22 @@ private fun SharedMobilePdfSelectionMenuAction(
  */
 @Composable
 fun SharedMobilePdfOcrProcessingIndicator(position: Offset) {
+    // An expanding, fading ring is drawn with a new alpha on every frame: on an e-ink
+    // panel that is a full-waveform repaint per frame around the touch point, which is
+    // the most expensive thing the screen can do. A steady ring says the same thing and
+    // costs one repaint.
+    if (LocalEInkDisplay.current.enabled) {
+        val color = MaterialTheme.colorScheme.primary
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                color = color,
+                radius = 36.dp.toPx(),
+                center = position,
+                style = Stroke(width = 3.dp.toPx()),
+            )
+        }
+        return
+    }
     val infiniteTransition = rememberInfiniteTransition(label = "ocr_indicator_transition")
     val animatedRadius by infiniteTransition.animateFloat(
         initialValue = 20f,

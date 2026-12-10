@@ -69,6 +69,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
+import com.aryan.reader.shared.ui.rememberReaderMotionPolicy
 import com.aryan.reader.shared.ui.sharedScreenEnter
 import com.aryan.reader.shared.ui.sharedScreenExit
 import com.aryan.reader.epubreader.EpubReaderScreen
@@ -192,6 +193,12 @@ fun AppNavigation(
     val ttsController = viewModel.ttsController
     val ttsState by ttsController.ttsState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // App-scoped on the ViewModel so the reader can both keep a listen session audible and speak
+    // about it while the library route is not composed, and so a configuration change does not
+    // disconnect it. Releasing it does not stop playback: media3 keeps the session alive until it
+    // is explicitly stopped.
+    val nowListeningHost = viewModel.nowListeningHost
+    val nowListening by nowListeningHost.state.collectAsStateWithLifecycle()
     var showPdfSplitPicker by remember { mutableStateOf(false) }
     var pendingIncomingBindPrompt by remember {
         mutableStateOf<CloudFolderIncomingFolderPrompt?>(null)
@@ -307,19 +314,22 @@ fun AppNavigation(
         // the same durations and easing, and predictive back can seek them.
         val navLayoutDirection = LocalLayoutDirection.current
         val rtl = navLayoutDirection == LayoutDirection.Rtl
+        // Route changes are app-authored, so they are outside MaterialTheme's motion scheme:
+        // without this an e-ink panel would still slide every screen across the display.
+        val routeMotionEnabled = rememberReaderMotionPolicy().animationsEnabled
         NavHost(
             navController = navController,
             startDestination = SharedMobileAppDestination.MAIN.route,
-            enterTransition = { sharedScreenEnter(rtl = rtl, forward = true) },
-            exitTransition = { sharedScreenExit(rtl = rtl, forward = true) },
-            popEnterTransition = { sharedScreenEnter(rtl = rtl, forward = false) },
-            popExitTransition = { sharedScreenExit(rtl = rtl, forward = false) },
+            enterTransition = { sharedScreenEnter(rtl = rtl, forward = true, animationsEnabled = routeMotionEnabled) },
+            exitTransition = { sharedScreenExit(rtl = rtl, forward = true, animationsEnabled = routeMotionEnabled) },
+            popEnterTransition = { sharedScreenEnter(rtl = rtl, forward = false, animationsEnabled = routeMotionEnabled) },
+            popExitTransition = { sharedScreenExit(rtl = rtl, forward = false, animationsEnabled = routeMotionEnabled) },
             // Predictive back has its own defaults, and its pop exit is `scaleOut(0.7f)` — the
             // reported "shrinks towards the centre" exit. targetSdk 36 turns predictive back on by
             // default, so these must match the pop transitions or the gesture preview and the
             // finish animation would disagree with each other.
-            predictivePopEnterTransition = { sharedScreenEnter(rtl = rtl, forward = false) },
-            predictivePopExitTransition = { sharedScreenExit(rtl = rtl, forward = false) },
+            predictivePopEnterTransition = { sharedScreenEnter(rtl = rtl, forward = false, animationsEnabled = routeMotionEnabled) },
+            predictivePopExitTransition = { sharedScreenExit(rtl = rtl, forward = false, animationsEnabled = routeMotionEnabled) },
             sizeTransform = null
         ) {
         composable(SharedMobileAppDestination.MAIN.route) {
@@ -332,7 +342,8 @@ fun AppNavigation(
                 MainScreen(
                     viewModel = viewModel,
                     windowSizeClass = windowSizeClass,
-                    navController = navController
+                    navController = navController,
+                    nowListeningHost = nowListeningHost,
                 )
             }
         }
@@ -544,7 +555,14 @@ fun AppNavigation(
                                 onRenderModeChange = viewModel::setRenderMode,
                                 customFonts = customFonts,
                                 onImportFonts = viewModel::importFonts,
-                                viewModel = viewModel
+                                viewModel = viewModel,
+                                nowListening = nowListening,
+                                onNowListeningTogglePlayback = nowListeningHost::togglePlayback,
+                                onNowListeningSkipBack = nowListeningHost::skipBack,
+                                onNowListeningSkipForward = nowListeningHost::skipForward,
+                                onNowListeningSkipChunkBack = nowListeningHost::skipChunkBack,
+                                onNowListeningSkipChunkForward = nowListeningHost::skipChunkForward,
+                                onNowListeningStop = nowListeningHost::stop,
                             )
 
                             if (uiState.isLoading) {

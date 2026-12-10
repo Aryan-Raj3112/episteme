@@ -13,6 +13,8 @@ import com.aryan.reader.data.PendingFolderAnnotationExportEntity
 import com.aryan.reader.data.RecentFilesRepository
 import com.aryan.reader.shared.pdf.folderAnnotationExportDelayMillis
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
@@ -31,7 +33,9 @@ class FolderAnnotationExportWorker(
         val pending = dao.get(bookId) ?: return@withContext Result.success()
         dao.recordAttempt(bookId, pending.revision, System.currentTimeMillis())
 
-        val saved = RecentFilesRepository(applicationContext).syncLocalAnnotationsToFolder(bookId)
+        val saved = exportPermits.withPermit {
+            RecentFilesRepository(applicationContext).syncLocalAnnotationsToFolder(bookId)
+        }
         if (!saved) return@withContext Result.retry()
 
         dao.deleteRevision(bookId, pending.revision)
@@ -44,6 +48,21 @@ class FolderAnnotationExportWorker(
 
     companion object {
         private const val KEY_BOOK_ID = "book_id"
+
+        /**
+         * Caps how many per-book exports can run at once.
+         *
+         * A folder reconnect enqueues one unique job per pending book ([scheduleAllPending]),
+         * and every job parses the book's ink/rich-text/layout JSON, rebuilds the bundle, then
+         * re-parses and re-encodes the canonical payload for the sidecar write (plus a SHA-256
+         * over it for diagnostics). WorkManager starts those jobs together, so the whole corpus
+         * was canonicalized in parallel: the thread dump in crashlytics-triage #236 shows ten
+         * DefaultDispatcher workers inside `canonicalizeDataJson` at the same time, which
+         * saturated the coroutine scheduler and left the process unresponsive. Two concurrent
+         * exports keep the outbox draining on any device while a lone export (the common edit
+         * case) still starts immediately.
+         */
+        private val exportPermits = Semaphore(2)
         suspend fun markPending(
             context: Context,
             bookId: String,

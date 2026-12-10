@@ -23,6 +23,8 @@ import com.aryan.reader.shared.pdf.SharedPdfAnnotationDefaults
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationSerializer
 import com.aryan.reader.shared.pdf.sanitizedSharedPdfTextAnnotation
 import com.aryan.reader.shared.pdf.SharedPdfHighlighterPalette
+import com.aryan.reader.shared.ui.DebugMarketingTheme
+import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import com.aryan.reader.shared.ui.sharedPdfInkPreviewBounds
 import com.aryan.reader.shared.ui.sharedPdfPreviewFitsCanvas
 import com.aryan.reader.shared.ui.sharedPdfSelectionRingRadius
@@ -73,6 +75,30 @@ class PdfReaderSettingsAndSharedModelsTest {
             val config = AnnotationSettingsRepository.getDefaultConfig(type)
 
             assertTrue("Expected positive thickness for $type", config.thickness > 0f)
+        }
+    }
+
+    @Test
+    fun `marketing override recolors pdf highlights for display only`() {
+        val storedArgb = Color.Yellow.toArgb()
+        val highlight = PdfUserHighlight(
+            pageIndex = 0,
+            bounds = emptyList(),
+            color = PdfHighlightColor.YELLOW,
+            colorArgb = storedArgb,
+            text = "highlighted text",
+            range = 0 to 15,
+        )
+
+        assertEquals(Color(storedArgb), highlight.resolvedColor())
+
+        DebugMarketingThemeState.setEnabled(true)
+        try {
+            assertEquals(DebugMarketingTheme.readerHighlight, highlight.displayColor())
+            // Export still resolves the annotation's own colour while the debug palette is on.
+            assertEquals(Color(storedArgb), highlight.resolvedColor())
+        } finally {
+            DebugMarketingThemeState.setEnabled(false)
         }
     }
 

@@ -5,6 +5,7 @@ import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
@@ -21,6 +22,9 @@ data class ExternalDictionaryApp(
 
 object ExternalDictionaryHelper {
     const val GOOGLE_SEARCH_PKG = "app.internal.google_search"
+
+    /** Doubao accepts shared text (ACTION_SEND) but has no PROCESS_TEXT activity. */
+    internal const val DOUBAO_PKG = "com.larus.nova"
 
     private val PACKAGE_BLOCKLIST = setOf(
         "com.samsung.android.samsungpassautofill",
@@ -67,19 +71,74 @@ object ExternalDictionaryHelper {
             }
         }
 
-        val sortedApps = apps.sortedBy { it.label }.toMutableList()
+        return orderedDictionaryApps(
+            apps = apps,
+            searchLabel = context.getString(R.string.dict_app_label_search)
+        )
+    }
 
-        // Inject Google Search at the top
-        sortedApps.add(
-            0,
+    /** Google Search stays pinned first; installed apps follow alphabetically. */
+    internal fun orderedDictionaryApps(
+        apps: List<ExternalDictionaryApp>,
+        searchLabel: String
+    ): List<ExternalDictionaryApp> {
+        return listOf(
             ExternalDictionaryApp(
-                label = context.getString(R.string.dict_app_label_search),
+                label = searchLabel,
                 packageName = GOOGLE_SEARCH_PKG,
                 icon = null
             )
-        )
+        ) + apps.sortedBy { it.label }
+    }
 
-        return apps.sortedBy { it.label }
+    /**
+     * Translate targets: the dictionary-capable apps plus a share-only app such
+     * as Doubao. The Google Search shortcut is a dictionary/search affordance,
+     * not a translator, so it stays out of this list.
+     */
+    fun getAvailableTranslateApps(
+        context: Context,
+        dictionaryApps: List<ExternalDictionaryApp>
+    ): List<ExternalDictionaryApp> {
+        val apps = dictionaryApps.filterNot { it.packageName == GOOGLE_SEARCH_PKG }
+        val shareTarget = shareTargetApp(
+            resolvers = querySharedTextResolvers(context),
+            packageName = DOUBAO_PKG,
+            packageManager = context.packageManager
+        )
+        return mergeLookupApp(apps, shareTarget)
+    }
+
+    private fun querySharedTextResolvers(context: Context): List<ResolveInfo> {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION") pm.queryIntentActivities(intent, 0)
+        }
+    }
+
+    /** Package-manager lookup kept separate so the filtering/label mapping is testable. */
+    internal fun shareTargetApp(
+        resolvers: List<ResolveInfo>,
+        packageName: String,
+        packageManager: PackageManager
+    ): ExternalDictionaryApp? {
+        val resolver = resolvers.firstOrNull { it.activityInfo?.packageName == packageName } ?: return null
+        return ExternalDictionaryApp(
+            label = resolver.loadLabel(packageManager).toString(),
+            packageName = packageName,
+            icon = resolver.loadIcon(packageManager)
+        )
+    }
+
+    internal fun mergeLookupApp(
+        apps: List<ExternalDictionaryApp>,
+        extra: ExternalDictionaryApp?
+    ): List<ExternalDictionaryApp> {
+        if (extra == null || apps.any { it.packageName == extra.packageName }) return apps
+        return apps + extra
     }
 
     fun launchDictionary(context: Context, packageName: String, query: String) {
@@ -143,23 +202,6 @@ object ExternalDictionaryHelper {
             if (packageName == GOOGLE_SEARCH_PKG) {
                 launchSearch(context, packageName, query)
                 return
-            }
-
-            // Google Translate specific intent
-            if (packageName == "com.google.android.apps.translate") {
-                val translateIntent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_PROCESS_TEXT, query)
-                    putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
-                    setPackage(packageName)
-                    if (context.getActivity() == null) {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                }
-                if (translateIntent.resolveActivity(pm) != null) {
-                    context.startActivity(translateIntent)
-                    return
-                }
             }
 
             // Generic text processing intent

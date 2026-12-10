@@ -1,16 +1,19 @@
 import CryptoKit
 import Foundation
 
-/// Drive naming + metadata for cloud-folder sync.
+/// Backend-neutral naming + metadata for cloud-folder sync.
 ///
 /// Android is the absolute benchmark and is NOT changed. This mirrors
-/// `app/src/main/java/com/aryan/reader/data/CloudFolderDriveProtocol.kt`
+/// `app/src/main/java/com/aryan/reader/data/CloudFolderObjectNaming.kt`
 /// byte-for-byte: `seg` is SHA-256 hex of trimmed UTF-8 truncated to 32
-/// chars; manifest/content object names, `appProperties` keys, and the
-/// `sha256:hex` content-hash spelling must match or iOS cannot read Android's
-/// objects (and vice versa). Manifest JSON itself always goes through the
-/// shared `encodeCloudFolderManifest` codec — never hand-rolled here.
-enum CloudFolderDriveProtocol {
+/// chars; manifest/content object names, property keys, and the `sha256:hex`
+/// content-hash spelling are the protocol's canonical strings, and the
+/// manifest hash that pins a revision is computed over exactly these names.
+/// The stores differ by platform (Drive objects on Android, CloudKit records
+/// here), so the names double as record names; keeping one spelling keeps the
+/// shared planner and codec valid on both. Manifest JSON always goes through
+/// the shared `encodeCloudFolderManifest` codec — never hand-rolled here.
+enum CloudFolderObjectNaming {
     static let manifestNodeID = "manifest"
 
     static let keySchema = "cloudFolderSchema"
@@ -114,7 +117,7 @@ enum CloudFolderDriveProtocol {
         return true
     }
 
-    /// Drive `q` escaping for name literals.
+    /// `q`-style escaping for name literals in a backend query.
     static func queryLiteral(_ value: String) -> String {
         "'\(value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'"))'"
     }

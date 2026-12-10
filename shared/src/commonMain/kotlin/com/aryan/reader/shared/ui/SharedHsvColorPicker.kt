@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import com.aryan.reader.shared.LocalEInkDisplay
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -205,6 +207,10 @@ fun SharedSpectrumBox(
     modifier: Modifier = Modifier,
     gestureKey: Any? = Unit
 ) {
+    // A hue/saturation plane is a picture of colour; on a mono panel it dithers into noise and
+    // the pointer colour cannot show what was picked. The panel gets a plain grid of the levels
+    // it can actually paint instead, and the hex/RGB fields below still take any value.
+    val monoPanel = LocalEInkDisplay.current.monochromeContent
     val rainbowColors = listOf(
         Color.Red,
         Color.Yellow,
@@ -236,12 +242,25 @@ fun SharedSpectrumBox(
                 .padding(touchPadding)
                 .clip(RoundedCornerShape(12.dp))
         ) {
-            drawRect(brush = Brush.horizontalGradient(rainbowColors))
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.White, Color.White.copy(alpha = 0f))
+            if (monoPanel) {
+                // Sixteen levels, laid out left-to-right in lightness order, each one a level
+                // the panel paints without dithering.
+                for (step in 0 until 16) {
+                    val level = step * 17
+                    drawRect(
+                        color = Color(level, level, level),
+                        topLeft = Offset(step * size.width / 16f, 0f),
+                        size = Size(size.width / 16f, size.height)
+                    )
+                }
+            } else {
+                drawRect(brush = Brush.horizontalGradient(rainbowColors))
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.White, Color.White.copy(alpha = 0f))
+                    )
                 )
-            )
+            }
         }
 
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -253,11 +272,15 @@ fun SharedSpectrumBox(
             val pointerRadius = 10.dp.toPx()
             val strokeWidth = 2.dp.toPx()
 
-            drawCircle(
-                color = Color.Black.copy(alpha = 0.25f),
-                radius = pointerRadius + 1.dp.toPx(),
-                center = Offset(x, y + 1.dp.toPx())
-            )
+            // The one-pixel drop shadow is a colour effect too; on the grid it would just
+            // sit on a grey square it cannot be seen against.
+            if (!monoPanel) {
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.25f),
+                    radius = pointerRadius + 1.dp.toPx(),
+                    center = Offset(x, y + 1.dp.toPx())
+                )
+            }
             drawCircle(
                 color = currentColor.copy(alpha = 1f),
                 radius = pointerRadius,
@@ -285,6 +308,7 @@ fun SharedBrightnessSlider(
     val baseColor = remember(hue, saturation) {
         Color.hsv(hue, saturation, 1f)
     }
+    val monoPanel = LocalEInkDisplay.current.monochromeContent
 
     Box(
         modifier = modifier.pointerInput(gestureKey) {
@@ -295,15 +319,35 @@ fun SharedBrightnessSlider(
         }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Black, baseColor)
+            if (monoPanel) {
+                // Brightness is the only axis a mono panel keeps, so the ramp stays: black to
+                // the colour's own lightness rather than black to a hue that cannot render.
+                val lightness = baseColor.luminance()
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Black,
+                            Color(lightness, lightness, lightness)
+                        )
+                    )
                 )
-            )
+            } else {
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(Color.Black, baseColor)
+                    )
+                )
+            }
             drawCircle(
                 color = Color.White,
                 radius = 8.dp.toPx(),
                 center = Offset(value.coerceIn(0f, 1f) * size.width, size.height / 2)
+            )
+            drawCircle(
+                color = Color.Black,
+                radius = 8.dp.toPx(),
+                center = Offset(value.coerceIn(0f, 1f) * size.width, size.height / 2),
+                style = Stroke(width = 2.dp.toPx())
             )
         }
     }

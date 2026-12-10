@@ -9,8 +9,8 @@ class EpubDrawerModelsTest {
     fun `drawer follows Android benchmark order when tabs are available`() {
         assertEquals(
             listOf(
-                EpubDrawerSection.TABS,
                 EpubDrawerSection.CHAPTERS,
+                EpubDrawerSection.TABS,
                 EpubDrawerSection.BOOKMARKS,
                 EpubDrawerSection.ANNOTATIONS,
                 EpubDrawerSection.IMAGES,

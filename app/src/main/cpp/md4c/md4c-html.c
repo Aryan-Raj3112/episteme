@@ -54,6 +54,21 @@ struct MD_HTML_tag {
     char escape_map[256];
 };
 
+/*
+ * Hook for the embedder: md4c's HTML renderer writes footnote references and definitions
+ * as anchors into the document, and the embedder decides whether they carry extra
+ * attributes (the reader marks them `role="doc-noteref"` so every surface classifies
+ * them as notes). The resolver is queried with "a" (reference id) and "li" (definition
+ * id) while those tags are emitted; a NULL answer leaves the tag untouched.
+ */
+static const char* (*footnote_attribute_resolver)(const char* kind, unsigned id) = NULL;
+
+void
+md_html_set_footnote_attribute_resolver(const char* (*resolver)(const char* kind, unsigned id))
+{
+    footnote_attribute_resolver = resolver;
+}
+
 #define NEED_HTML_ESC_FLAG   0x1
 #define NEED_URL_ESC_FLAG    0x2
 
@@ -78,6 +93,18 @@ render_verbatim(MD_HTML* r, const MD_CHAR* text, MD_SIZE size)
  * the strlen() call with a compile-time constant if the string is a C literal. */
 #define RENDER_VERBATIM(r, verbatim)                                    \
         render_verbatim((r), (verbatim), (MD_SIZE) (strlen(verbatim)))
+
+static void
+render_footnote_attribute(MD_HTML* r, const char* kind, unsigned int id)
+{
+    const char* attribute;
+
+    if(footnote_attribute_resolver == NULL)
+        return;
+    attribute = footnote_attribute_resolver(kind, id);
+    if(attribute != NULL)
+        RENDER_VERBATIM(r, attribute);
+}
 
 
 static void
@@ -396,6 +423,7 @@ render_open_footnote_ref_span(MD_HTML* r, const MD_SPAN_FOOTNOTE_REF_DETAIL* det
     snprintf(buf, sizeof(buf), "<sup><a href=\"#fn-%u\" id=\"fnref-%u-%u\">%u</a></sup>",
              det->id, det->id, det->ref_id, det->id);
     render_verbatim(r, buf, (MD_SIZE) strlen(buf));
+    render_footnote_attribute(r, "a", det->id);
 }
 
 static void
@@ -405,6 +433,7 @@ render_open_footnote_def_block(MD_HTML* r, const MD_BLOCK_FOOTNOTE_DEF_DETAIL* d
 
     snprintf(buf, sizeof(buf), "<li id=\"fn-%u\">\n", det->id);
     render_verbatim(r, buf, (MD_SIZE) strlen(buf));
+    render_footnote_attribute(r, "li", det->id);
 }
 
 static void

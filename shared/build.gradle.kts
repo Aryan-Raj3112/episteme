@@ -282,6 +282,11 @@ kotlin {
     sourceSets {
         val commonMain by getting
         val desktopMain by getting
+        // Skia-backed image decoding shared by iOS and desktop. Kept in its own
+        // intermediate source set because commonMain cannot import org.jetbrains.skia.
+        val coverSkiaMain by creating {
+            dependsOn(commonMain)
+        }
         // Shared phone/tablet UI. Android remains the behavioral and visual
         // reference while ownership moves here incrementally.
         val mobileMain by creating {
@@ -314,6 +319,7 @@ kotlin {
             androidMain.dependsOn(readerJvmMain)
             val iosMain by creating {
                 dependsOn(mobileMain)
+                dependsOn(coverSkiaMain)
             }
             val iosArm64Main by getting {
                 dependsOn(iosMain)
@@ -348,6 +354,7 @@ kotlin {
             }
         }
         desktopMain.dependsOn(readerJvmMain)
+        desktopMain.dependsOn(coverSkiaMain)
 
         commonMain.dependencies {
             implementation(compose.foundation)

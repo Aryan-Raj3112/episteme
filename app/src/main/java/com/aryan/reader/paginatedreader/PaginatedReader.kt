@@ -4,6 +4,8 @@
 package com.aryan.reader.paginatedreader
 
 import android.os.Build
+import com.aryan.reader.shared.reader.readerParagraphTypographyLayer
+import com.aryan.reader.shared.toSharedReaderTextAlign
 import androidx.compose.ui.unit.isSpecified
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -112,6 +114,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.jsoup.Jsoup
@@ -123,6 +126,28 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import com.aryan.reader.shared.reader.SharedPlaybackFragment
+
+/**
+ * Scrolls only after the pager has adopted the paginator's latest total.
+ *
+ * A chapter-count correction grows [PagerState.pageCount] through a state
+ * update, but the shift event is delivered synchronously. Calling
+ * `scrollToPage` in that window clamps the new book page to the old count and
+ * strands the reader on a page from an earlier chapter. Waiting for the count
+ * (bounded, so an unrelated pager change cannot hang the collector) makes the
+ * scroll land on the page that was resolved from the stable locator.
+ */
+private suspend fun PagerState.scrollToPageWhenReady(targetPage: Int, waitMs: Long = 500L) {
+    val desired = targetPage.coerceAtLeast(0)
+    if (pageCount <= desired) {
+        withTimeoutOrNull(waitMs) {
+            snapshotFlow { pageCount }.first { it > desired }
+        }
+    }
+    val adoptedPageCount = pageCount
+    if (adoptedPageCount == 0) return
+    scrollToPage(desired.coerceIn(0, adoptedPageCount - 1))
+}
 
 
 @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
@@ -306,6 +331,8 @@ fun PaginatedReaderScreen(
 
             baseTextStyle.copy(
                 color = Color.Unspecified,
+                // The style a block inherits where the publication declares nothing:
+                // declared values override it in the block's own CSS.
                 fontSize = adjustedFontSize,
                 lineHeight = adjustedLineHeight,
                 fontFamily = debouncedFontFamily,
@@ -385,13 +412,12 @@ fun PaginatedReaderScreen(
             }
         }
 
-        val userTextAlign = remember(debouncedTextAlign) {
-            when (debouncedTextAlign) {
-                ReaderTextAlign.JUSTIFY -> TextAlign.Justify
-                ReaderTextAlign.LEFT -> TextAlign.Left
-                ReaderTextAlign.RIGHT -> TextAlign.Right
-                ReaderTextAlign.DEFAULT -> null
-            }
+        val typography = remember(debouncedTextAlign, debouncedLineHeightMult, debouncedParagraphGapMult) {
+            readerParagraphTypographyLayer(
+                textAlign = debouncedTextAlign.toSharedReaderTextAlign(),
+                lineHeightMultiplier = debouncedLineHeightMult,
+                paragraphGapMultiplier = debouncedParagraphGapMult
+            )
         }
 
         val density = LocalDensity.current
@@ -463,7 +489,22 @@ fun PaginatedReaderScreen(
             }
         }
 
-        val paginator = remember(book, bookId, textConstraints, isTwoPageSpread, pageSpreadGutterDp, layoutTextStyle, userTextAlign, debouncedLineHeightMult, debouncedParagraphGapMult, debouncedImageSizeMult, debouncedHideImages, debouncedVerticalMarginMult, debouncedBookReplacementSignature, debouncedBookReplacementFileId) {
+        val paginator = remember(
+            book,
+            bookId,
+            textConstraints,
+            isTwoPageSpread,
+            pageSpreadGutterDp,
+            layoutTextStyle,
+            typography,
+            debouncedLineHeightMult,
+            debouncedParagraphGapMult,
+            debouncedImageSizeMult,
+            debouncedHideImages,
+            debouncedVerticalMarginMult,
+            debouncedBookReplacementSignature,
+            debouncedBookReplacementFileId
+        ) {
         val userAgentStylesheet = UserAgentStylesheet.default
             var allRules = OptimizedCssRules()
             val allFontFaces = mutableListOf<FontFaceInfo>()
@@ -502,7 +543,7 @@ fun PaginatedReaderScreen(
 
             val uniqueBookId = bookId ?: if (book.fileName.length > 20) book.fileName else book.title
 
-            Timber.d("Recreating BookPaginator for ID: $uniqueBookId. TextAlign: $userTextAlign")
+            Timber.d("Recreating BookPaginator for ID: $uniqueBookId. TextAlign: " + typography.textAlign)
             Timber.tag("ReflowPaginationDiag").d("PaginatedReaderScreen: Instantiating BookPaginator. book.chaptersForPagination.size=${book.chaptersForPagination.size}, initialChapter=$effectiveInitialChapter")
 
             BookPaginator(
@@ -526,9 +567,7 @@ fun PaginatedReaderScreen(
                 allFontFaces = allFontFaces,
                 context = context.applicationContext,
                 mathMLRenderer = mathMLRenderer,
-                userTextAlign = userTextAlign,
-                paragraphGapMultiplier = debouncedParagraphGapMult,
-                userLineHeightMultiplier = debouncedLineHeightMult,
+                typography = typography,
                 imageSizeMultiplier = debouncedImageSizeMult,
                 hideImages = debouncedHideImages,
                 verticalMarginMultiplier = debouncedVerticalMarginMult,
@@ -719,8 +758,14 @@ fun PaginatedReaderScreen(
                         "shift_apply_stable shift=$shiftAmount from=$currentPageBeforeShift to=$resolvedPage anchorSource=$anchorSource anchor=$anchor"
                     )
                     val totalBookPages = bookPaginator?.totalPageCount ?: 0
-                    pagerState.scrollToPage(
-                        EpubPageSpread.bookPageToSpread(resolvedPage, totalBookPages, isTwoPageSpread)
+                    val targetSpread = EpubPageSpread.bookPageToSpread(
+                        resolvedPage, totalBookPages, isTwoPageSpread
+                    )
+                    val pageCountBeforeScroll = pagerState.pageCount
+                    pagerState.scrollToPageWhenReady(targetSpread)
+                    Timber.tag(READER_UI_STABLE_PAGE_NAV_TAG).d(
+                        "shift_scroll_complete target=$targetSpread current=${pagerState.currentPage} " +
+                            "pageCountBefore=$pageCountBeforeScroll pageCountAfter=${pagerState.pageCount}"
                     )
                     paginator.onUserScrolledTo(resolvedPage)
                 } else {
@@ -733,7 +778,7 @@ fun PaginatedReaderScreen(
                     Timber.tag(READER_UI_STABLE_PAGE_NAV_TAG).w(
                         "shift_apply_relative shift=$shiftAmount from=$currentPageBeforeShift to=$newPage anchorSource=$anchorSource anchor=$anchor"
                     )
-                    pagerState.scrollToPage(newPage)
+                    pagerState.scrollToPageWhenReady(newPage)
                     paginator.onUserScrolledTo(shiftedBookPage)
                 }
             }

@@ -88,6 +88,7 @@ internal class SharedProjectionBookItemCache(
     internal var missCount: Int = 0
         private set
 
+    @Synchronized
     fun map(item: RecentFileItem): SharedBookItem {
         entries[item.bookId]?.takeIf { it.source == item }?.let { return it.shared }
         val shared = item.toSharedProjectionBookItem()
@@ -99,6 +100,20 @@ internal class SharedProjectionBookItemCache(
     fun map(items: List<RecentFileItem>): List<SharedBookItem> {
         if (items.isEmpty()) return emptyList()
         return items.map { map(it) }
+    }
+
+    @get:Synchronized
+    val size: Int get() = entries.size
+
+    /**
+     * Drops every cached mapping. Entries pin their source [RecentFileItem], so a long-lived cache
+     * keeps a whole library generation alive; low-memory handling clears it instead of waiting for
+     * LRU eviction (see docs/crashlytics-triage.md #224). The projection can run on a worker
+     * dispatcher while the trim callback runs on main, hence the lock.
+     */
+    @Synchronized
+    fun clear() {
+        entries.clear()
     }
 
     private data class Entry(

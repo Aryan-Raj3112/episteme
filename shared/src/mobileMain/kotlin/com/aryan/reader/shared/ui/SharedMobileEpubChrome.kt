@@ -107,6 +107,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -119,6 +120,7 @@ import com.aryan.reader.shared.ReaderTool
 import com.aryan.reader.shared.ReaderToolbarPreferences
 import com.aryan.reader.shared.ReaderCloudTtsState
 import com.aryan.reader.shared.DEFAULT_CLOUD_TTS_SPEAKER_ID
+import com.aryan.reader.shared.SharedReaderTtsAvailability
 import com.aryan.reader.shared.ReaderFishVoice
 import com.aryan.reader.shared.ReaderBookReplacementPreferences
 import com.aryan.reader.shared.ReaderCloudTtsVoices
@@ -288,6 +290,15 @@ fun SharedMobileEpubTopBar(
     cloudTtsAvailable: Boolean = false,
     onCloudTtsToggle: () -> Unit = {},
     onCloudTtsStop: () -> Unit = {},
+    /**
+     * Whether read-aloud may start at all.
+     *
+     * [SharedReaderTtsAvailability.BLOCKED_BY_LISTEN] keeps the control visible but muted: a
+     * listen session owns the audio, so starting speech would mean two voices. The press does
+     * nothing and its label says why - the listen bar's stop button is the way to free it, and a
+     * confirmation dialog on top of an answer the reader already made was one tap too many.
+     */
+    readAloudAvailability: SharedReaderTtsAvailability = SharedReaderTtsAvailability.AVAILABLE,
     keepScreenOn: Boolean,
     onKeepScreenOnChange: (Boolean) -> Unit,
     autoScroll: Boolean,
@@ -375,33 +386,12 @@ fun SharedMobileEpubTopBar(
     val onReadAloudStop = if (cloudTtsAvailable) onCloudTtsStop else onLocalTtsStop
     // Android benchmark (EpubReaderControls.kt:359-369): chrome TTS tap stops
     // the active session and shows a stop-X; pause/resume lives in the overlay.
-    val readAloudActive = if (cloudTtsAvailable) {
-        cloudTtsState.isLoading || cloudTtsState.isPlaying || cloudTtsState.isPaused
-    } else {
-        localTtsState != SharedMobileEpubLocalTtsState.IDLE
-    }
-    val readAloudIcon = if (readAloudActive) {
-        SharedReaderIcons.Close
-    } else if (cloudTtsAvailable) {
-        cloudTtsState.icon()
-    } else {
-        localTtsState.icon()
-    }
-    val readAloudText = if (readAloudActive) {
-        readerString("tooltip_tts_stop", "Stop Text-to-Speech")
-    } else {
-        readerString("tooltip_tts_start", "Start Text-to-Speech")
-    }
-    val readAloudDescription = if (readAloudActive) {
-        readerString("tooltip_tts_stop_desc", "Stop the current read-aloud session")
-    } else {
-        readerString("tooltip_tts_start_desc", "Read the book aloud using your device's voice engine")
-    }
-    val readAloudContentDescription = if (readAloudActive) {
-        readerString("content_desc_stop_tts", "Stop TTS")
-    } else {
-        readerString("content_desc_start_tts", "Start TTS")
-    }
+    val readAloud = sharedReadAloudChromeState(
+        localTtsState = localTtsState,
+        cloudTtsState = cloudTtsState,
+        cloudTtsAvailable = cloudTtsAvailable,
+        availability = readAloudAvailability,
+    )
     val brightnessText = readerString("reader_brightness_title", "Brightness")
     val brightnessDescription = readerString("reader_brightness_system_desc", "Follows the device brightness setting.")
     val orientationText = readerString("menu_screen_orientation", "Screen Orientation")
@@ -438,7 +428,11 @@ fun SharedMobileEpubTopBar(
                     ReaderTool.FORMAT -> onFormat()
                     ReaderTool.SEARCH -> onSearch()
                     ReaderTool.SLIDER -> onOpenSlider()
-                    ReaderTool.TTS_CONTROLS -> if (readAloudActive) onReadAloudStop() else onLocalTtsToggle()
+                    ReaderTool.TTS_CONTROLS -> when {
+                        readAloud.blocked -> Unit
+                        readAloud.active -> onReadAloudStop()
+                        else -> onLocalTtsToggle()
+                    }
                     ReaderTool.BRIGHTNESS -> onBrightness()
                     ReaderTool.SCREEN_ORIENTATION -> onScreenOrientation()
                     ReaderTool.PERCEPTION_LINES -> onPerceptionLines()
@@ -598,17 +592,23 @@ fun SharedMobileEpubTopBar(
                                 )
                             }
                             ReaderTool.TTS_CONTROLS -> SharedTooltipIconButton(
-                                text = readAloudText,
-                                description = readAloudDescription,
-                                onClick = { if (readAloudActive) onReadAloudStop() else onReadAloudToggle() },
-                                active = readAloudActive,
+                                text = readAloud.text,
+                                description = readAloud.description,
+                                onClick = {
+                                    when {
+                                        readAloud.blocked -> Unit
+                                        readAloud.active -> onReadAloudStop()
+                                        else -> onReadAloudToggle()
+                                    }
+                                },
+                                active = readAloud.active,
                                 modifier = Modifier.testTag("EpubTopTts")
-                                    .semantics { contentDescription = readAloudContentDescription }
+                                    .semantics { contentDescription = readAloud.contentDescription }
                             ) {
                                 Icon(
-                                    readAloudIcon,
+                                    readAloud.icon,
                                     contentDescription = null,
-                                    tint = if (readAloudActive) MaterialTheme.colorScheme.primary else inactiveTint
+                                    tint = readAloud.tint(inactiveTint)
                                 )
                             }
                             ReaderTool.BRIGHTNESS -> SharedTooltipIconButton(
@@ -916,6 +916,8 @@ fun SharedMobileEpubBottomBar(
     cloudTtsAvailable: Boolean = false,
     onCloudTtsToggle: () -> Unit = {},
     onCloudTtsStop: () -> Unit = {},
+    /** Same rule as the top bar: muted, labelled, and inert while a listen session holds the audio. */
+    readAloudAvailability: SharedReaderTtsAvailability = SharedReaderTtsAvailability.AVAILABLE,
     /** System-bar space the bar must paint below its 45.dp tool row; 0.dp when bars are hidden. */
     bottomInset: Dp = 0.dp,
     /** Android benchmark: the slider tool turns primary while the page slider is up. */
@@ -968,33 +970,12 @@ fun SharedMobileEpubBottomBar(
     val onReadAloudStop = if (cloudTtsAvailable) onCloudTtsStop else onLocalTtsStop
     // Android benchmark (EpubReaderControls.kt:359-369): chrome TTS tap stops
     // the active session and shows a stop-X; pause/resume lives in the overlay.
-    val readAloudActive = if (cloudTtsAvailable) {
-        cloudTtsState.isLoading || cloudTtsState.isPlaying || cloudTtsState.isPaused
-    } else {
-        localTtsState != SharedMobileEpubLocalTtsState.IDLE
-    }
-    val readAloudIcon = if (readAloudActive) {
-        SharedReaderIcons.Close
-    } else if (cloudTtsAvailable) {
-        cloudTtsState.icon()
-    } else {
-        localTtsState.icon()
-    }
-    val readAloudText = if (readAloudActive) {
-        readerString("tooltip_tts_stop", "Stop Text-to-Speech")
-    } else {
-        readerString("tooltip_tts_start", "Start Text-to-Speech")
-    }
-    val readAloudDescription = if (readAloudActive) {
-        readerString("tooltip_tts_stop_desc", "Stop the current read-aloud session")
-    } else {
-        readerString("tooltip_tts_start_desc", "Read the book aloud using your device's voice engine")
-    }
-    val readAloudContentDescription = if (readAloudActive) {
-        readerString("content_desc_stop_tts", "Stop TTS")
-    } else {
-        readerString("content_desc_start_tts", "Start TTS")
-    }
+    val readAloud = sharedReadAloudChromeState(
+        localTtsState = localTtsState,
+        cloudTtsState = cloudTtsState,
+        cloudTtsAvailable = cloudTtsAvailable,
+        availability = readAloudAvailability,
+    )
     SharedReaderToolbarSurface(
         height = SharedReaderEpubBottomBarHeight + bottomInset,
         edge = SharedReaderBarEdge.BOTTOM,
@@ -1144,17 +1125,23 @@ fun SharedMobileEpubBottomBar(
                             }
                         }
                         ReaderTool.TTS_CONTROLS -> SharedTooltipIconButton(
-                            text = readAloudText,
-                            description = readAloudDescription,
-                            onClick = { if (readAloudActive) onReadAloudStop() else onReadAloudToggle() },
-                            active = readAloudActive,
+                            text = readAloud.text,
+                            description = readAloud.description,
+                            onClick = {
+                                when {
+                                    readAloud.blocked -> Unit
+                                    readAloud.active -> onReadAloudStop()
+                                    else -> onReadAloudToggle()
+                                }
+                            },
+                            active = readAloud.active,
                             modifier = Modifier.testTag("EpubBottomTts")
-                                .semantics { contentDescription = readAloudContentDescription }
+                                .semantics { contentDescription = readAloud.contentDescription }
                         ) {
                             Icon(
-                                readAloudIcon,
+                                readAloud.icon,
                                 contentDescription = null,
-                                tint = if (readAloudActive) MaterialTheme.colorScheme.primary else inactiveTint
+                                tint = readAloud.tint(inactiveTint)
                             )
                         }
                         else -> Unit
@@ -3231,4 +3218,75 @@ internal fun SharedMobileEpubBookReplacementEditor(
             }
         }
     }
+}
+
+/**
+ * The read-aloud entry's label, glyph and state, resolved once for both chrome bars.
+ *
+ * @property blocked true when a listen session owns the audio. The control stays visible with its
+ *   explanation in [text] and [description]; [tint] keeps it visibly inert until the session ends.
+ */
+private class SharedReadAloudChromeState(
+    val active: Boolean,
+    val blocked: Boolean,
+    val icon: ImageVector,
+    val text: String,
+    val description: String,
+    val contentDescription: String,
+) {
+    @Composable
+    fun tint(inactive: Color): Color = when {
+        active -> MaterialTheme.colorScheme.primary
+        blocked -> inactive.copy(alpha = 0.38f)
+        else -> inactive
+    }
+}
+
+@Composable
+private fun sharedReadAloudChromeState(
+    localTtsState: SharedMobileEpubLocalTtsState,
+    cloudTtsState: ReaderCloudTtsState,
+    cloudTtsAvailable: Boolean,
+    availability: SharedReaderTtsAvailability,
+): SharedReadAloudChromeState {
+    val active = if (cloudTtsAvailable) {
+        cloudTtsState.isLoading || cloudTtsState.isPlaying || cloudTtsState.isPaused
+    } else {
+        localTtsState != SharedMobileEpubLocalTtsState.IDLE
+    }
+    val blocked = !active && availability == SharedReaderTtsAvailability.BLOCKED_BY_LISTEN
+    val icon = when {
+        active -> SharedReaderIcons.Close
+        cloudTtsAvailable -> cloudTtsState.icon()
+        else -> localTtsState.icon()
+    }
+    val text = when {
+        active -> readerString("tooltip_tts_stop", "Stop Text-to-Speech")
+        blocked -> readerString("read_aloud_unavailable_listening", "Read aloud unavailable while listening")
+        else -> readerString("tooltip_tts_start", "Start Text-to-Speech")
+    }
+    val description = when {
+        active -> readerString("tooltip_tts_stop_desc", "Stop the current read-aloud session")
+        blocked -> readerString(
+            "read_aloud_unavailable_listening_desc",
+            "Stop the audiobook to read this book aloud"
+        )
+        else -> readerString("tooltip_tts_start_desc", "Read the book aloud using your device's voice engine")
+    }
+    val contentDescription = when {
+        active -> readerString("content_desc_stop_tts", "Stop TTS")
+        blocked -> readerString(
+            "content_desc_read_aloud_blocked",
+            "Read aloud unavailable while listening"
+        )
+        else -> readerString("content_desc_start_tts", "Start TTS")
+    }
+    return SharedReadAloudChromeState(
+        active = active,
+        blocked = blocked,
+        icon = icon,
+        text = text,
+        description = description,
+        contentDescription = contentDescription,
+    )
 }

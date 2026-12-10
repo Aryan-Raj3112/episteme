@@ -390,9 +390,14 @@ fun SharedReaderScreenState.withAudiobookImported(
 }
 
 /**
- * Adds a decoded audiobook to both Listen and the normal mobile library.
- * Android's importer persists these two projections in one Room transaction;
- * this shared mutation gives iOS the same all-or-nothing state transition.
+ * Adds a decoded audiobook to Listen only.
+ *
+ * Audiobooks are a first-class Listen aggregate. They must never be projected
+ * into [rawLibraryBooks], otherwise Home, counts, shelves, tags and generic
+ * search all treat one audiobook as a normal book again.
+ *
+ * The historical name is retained because it is called from the iOS bridge;
+ * the "to library" part is deliberately gone.
  */
 fun SharedReaderScreenState.withAudiobookImportedToLibrary(
     request: SharedAudiobookImportRequest,
@@ -413,54 +418,182 @@ fun SharedReaderScreenState.withAudiobookImportedToLibrary(
         displayName = normalizedName,
         format = request.format.trim().ifBlank { "AUDIOBOOK" },
     ).toAudiobook()
-    val normalizedIdentity = normalizedPath.normalizedAudiobookPathIdentity()
-    val duplicateAudiobook = audiobooks.firstOrNull { existing ->
+    return withAudiobookImportedToLibrary(audiobook)
+}
+
+/** Aggregate-aware variant used by importers that already planned every part. */
+fun SharedReaderScreenState.withAudiobookImportedToLibrary(
+    audiobook: SharedAudiobook,
+): SharedAudiobookImportResult {
+    val identities = audiobook.effectiveParts
+        .map { it.filePath.normalizedAudiobookPathIdentity() }
+        .filter(String::isNotBlank)
+        .toSet()
+    val incomingSeriesKey = sequenceOf(audiobook.title)
+        .plus(audiobook.effectiveParts.map { it.fileName })
+        .plus(audiobook.effectiveParts.map { it.title })
+        .firstNotNullOfOrNull(::sharedAudiobookSeriesKey)
+    val duplicate = audiobooks.firstOrNull { existing ->
         existing.bookId == audiobook.bookId ||
-            existing.filePath.normalizedAudiobookPathIdentity() == normalizedIdentity
+            (audiobook.importKey?.isNotBlank() == true && existing.importKey == audiobook.importKey) ||
+            existing.effectiveParts.any { it.filePath.normalizedAudiobookPathIdentity() in identities }
+    } ?: audiobook.album?.takeIf(String::isNotBlank)?.let { album ->
+        // Same album but different tags is still one book; Android's Room
+        // importer has always resolved this before falling back to filenames.
+        audiobooks.firstOrNull { it.album.equals(album, ignoreCase = true) }
+    } ?: incomingSeriesKey?.let { key ->
+        // Untagged files ("Book - Part 02.mp3") produce a different import
+        // key per file. Match their shared base title so later chapters merge
+        // into the book the user already added.
+        audiobooks.firstOrNull { sharedAudiobookBaseTitleKey(it.title) == key }
+    } ?: rawLibraryBooks.firstOrNull { book ->
+        book.type == FileType.AUDIOBOOK &&
+            (book.id == audiobook.bookId || book.path?.normalizedAudiobookPathIdentity() in identities)
+    }?.let { legacy ->
+        SharedAudiobook(
+            bookId = legacy.id,
+            filePath = legacy.path.orEmpty(),
+            format = audiobook.format,
+            title = legacy.displayName,
+            author = legacy.author,
+            durationMs = audiobook.durationMs,
+            positionMs = audiobook.positionMs,
+            playbackSpeed = audiobook.playbackSpeed,
+            addedAt = legacy.timestamp,
+            parts = audiobook.parts,
+            chapters = audiobook.chapters,
+        )
     }
-    val duplicateLibraryBook = rawLibraryBooks.firstOrNull { existing ->
-        existing.id == audiobook.bookId ||
-            existing.path?.normalizedAudiobookPathIdentity() == normalizedIdentity
-    }
-    if (duplicateAudiobook != null || duplicateLibraryBook != null) {
+    val staleIds = (audiobooks.map { it.bookId } + rawLibraryBooks
+        .filter { it.type == FileType.AUDIOBOOK }
+        .map { it.id } + audiobook.bookId).toSet()
+    val cleaned = withAudiobookProjectionCleaned(staleIds)
+
+    if (duplicate != null) {
+        // Aggregate import requests without an explicit part list describe one
+        // file. Re-adding that file is a duplicate, not a new chapter.
+        if (audiobook.parts.isEmpty()) {
+            return SharedAudiobookImportResult(
+                state = this,
+                status = SharedAudiobookImportStatus.DUPLICATE,
+                audiobook = duplicate,
+                message = "This audiobook is already in Listen",
+            )
+        }
+        val merge = mergeSharedAudiobook(duplicate, audiobook)
+        if (!merge.didAddParts) {
+            return SharedAudiobookImportResult(
+                state = this,
+                status = SharedAudiobookImportStatus.DUPLICATE,
+                audiobook = duplicate,
+                message = "This audiobook is already in Listen",
+            )
+        }
+        val merged = merge.audiobook
+        val nextAudiobooks = if (cleaned.audiobooks.any { it.bookId == merged.bookId }) {
+            cleaned.audiobooks.map { if (it.bookId == merged.bookId) merged else it }
+        } else {
+            listOf(merged) + cleaned.audiobooks
+        }
         return SharedAudiobookImportResult(
-            state = this,
-            status = SharedAudiobookImportStatus.DUPLICATE,
-            audiobook = duplicateAudiobook,
-            libraryBook = duplicateLibraryBook
-                ?: duplicateAudiobook?.let { existing ->
-                    rawLibraryBooks.firstOrNull { it.id == existing.bookId }
-                },
-            message = "This audiobook is already in the library",
+            state = cleaned.copy(audiobooks = nextAudiobooks),
+            status = SharedAudiobookImportStatus.ADDED,
+            audiobook = merged,
+            message = if (merge.addedPartCount == 1) {
+                "Added 1 new audiobook part"
+            } else {
+                "Added ${merge.addedPartCount} new audiobook parts"
+            },
         )
     }
 
-    val libraryBook = audiobook.toSharedLibraryBook(
-        displayName = normalizedName,
-        fileSize = request.fileSize,
-        isAvailable = request.isAvailable,
-    )
-    val importedState = withAudiobookImported(audiobook)
-    val libraryResult = importedState.withMobileImportedBooks(listOf(libraryBook))
-    if (libraryResult.addedBooks.isEmpty()) {
-        return SharedAudiobookImportResult(
-            state = this,
-            status = SharedAudiobookImportStatus.DUPLICATE,
-            audiobook = audiobook,
-            libraryBook = rawLibraryBooks.firstOrNull { it.id == audiobook.bookId },
-            message = "This audiobook is already in the library",
-        )
-    }
     return SharedAudiobookImportResult(
-        state = libraryResult.state,
+        state = cleaned.withAudiobookImported(audiobook),
         status = SharedAudiobookImportStatus.ADDED,
         audiobook = audiobook,
-        libraryBook = libraryResult.addedBooks.single(),
+    )
+}
+
+private fun SharedReaderScreenState.withAudiobookProjectionCleaned(
+    staleIds: Set<String>,
+): SharedReaderScreenState {
+    fun List<BookItem>.withoutAudiobooks(): List<BookItem> =
+        filterNot { it.type == FileType.AUDIOBOOK || it.id in staleIds }
+
+    return copy(
+        rawLibraryBooks = rawLibraryBooks.withoutAudiobooks(),
+        libraryBooks = libraryBooks.withoutAudiobooks(),
+        recentBooks = recentBooks.withoutAudiobooks(),
+        shelves = shelves.map { shelf ->
+            shelf.copy(
+                books = shelf.books.withoutAudiobooks(),
+                directBooks = shelf.directBooks.withoutAudiobooks(),
+            )
+        },
+        openTabIds = openTabIds.filterNot { it in staleIds },
+        textOpenTabIds = textOpenTabIds.filterNot { it in staleIds },
+        openTabs = openTabs.withoutAudiobooks(),
+        textOpenTabs = textOpenTabs.withoutAudiobooks(),
+        activeTabBookId = activeTabBookId?.takeUnless { it in staleIds },
+        activeTextTabBookId = activeTextTabBookId?.takeUnless { it in staleIds },
+        pinnedHomeBookIds = pinnedHomeBookIds - staleIds,
+        pinnedLibraryBookIds = pinnedLibraryBookIds - staleIds,
+        selectedBookIds = selectedBookIds - staleIds,
+        booksSelectedForAdding = booksSelectedForAdding - staleIds,
+        downloadingBookIds = downloadingBookIds - staleIds,
+        uploadingBookIds = uploadingBookIds - staleIds,
+        showExternalFileSavePromptFor = showExternalFileSavePromptFor?.takeUnless { it in staleIds },
+        libraryFilters = libraryFilters.copy(
+            fileTypes = libraryFilters.fileTypes - FileType.AUDIOBOOK,
+        ),
     )
 }
 
 private fun String.normalizedAudiobookPathIdentity(): String =
     trim().removePrefix("file://").removePrefix("/private")
+
+/**
+ * Removes every stale audiobook projection from the generic library surfaces.
+ * Called after snapshot hydration because older builds wrote audiobook rows
+ * into books, shelves, pins and tabs before Listen owned them.
+ */
+fun SharedReaderScreenState.withoutAudiobookLibraryProjection(): SharedReaderScreenState {
+    val staleIds = (audiobooks.map { it.bookId } + rawLibraryBooks
+        .filter { it.type == FileType.AUDIOBOOK }
+        .map { it.id }).toSet()
+    if (staleIds.isEmpty() && rawLibraryBooks.none { it.type == FileType.AUDIOBOOK }) return this
+
+    fun List<BookItem>.withoutAudiobooks(): List<BookItem> =
+        filterNot { it.type == FileType.AUDIOBOOK || it.id in staleIds }
+
+    return copy(
+        rawLibraryBooks = rawLibraryBooks.withoutAudiobooks(),
+        libraryBooks = libraryBooks.withoutAudiobooks(),
+        recentBooks = recentBooks.withoutAudiobooks(),
+        shelves = shelves.map { shelf ->
+            shelf.copy(
+                books = shelf.books.withoutAudiobooks(),
+                directBooks = shelf.directBooks.withoutAudiobooks(),
+            )
+        },
+        openTabIds = openTabIds.filterNot { it in staleIds },
+        textOpenTabIds = textOpenTabIds.filterNot { it in staleIds },
+        openTabs = openTabs.withoutAudiobooks(),
+        textOpenTabs = textOpenTabs.withoutAudiobooks(),
+        activeTabBookId = activeTabBookId?.takeUnless { it in staleIds },
+        activeTextTabBookId = activeTextTabBookId?.takeUnless { it in staleIds },
+        pinnedHomeBookIds = pinnedHomeBookIds - staleIds,
+        pinnedLibraryBookIds = pinnedLibraryBookIds - staleIds,
+        selectedBookIds = selectedBookIds - staleIds,
+        booksSelectedForAdding = booksSelectedForAdding - staleIds,
+        downloadingBookIds = downloadingBookIds - staleIds,
+        uploadingBookIds = uploadingBookIds - staleIds,
+        showExternalFileSavePromptFor = showExternalFileSavePromptFor?.takeUnless { it in staleIds },
+        libraryFilters = libraryFilters.copy(
+            fileTypes = libraryFilters.fileTypes - FileType.AUDIOBOOK,
+        ),
+    )
+}
 
 fun SharedReaderScreenState.withAudiobookPosition(
     bookId: String,

@@ -20,6 +20,7 @@
 package com.aryan.reader.paginatedreader
 
 import android.content.Context
+import com.aryan.reader.shared.reader.ReaderTypographyLayer
 import android.os.Build
 import timber.log.Timber
 import androidx.annotation.RequiresApi
@@ -37,9 +38,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.isSpecified
+import com.aryan.reader.shared.AndroidEpubFormatBenchmark
 import com.aryan.reader.shared.SearchResult
 import com.aryan.reader.applyBookReplacementsToHtmlDocument
 import com.aryan.reader.epub.EpubChapter
+import com.aryan.reader.epub.EpubFragmentLookup
 import com.aryan.reader.epub.contentFilePath
 import com.aryan.reader.epub.plainTextCharacterCount
 import com.aryan.reader.paginatedreader.data.BookCacheDao
@@ -186,9 +189,8 @@ class BookPaginator(
     private val allFontFaces: List<FontFaceInfo>,
     private val context: Context,
     private val mathMLRenderer: MathMLRenderer,
-    private val userTextAlign: TextAlign?,
-    private val paragraphGapMultiplier: Float,
-    private val userLineHeightMultiplier: Float,
+    /** The reader's own typography, applied over the publication's rules. */
+    private val typography: ReaderTypographyLayer,
     private val imageSizeMultiplier: Float,
     private val hideImages: Boolean = false,
     private val verticalMarginMultiplier: Float,
@@ -389,8 +391,8 @@ class BookPaginator(
                 "letterSpacing" to textStyle.letterSpacing.value,
                 "density" to density.density,
                 "fontScale" to density.fontScale,
-                "textAlign" to userTextAlign,
-                "paragraphGap" to paragraphGapMultiplier,
+                "textAlign" to typography.textAlign,
+                "paragraphGap" to typography.paragraphGapMultiplier,
                 "imageScale" to imageSizeMultiplier,
                 "hideImages" to hideImages,
                 "verticalMargin" to verticalMarginMultiplier,
@@ -972,9 +974,7 @@ class BookPaginator(
             themeTextColor = themeTextColor,
             chapterAbsPath = chapter.absPath,
             extractionBasePath = extractionBasePath,
-            userTextAlign = userTextAlign,
-            paragraphGapMultiplier = paragraphGapMultiplier,
-            userLineHeightMultiplier = userLineHeightMultiplier,
+            typography = typography,
             adaptThemeColors = false
         )
 
@@ -1356,7 +1356,12 @@ class BookPaginator(
     override suspend fun getChapterTextBlocks(chapterIndex: Int): List<TextContentBlock>? {
         if (isDisposed()) return null
         val chapter = chapters.getOrNull(chapterIndex) ?: return null
-        return getBlocksForChapter(chapter, chapterIndex).filterIsInstance<TextContentBlock>()
+        // A chapter's text is not necessarily top level: a publication that wraps its body in a
+        // flex column (Exhalation does) holds every paragraph as a container child. Filtering the
+        // top-level blocks found no text at all, so the highlight index was never built for those
+        // chapters and nothing painted — while the sidebar still listed the highlights. Descend
+        // the way the page scope does, so both sides index the same blocks.
+        return getBlocksForChapter(chapter, chapterIndex).extractTextBlocks()
     }
 
     override fun findChapterIndexForPage(pageIndex: Int): Int? {
@@ -1651,12 +1656,16 @@ class BookPaginator(
             return@withContext findStableChapterStartPage(chapterIndex)
         }
 
-        // 1. QUICK LOOKUP: Check the Anchor Index first
+        // 1. QUICK LOOKUP: Check the Anchor Index first. The index is keyed by book + anchor id
+        // only, so a repeated id elsewhere in the book (or a row cached before this chapter was
+        // split) must never redirect the jump away from the chapter the caller asked for: the
+        // caller's chapter is authoritative and the index supplies a block hint only.
         val indexEntry = bookCacheDao.getAnchorIndex(bookId, anchor)
+            ?.takeIf { it.chapterIndex == chapterIndex && it.chapterIndex in chapters.indices }
 
         val (targetChapter, targetBlock) = if (indexEntry != null) {
             Timber.tag("TOC_NAV_DEBUG").i("Index HIT: Anchor '$anchor' is in Chapter ${indexEntry.chapterIndex}, Block ${indexEntry.blockIndex}")
-            indexEntry.chapterIndex to indexEntry.blockIndex
+            chapterIndex to indexEntry.blockIndex
         } else {
             Timber.tag("TOC_NAV_DEBUG").w("Index MISS: Falling back to linear scan for '$anchor' in Chapter $chapterIndex")
             chapterIndex to null
@@ -1717,12 +1726,12 @@ class BookPaginator(
             return@withContext locator
         }
 
+        // Same rule as findStablePageForAnchor: only an index row that agrees with the requested
+        // chapter is a usable hint, otherwise the row is stale or belongs to a repeated id.
         val indexEntry = bookCacheDao.getAnchorIndex(bookId, anchor)
-        val targetChapter = indexEntry?.chapterIndex ?: chapterIndex
-        val chapter = chapters.getOrNull(targetChapter) ?: return@withContext null
-        val blocks = getCachedBlocksForChapter(chapter, targetChapter)
+            ?.takeIf { it.chapterIndex == chapterIndex }
 
-        findLocatorForAnchorInBlocks(targetChapter, anchor, blocks)
+        findLocatorForAnchorInBlocks(chapterIndex, anchor, requestedBlocks)
             ?: indexEntry?.let { Locator(it.chapterIndex, it.blockIndex, 0) }
     }
 
@@ -1797,15 +1806,8 @@ class BookPaginator(
     suspend fun findStablePageForHref(currentChapterAbsPath: String, href: String): Int? = withContext(Dispatchers.IO) {
         Timber.i("Navigating to href: '$href' from chapter: '$currentChapterAbsPath'")
 
-        val (targetChapterPath, anchor) = resolveHref(currentChapterAbsPath, href)
-        if (targetChapterPath == null) {
+        val (targetChapterIndex, anchor) = resolveChapterAndAnchorForHref(currentChapterAbsPath, href) ?: run {
             Timber.w("Could not resolve href '$href' to a valid chapter path.")
-            return@withContext null
-        }
-
-        val targetChapterIndex = chapters.indexOfFirst { it.absPath == targetChapterPath }
-        if (targetChapterIndex == -1) {
-            Timber.w("Could not find chapter for path: $targetChapterPath")
             return@withContext null
         }
 
@@ -1813,19 +1815,40 @@ class BookPaginator(
     }
 
     suspend fun findStableLocatorForHref(currentChapterAbsPath: String, href: String): Locator? = withContext(Dispatchers.IO) {
-        val (targetChapterPath, anchor) = resolveHref(currentChapterAbsPath, href)
-        if (targetChapterPath == null) {
+        val (targetChapterIndex, anchor) = resolveChapterAndAnchorForHref(currentChapterAbsPath, href) ?: run {
             Timber.w("Could not resolve href '$href' to a valid chapter path.")
             return@withContext null
         }
 
-        val targetChapterIndex = chapters.indexOfFirst { it.absPath == targetChapterPath }
-        if (targetChapterIndex == -1) {
-            Timber.w("Could not find chapter for path: $targetChapterPath")
-            return@withContext null
-        }
-
         findStableLocatorForAnchor(targetChapterIndex, anchor)
+    }
+
+    /**
+     * The chapter an href lands in, plus its anchor.
+     *
+     * The path is a hint, not the destination: a Word TOC page and the headings it points
+     * at become separate chapters, and office imports give no page a `baseHref` at all. When
+     * the path's chapter does not define the anchor (or the path matches no chapter), the
+     * anchor identifies the right chapter by itself.
+     */
+    private fun resolveChapterAndAnchorForHref(
+        currentChapterAbsPath: String,
+        href: String,
+    ): Pair<Int, String?>? {
+        val (targetChapterPath, anchor) = resolveHref(currentChapterAbsPath, href)
+        val pathChapterIndex = targetChapterPath
+            ?.let { path -> chapters.indexOfFirst { it.absPath == path } }
+            ?.takeIf { it >= 0 }
+        val anchorChapterIndex = anchor?.let { value ->
+            EpubFragmentLookup.findChapterIndexContainingAnchor(
+                chapters = chapters,
+                extractionBasePath = extractionBasePath,
+                anchor = value,
+                preferredIndex = pathChapterIndex,
+            )
+        }
+        val chapterIndex = anchorChapterIndex ?: pathChapterIndex ?: return null
+        return chapterIndex to anchor
     }
 
     /**

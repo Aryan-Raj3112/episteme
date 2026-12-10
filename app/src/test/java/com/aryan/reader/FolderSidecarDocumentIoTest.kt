@@ -15,10 +15,17 @@ import com.aryan.reader.data.LocalSyncUtils
 import com.aryan.reader.shared.LOCAL_FOLDER_SYNC_DATA_DIR
 import com.aryan.reader.shared.localFolderSyncAnnotationFileName
 import com.aryan.reader.shared.localFolderSyncMetadataFileName
+import com.aryan.reader.shared.pdf.PdfAnnotationKind
+import com.aryan.reader.shared.pdf.PdfInkTool
+import com.aryan.reader.shared.pdf.PdfPagePoint
+import com.aryan.reader.shared.pdf.SharedPdfAnnotation
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationSidecarCodec
 import java.io.File
 import java.io.FileNotFoundException
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -200,6 +207,76 @@ class FolderSidecarDocumentIoTest {
     }
 
     @Test
+    fun `conflict sweep merges stale copies and removes them without a book save`() = runBlocking {
+        provider.addDirectory(ROOT_ID, LOCAL_FOLDER_SYNC_DATA_DIR)
+        val bookId = "book-conflicted"
+        val canonicalName = localFolderSyncAnnotationFileName(bookId)
+        provider.addFile(
+            syncDirId(),
+            canonicalName,
+            JSON_MIME,
+            annotationSidecarJson(bookId, timestamp = 100L, annotationId = "ann-canonical"),
+        )
+        provider.addFile(
+            syncDirId(),
+            "$canonicalName.sync-conflict-20261118-203231-GVDAUW7.json",
+            JSON_MIME,
+            annotationSidecarJson(bookId, timestamp = 200L, annotationId = "ann-conflict"),
+        )
+        provider.addFile(
+            syncDirId(),
+            localFolderSyncMetadataFileName(bookId),
+            JSON_MIME,
+            metadata(bookId, timestamp = 50L).toJsonString().toByteArray(),
+        )
+        provider.addFile(
+            syncDirId(),
+            localFolderSyncMetadataFileName(bookId).replace(".json", ".sync-conflict-20261118-203231-GVDAUW7.json"),
+            JSON_MIME,
+            metadata(bookId, timestamp = 300L).toJsonString().toByteArray(),
+        )
+
+        val resolved = LocalSyncUtils.reconcileSidecarConflicts(context, treeUri)
+
+        assertEquals(2, resolved)
+        assertEquals("both conflict copies must be removed", 2, provider.childCount(syncDirId()))
+        val annotation = LocalSyncUtils.getAnnotationSidecar(context, treeUri, bookId)
+        assertNotNull(annotation)
+        assertEquals(200L, annotation?.first)
+        assertEquals(
+            "both sides of the conflict must survive",
+            2,
+            SharedPdfAnnotationSidecarCodec.annotationCountFromDataJson(annotation?.second.orEmpty()),
+        )
+        val metadata = LocalSyncUtils.getAllFolderMetadata(context, treeUri)
+        assertEquals(300L, metadata[bookId]?.lastModifiedTimestamp)
+    }
+
+    @Test
+    fun `app storage metadata sweep removes a stale conflict copy when canonical wins`() = runBlocking {
+        val root = File(context.cacheDir, "app-storage-metadata-sweep").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val syncDir = File(root, LOCAL_FOLDER_SYNC_DATA_DIR).apply { mkdirs() }
+        val bookId = "book-metadata-conflict"
+        val canonical = File(syncDir, localFolderSyncMetadataFileName(bookId))
+        canonical.writeText(metadata(bookId, timestamp = 300L).toJsonString())
+        val conflict = File(
+            syncDir,
+            localFolderSyncMetadataFileName(bookId)
+                .replace(".json", ".sync-conflict-20261118-203231-GVDAUW7.json"),
+        )
+        conflict.writeText(metadata(bookId, timestamp = 100L).toJsonString())
+
+        assertEquals(1, LocalSyncUtils.reconcileSidecarConflictsFromAppStorage(root))
+
+        assertTrue(canonical.exists())
+        assertFalse(conflict.exists())
+        assertEquals(300L, LocalSyncUtils.getAllFolderMetadataFromAppStorage(root)[bookId]?.lastModifiedTimestamp)
+    }
+
+    @Test
     fun `annotation index reads each sidecar once and payloads on demand`() = runBlocking {
         File(context.cacheDir, "folder_annotation_index").deleteRecursively()
         provider.addDirectory(ROOT_ID, LOCAL_FOLDER_SYNC_DATA_DIR)
@@ -298,6 +375,35 @@ class FolderSidecarDocumentIoTest {
     private fun annotationJson(bookId: String, timestamp: Long): ByteArray =
         """{"version":1,"bookId":"$bookId","timestamp":$timestamp,"data":{"page":1}}"""
             .toByteArray()
+
+    private fun annotationSidecarJson(
+        bookId: String,
+        timestamp: Long,
+        annotationId: String,
+    ): ByteArray {
+        val annotation = SharedPdfAnnotation(
+            id = annotationId,
+            pageIndex = 0,
+            kind = PdfAnnotationKind.INK,
+            tool = PdfInkTool.PEN,
+            points = listOf(PdfPagePoint(0.1f, 0.2f, 1L)),
+            colorArgb = 0xFF000000.toInt(),
+            strokeWidth = 3f,
+        )
+        val data = JSONObject().put(
+            SharedPdfAnnotationSidecarCodec.KEY_PDF_ANNOTATIONS,
+            JSONObject(
+                SharedPdfAnnotationSidecarCodec.encodeAnnotationsElement(listOf(annotation)).toString()
+            ),
+        )
+        return JSONObject()
+            .put("version", 1)
+            .put("bookId", bookId)
+            .put("timestamp", timestamp)
+            .put("data", data)
+            .toString()
+            .toByteArray()
+    }
 
     private fun syncDirId(): String = "$ROOT_ID/$LOCAL_FOLDER_SYNC_DATA_DIR"
 

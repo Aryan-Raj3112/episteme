@@ -12,7 +12,8 @@ import com.aryan.reader.shared.docparse.SharedDocxDocumentParser
 import com.aryan.reader.shared.docparse.SharedFb2DocumentParser
 import com.aryan.reader.shared.docparse.SharedMarkdownConverter
 import com.aryan.reader.shared.docparse.SharedOdtDocumentParser
-import com.aryan.reader.shared.docparse.SharedOfficeHtmlChapters
+import com.aryan.reader.shared.docparse.SharedDocumentOutline
+import com.aryan.reader.shared.docparse.SharedOfficeHtmlLinks
 import com.aryan.reader.shared.office.SharedOfficeOxide
 import com.aryan.reader.shared.sharedDocumentMetadataArchivePath
 import com.aryan.reader.shared.mobi.MOBI_ENCRYPTION_NONE
@@ -112,6 +113,10 @@ import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSFileSize
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import platform.Foundation.NSLock
 import platform.Foundation.NSNumber
 import platform.Foundation.NSURL
@@ -604,28 +609,43 @@ internal fun loadIosEpubBook(book: BookItem): SharedEpubBook {
     }
     val archive = openIosZipArchive(book.path)
         ?: error("EPUB path is unavailable")
+    // The ZIP index is already in memory; parse container.xml/OPF now so the
+    // package loader does not repeat it after the archive hand-off.
+    val preparedPackage = runCatching { SharedEpubPackageLoader.prepare(archive) }.getOrNull()
     // Register under the stable stored path (ref for linked folders) so later
     // borrows resolve through scope rather than a dead absolute path.
     IosEpubResourceStore.register(book.id, book.path ?: "<null>", archive)
     iosEpubLoadLog { "Archive opened entries=${archive.entryPaths.size} elapsed=${currentTimestamp() - startedAt}ms" }
     val loadMark = sharedEpubOpenTraceMark()
-    val loaded = SharedEpubPackageLoader.load(
-        archive = archive,
-        sourceId = book.id,
-        fileName = book.displayName.ifBlank { (book.path ?: "").substringAfterLast('/') }
-    )
+    val loaded = if (preparedPackage == null) {
+        SharedEpubPackageLoader.load(
+            archive = archive,
+            sourceId = book.id,
+            fileName = book.displayName.ifBlank { (book.path ?: "").substringAfterLast('/') },
+        )
+    } else {
+        SharedEpubPackageLoader.loadPrepared(
+            archive = archive,
+            sourceId = book.id,
+            fileName = book.displayName.ifBlank { (book.path ?: "").substringAfterLast('/') },
+            preparedPackage = preparedPackage,
+        )
+    }
     val parseMs = sharedEpubOpenTraceElapsedMs(loadMark)
     sharedEpubOpenTrace { "iosLoad packageLoaderDone ms=${sharedEpubOpenTraceMs(parseMs)} totalMs=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(traceMark))}" }
     iosEpubLoadLog { "Load finished chapters=${loaded.chapters.size} elapsed=${currentTimestamp() - startedAt}ms" }
     val saveMark = sharedEpubOpenTraceMark()
     book.iosBookLoadCacheSave(cacheKey, loaded)
-    sharedEpubOpenTrace { "iosLoad cacheSave ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(saveMark))} totalMs=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(traceMark))}" }
+    sharedEpubOpenTrace { "iosLoad cacheEnqueued ms=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(saveMark))} totalMs=${sharedEpubOpenTraceMs(sharedEpubOpenTraceElapsedMs(traceMark))}" }
     return loaded
 }
 
 private val iosBookLoadMemoryCache = SharedLruMemoryCache<String, SharedEpubBook>(maxEntries = 6)
 private val iosBookLoadDiskCache = SharedBookLoadCache()
 private val iosBookLoadLock = NSLock()
+private val iosBookLoadCacheWriteLock = NSLock()
+private val iosBookLoadCacheWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+private var iosBookLoadCacheWriteGeneration = 0L
 
 private fun BookItem.iosBookLoadCacheKey(): SharedBookLoadCacheKey? {
     // Scope must be held across resolve+stat; the short resolver alone dies on
@@ -650,8 +670,26 @@ private fun BookItem.iosBookLoadCacheKey(): SharedBookLoadCacheKey? {
 
 private fun BookItem.iosBookLoadCacheSave(key: SharedBookLoadCacheKey?, book: SharedEpubBook) {
     if (key == null) return
-    iosBookLoadDiskCache.save(key, book)
-    iosBookLoadMemoryPut(key.cacheId, book)
+    // The in-memory entry is what subsequent opens in this session hit. Encoding and
+    // writing the 1-3 MB protobuf record must not sit on the first-page path, so the
+    // disk write runs on a serialized background scope. Taking the write lock around
+    // the memory put makes a concurrent clear() unable to retain this book.
+    iosBookLoadCacheWriteLock.lock()
+    try {
+        val generation = iosBookLoadCacheWriteGeneration
+        iosBookLoadMemoryPut(key.cacheId, book)
+        iosBookLoadCacheWriteScope.launch {
+            iosBookLoadCacheWriteLock.lock()
+            try {
+                if (generation != iosBookLoadCacheWriteGeneration) return@launch
+                runCatching { iosBookLoadDiskCache.save(key, book) }
+            } finally {
+                iosBookLoadCacheWriteLock.unlock()
+            }
+        }
+    } finally {
+        iosBookLoadCacheWriteLock.unlock()
+    }
 }
 
 private fun iosBookLoadMemoryGet(cacheId: String): SharedEpubBook? {
@@ -679,13 +717,21 @@ private fun iosBookLoadMemoryPut(cacheId: String, book: SharedEpubBook) {
  * their reader; reopening a book reprocesses it from the source file.
  */
 internal fun clearIosBookCaches() {
-    iosBookLoadLock.lock()
+    iosBookLoadCacheWriteLock.lock()
     try {
-        iosBookLoadMemoryCache.clear()
+        // Bump the generation before clearing so queued writes cannot repopulate
+        // the cache after a delete/clear.
+        iosBookLoadCacheWriteGeneration++
+        iosBookLoadLock.lock()
+        try {
+            iosBookLoadMemoryCache.clear()
+        } finally {
+            iosBookLoadLock.unlock()
+        }
+        runCatching { iosBookLoadDiskCache.clear() }
     } finally {
-        iosBookLoadLock.unlock()
+        iosBookLoadCacheWriteLock.unlock()
     }
-    runCatching { iosBookLoadDiskCache.clear() }
     runCatching { defaultSharedEpubPageCacheStorage().deleteAll() }
     iosEpubLoadLog { "Book caches cleared (load memory+disk, pagination disk)" }
 }
@@ -716,10 +762,14 @@ private fun loadIosSingleDocumentBook(book: BookItem): SharedEpubBook {
         ?: book.displayName
     val title = book.title?.takeIf { it.isNotBlank() }
         ?: book.displayName.substringBeforeLast('.').ifBlank { book.displayName }
-    val chapters: List<SharedEpubChapter> = when (book.type) {
+    val fodtSections = if (book.type == FileType.FODT) {
+        loadIosFodtSections(book, source, fallbackTitle = title)
+    } else {
+        null
+    }
+    val chapters: List<SharedEpubChapter> = fodtSections?.chapters ?: when (book.type) {
         FileType.HTML -> listOf(singleIosDocumentChapter(book, baseHrefPath, title, source))
         FileType.FB2 -> loadIosFb2Chapters(book, source, fallbackTitle = title)
-        FileType.FODT -> loadIosFodtChapters(book, source, fallbackTitle = title)
         FileType.MD -> loadIosMarkdownChapters(book, source, fallbackTitle = title)
         else -> listOf(
             singleIosDocumentChapter(
@@ -736,6 +786,7 @@ private fun loadIosSingleDocumentBook(book: BookItem): SharedEpubBook {
         title = title,
         author = book.author,
         chapters = chapters,
+        tableOfContents = fodtSections?.tableOfContents.orEmpty(),
     )
 }
 
@@ -785,9 +836,10 @@ private fun loadIosFb2Chapters(book: BookItem, source: String, fallbackTitle: St
 }
 
 /** Flat-ODT rendering; images arrive from the parser already as data URIs. */
-private fun loadIosFodtChapters(book: BookItem, source: String, fallbackTitle: String): List<SharedEpubChapter> =
-    loadIosOdtResultChapters(
+private fun loadIosFodtSections(book: BookItem, source: String, fallbackTitle: String): IosOfficeSections =
+    loadIosOdtSectionsFromResult(
         book = book,
+        title = fallbackTitle,
         result = SharedOdtDocumentParser.parse(source, stylesXml = null, isFlat = true, fileNameHint = fallbackTitle),
         resolveImageSrc = null,
     )
@@ -806,15 +858,16 @@ private fun loadIosMarkdownChapters(book: BookItem, source: String, fallbackTitl
     }
 }
 
-private fun loadIosOdtResultChapters(
+private fun loadIosOdtSectionsFromResult(
     book: BookItem,
+    title: String,
     result: SharedOdtDocumentParser.Result?,
     resolveImageSrc: ((String) -> String?)?,
-): List<SharedEpubChapter> {
+): IosOfficeSections {
     val parsed = result ?: error("No valid content found in ODT file.")
     val imageSrcRegex = Regex("""<img src="([^"]+)"[ ]*/>""")
-    return parsed.chapters.mapIndexed { index, chapter ->
-        val html = if (resolveImageSrc != null) {
+    val html = parsed.chapters.joinToString("\n") { chapter ->
+        if (resolveImageSrc != null) {
             chapter.html.replace(imageSrcRegex) { match ->
                 val src = match.groupValues[1]
                 val resolved = resolveImageSrc(src) ?: src
@@ -823,13 +876,12 @@ private fun loadIosOdtResultChapters(
         } else {
             chapter.html
         }
-        SharedEpubChapter(
-            id = "${book.id}-part-${index + 1}",
-            title = chapter.title,
-            plainText = html.iosReaderPlainText(),
-            htmlContent = "<style>$IosOdtCssStyle</style>\n${html.trim()}",
-        )
     }
+    return SharedDocumentOutline.split(html).toIosOfficeSections(
+        bookId = book.id,
+        title = title,
+        cssStyle = IosOdtCssStyle,
+    )
 }
 
 private fun String.iosReaderPlainText(): String {
@@ -1249,18 +1301,19 @@ private fun loadIosZipDocumentBook(book: BookItem): SharedEpubBook {
     val archive = openIosZipArchive(book.path) ?: error("${book.type.name} path is unavailable")
     val title = book.title?.takeIf { it.isNotBlank() }
         ?: book.displayName.substringBeforeLast('.').ifBlank { book.displayName }
-    val chapters = when (book.type) {
-        FileType.DOCX -> loadIosDocxChapters(book, archive, title)
-        FileType.ODT -> loadIosOdtZipChapters(book, archive, title)
+    val sections = when (book.type) {
+        FileType.DOCX -> loadIosDocxSections(book, archive, title)
+        FileType.ODT -> loadIosOdtSections(book, archive, title)
         else -> error("Unsupported zip document type ${book.type.name}")
     }
-    require(chapters.isNotEmpty()) { "No readable text was found in this ${book.type.name} file" }
+    require(sections.chapters.isNotEmpty()) { "No readable text was found in this ${book.type.name} file" }
     return SharedEpubBook(
         id = book.id,
         fileName = book.displayName,
         title = title,
         author = book.author,
-        chapters = chapters,
+        chapters = sections.chapters,
+        tableOfContents = sections.tableOfContents,
     )
 }
 
@@ -1283,24 +1336,62 @@ private fun loadIosDocBook(book: BookItem): SharedEpubBook {
         null
     }
     require(!html.isNullOrBlank()) { "No readable text was found in this DOC file" }
-    val split = SharedOfficeHtmlChapters.split(html)
-    val chapters = split.mapIndexed { index, chapter ->
-        SharedEpubChapter(
-            id = "${book.id}-part-${index + 1}",
-            title = chapter.title ?: if (split.size == 1) title else "Part ${index + 1}",
-            plainText = chapter.html.iosReaderPlainText(),
-            htmlContent = chapter.html.trim(),
-        )
-    }
-    require(chapters.isNotEmpty()) { "No readable text was found in this DOC file" }
+    val sections = SharedDocumentOutline.split(html).toIosOfficeSections(book.id, title)
+    require(sections.chapters.isNotEmpty()) { "No readable text was found in this DOC file" }
     return SharedEpubBook(
         id = book.id,
         fileName = book.displayName,
         title = title,
         author = book.author,
-        chapters = chapters,
+        chapters = sections.chapters,
+        tableOfContents = sections.tableOfContents,
     )
 }
+
+/** Chapters plus the TOC rows built from the same heading outline. */
+private data class IosOfficeSections(
+    val chapters: List<SharedEpubChapter>,
+    val tableOfContents: List<SharedEpubTocEntry>,
+)
+
+/**
+ * The one place an office HTML fragment becomes iOS chapters.
+ *
+ * Each chapter gets a synthetic `baseHref` (`part_N.html`) so a TOC row's `href` identifies
+ * exactly one chapter; `resolveTocJump` then matches path + fragment and lands on the heading's
+ * page. Without it every office chapter has a null href and TOC rows cannot resolve at all.
+ */
+private fun SharedDocumentOutline.Result.toIosOfficeSections(
+    bookId: String,
+    title: String,
+    cssStyle: String? = null,
+): IosOfficeSections {
+    val cssPrefix = cssStyle?.let { "<style>$it</style>\n" }.orEmpty()
+    val chapterModels = chapters.mapIndexed { index, chapter ->
+        SharedEpubChapter(
+            id = "$bookId-part-${index + 1}",
+            // Android titles the untitled leading chapter with the book name; only that
+            // chapter can lack a heading, so this matches without a page-number rule.
+            title = chapter.title ?: title,
+            plainText = chapter.html.iosReaderPlainText(),
+            htmlContent = cssPrefix + chapter.html.trim(),
+            baseHref = iosOfficePartHref(index),
+            fragmentId = chapter.anchorId,
+        )
+    }
+    val minLevel = entries.minOfOrNull { it.level } ?: 1
+    val toc = entries.map { entry ->
+        SharedEpubTocEntry(
+            label = entry.label,
+            href = iosOfficePartHref(entry.chapterIndex),
+            fragmentId = entry.anchorId,
+            depth = (entry.level - minLevel).coerceAtLeast(0),
+        )
+    }
+    return IosOfficeSections(chapterModels, toc)
+}
+
+private fun iosOfficePartHref(index: Int): String = "part_${index + 1}.html"
 
 /**
  * Structured DOCX rendering (headings become chapters, formatting is preserved,
@@ -1310,24 +1401,24 @@ private fun loadIosDocBook(book: BookItem): SharedEpubBook {
  * through — and falls back to the hand-rolled parser below on any failure, so
  * every file the old path opened still opens.
  */
-private fun loadIosDocxChapters(
+private fun loadIosDocxSections(
     book: BookItem,
     archive: IosZipEpubArchive,
     title: String,
-): List<SharedEpubChapter> =
-    loadIosDocxChaptersViaOxide(book, archive, title)
-        ?: loadIosDocxChaptersViaParser(book, archive, title)
+): IosOfficeSections =
+    loadIosDocxSectionsViaOxide(book, archive, title)
+        ?: loadIosDocxSectionsViaParser(book, archive, title)
 
 /**
  * DOCX through office_oxide: the whole package renders to one HTML fragment,
  * which is then chaptered on its headings so the TOC keeps the shape the
  * parser fallback produces. Null means "use the fallback", never an error.
  */
-private fun loadIosDocxChaptersViaOxide(
+private fun loadIosDocxSectionsViaOxide(
     book: BookItem,
     archive: IosZipEpubArchive,
     title: String,
-): List<SharedEpubChapter>? {
+): IosOfficeSections? {
     if (!SharedOfficeOxide.supports("docx")) {
         return null
     }
@@ -1348,15 +1439,14 @@ private fun loadIosDocxChaptersViaOxide(
     if (!html.contains("<img") && archive.hasIosDocxRasterMedia()) {
         return null
     }
-    val chapters = SharedOfficeHtmlChapters.split(html)
-    return chapters.mapIndexed { index, chapter ->
-        SharedEpubChapter(
-            id = "${book.id}-part-${index + 1}",
-            title = chapter.title ?: if (chapters.size == 1) title else "Part ${index + 1}",
-            plainText = chapter.html.iosReaderPlainText(),
-            htmlContent = chapter.html.trim(),
-        )
+    // Second gate, same reason: office_oxide renders a Word TOC's w:hyperlink
+    // w:anchor as href="#bookmark" but never parses w:bookmarkStart, so the links
+    // have no destination. The parser below emits `<a id>` for bookmarks, which
+    // keeps every TOC tap working.
+    if (SharedOfficeHtmlLinks.unresolvedFragmentTargets(html).isNotEmpty()) {
+        return null
     }
+    return SharedDocumentOutline.split(html).toIosOfficeSections(book.id, title)
 }
 
 private val IosDocxRasterExtensions = setOf("png", "jpg", "jpeg", "gif", "bmp", "webp")
@@ -1373,11 +1463,11 @@ private fun IosZipEpubArchive.hasIosDocxRasterMedia(): Boolean =
         lower.startsWith("word/media/") && IosDocxRasterExtensions.any { lower.endsWith(".$it") }
     }
 
-private fun loadIosDocxChaptersViaParser(
+private fun loadIosDocxSectionsViaParser(
     book: BookItem,
     archive: IosZipEpubArchive,
     title: String,
-): List<SharedEpubChapter> {
+): IosOfficeSections {
     val documentXml = archive.readText("word/document.xml")
         ?: error("No readable text was found in this DOCX file")
     val relsXml = archive.readText("word/_rels/document.xml.rels")
@@ -1397,23 +1487,14 @@ private fun loadIosDocxChaptersViaParser(
             }
         },
     ) ?: error("No readable text was found in this DOCX file")
-    return parsed.chapters.mapIndexed { index, chapter ->
-        val chapterTitle = chapter.title
-            ?: if (parsed.chapters.size == 1) title else "Part ${index + 1}"
-        SharedEpubChapter(
-            id = "${book.id}-part-${index + 1}",
-            title = chapterTitle,
-            plainText = chapter.html.iosReaderPlainText(),
-            htmlContent = chapter.html.trim(),
-        )
-    }
+    return SharedDocumentOutline.split(parsed.html).toIosOfficeSections(book.id, title)
 }
 
-private fun loadIosOdtZipChapters(
+private fun loadIosOdtSections(
     book: BookItem,
     archive: IosZipEpubArchive,
     title: String,
-): List<SharedEpubChapter> {
+): IosOfficeSections {
     val contentXml = archive.readText("content.xml")
         ?: error("content.xml not found in ODT archive.")
     val stylesXml = archive.readText("styles.xml")
@@ -1423,7 +1504,7 @@ private fun loadIosOdtZipChapters(
         isFlat = false,
         fileNameHint = title,
     )
-    return loadIosOdtResultChapters(book, result) { href ->
+    return loadIosOdtSectionsFromResult(book, title, result) { href ->
         val cleanPath = href.removePrefix("./")
         archive.readBytes(cleanPath)?.toIosDataUri(cleanPath)
     }

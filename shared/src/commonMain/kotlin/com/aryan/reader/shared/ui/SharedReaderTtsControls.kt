@@ -1,6 +1,7 @@
 package com.aryan.reader.shared.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,7 @@ import com.aryan.reader.shared.ReaderCloudTtsVoices
 import com.aryan.reader.shared.ReaderExtrasState
 import com.aryan.reader.shared.ReaderAction
 import com.aryan.reader.shared.ReaderTheme
+import com.aryan.reader.shared.readerPaletteSwatchColor
 import com.aryan.reader.shared.ReaderTool
 import com.aryan.reader.shared.ReaderToolbarPreferences
 import com.aryan.reader.shared.ReaderTtsReplacementBookSettings
@@ -936,16 +938,22 @@ internal fun SharedReaderThemeChoice(
     onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val swatch = if (theme.backgroundColor == Color.Unspecified) {
-        MaterialTheme.colorScheme.surface
-    } else {
-        theme.backgroundColor
-    }
-    val textColor = if (theme.textColor == Color.Unspecified) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        theme.textColor
-    }
+    // The preview has to show what the page will look like, not what the theme would look
+    // like on a colour display: an e-ink panel would print sepia and slate as flat greys.
+    val swatch = readerPaletteSwatchColor(
+        if (theme.backgroundColor == Color.Unspecified) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            theme.backgroundColor
+        }
+    )
+    val textColor = readerPaletteSwatchColor(
+        if (theme.textColor == Color.Unspecified) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            theme.textColor
+        }
+    )
     Column(
         modifier = modifier.clickable(onClick = onSelected),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -965,7 +973,11 @@ internal fun SharedReaderThemeChoice(
                 modifier = Modifier
                     .width(44.dp)
                     .height(32.dp)
-                    .background(swatch, RoundedCornerShape(6.dp)),
+                    .background(swatch, RoundedCornerShape(6.dp))
+                    // A page white enough to match the card behind it — and every paper
+                    // theme is, once it has been greyed — needs an edge of its own or the
+                    // preview reads as an empty cell rather than a light page.
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text("Aa", color = textColor, fontWeight = FontWeight.Bold)

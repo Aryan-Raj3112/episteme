@@ -6,8 +6,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
+import com.aryan.reader.shared.reader.ReaderTypographyLayer
 import org.jsoup.Jsoup
 import timber.log.Timber
 import java.io.File
@@ -23,9 +23,7 @@ class ContentStyler(
     themeTextColor: Color,
     chapterAbsPath: String,
     extractionBasePath: String,
-    userTextAlign: TextAlign?,
-    paragraphGapMultiplier: Float,
-    userLineHeightMultiplier: Float = 1f,
+    typography: ReaderTypographyLayer,
     adaptThemeColors: Boolean = true
 ) {
     private val delegate = SharedContentStyler(
@@ -35,9 +33,7 @@ class ContentStyler(
         isDarkTheme = isDarkTheme,
         themeBackgroundColor = themeBackgroundColor,
         themeTextColor = themeTextColor,
-        userTextAlign = userTextAlign,
-        paragraphGapMultiplier = paragraphGapMultiplier,
-        userLineHeightMultiplier = userLineHeightMultiplier,
+        typography = typography,
         adaptThemeColors = adaptThemeColors,
         applyThemeToSvg = { svg -> applyThemeToSvg(svg, baseTextStyle.color) },
         embedImagesInSvg = { svg -> embedImagesInSvg(svg, chapterAbsPath, extractionBasePath) },

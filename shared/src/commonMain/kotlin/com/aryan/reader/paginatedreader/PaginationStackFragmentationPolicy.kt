@@ -25,6 +25,54 @@ sealed interface PaginationStackFragmentationPlan {
 }
 
 /**
+ * Splits a stack into a page fragment and verifies the fragment against the real measurement,
+ * retrying with a smaller budget when the two disagree.
+ *
+ * The split walker predicts a fragment's height from its own gap accounting, which can drift
+ * from what the fragment measures once it is laid out (a mid-split child, a decoration, or a
+ * margin counted on both sides of a child boundary). An unverified fragment that measures
+ * taller than the space it was asked to fill is rejected by the paginator, which then has no
+ * choice but to force the whole container onto one page — the whole chapter overflows the
+ * page bottom instead of breaking at a paragraph. Shrinking the budget by the measured
+ * overshoot keeps the break at a child boundary and costs at most a line of text.
+ *
+ * @param splitBudgetPx content budget the walker plans against (space left for the content).
+ * @param maxFragmentHeightPx the tallest fragment the caller will accept once it is laid out;
+ *   the caller verifies against this, so the retry loop has to use the same bound.
+ * @param split plans a head/tail pair for a given walker budget.
+ * @param fragmentHeight measures the laid-out head exactly as the caller will.
+ * @param onOvershoot reports a plan that measured taller than accepted, for diagnostics.
+ * @return the first plan that verifiably fits; the smallest plan seen when none does (the
+ *   caller still applies its own verification), or null when no plan is possible at all.
+ */
+suspend fun <T> splitStackFragmentWithinBudget(
+    splitBudgetPx: Int,
+    maxFragmentHeightPx: Int,
+    maxAttempts: Int = 4,
+    split: suspend (Int) -> Pair<List<T>, List<T>>?,
+    fragmentHeight: suspend (List<T>) -> Int,
+    onOvershoot: (plannedPx: Int, measuredPx: Int) -> Unit = { _, _ -> }
+): Pair<List<T>, List<T>>? {
+    if (splitBudgetPx <= 0 || maxFragmentHeightPx <= 0) return null
+    var budget = splitBudgetPx
+    var best: Pair<List<T>, List<T>>? = null
+    var bestHeight = Int.MAX_VALUE
+    repeat(maxAttempts.coerceAtLeast(1)) {
+        val planned = split(budget) ?: return best
+        val measured = fragmentHeight(planned.first)
+        if (measured <= maxFragmentHeightPx) return planned
+        onOvershoot(budget, measured)
+        if (measured < bestHeight) {
+            bestHeight = measured
+            best = planned
+        }
+        budget -= (measured - maxFragmentHeightPx).coerceAtLeast(1)
+        if (budget <= 0) return best
+    }
+    return best
+}
+
+/**
  * Walks a stacked child list and decides where it fragments under [availableHeightPx].
  *
  * Whole children are placed while they fit. The first overflowing child is offered to

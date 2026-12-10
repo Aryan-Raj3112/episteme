@@ -1,6 +1,10 @@
 package com.aryan.reader.shared.ios
 
 import com.aryan.reader.shared.SharedAudiobookPlaybackRequest
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Kotlin facade over the native AVPlayer controller that lives in the iOS app
@@ -12,9 +16,21 @@ import com.aryan.reader.shared.SharedAudiobookPlaybackRequest
 class IosAudiobookPlayback(private val bridge: ReaderIosBridge) {
     fun connect(request: SharedAudiobookPlaybackRequest) {
         stop()
-        bridge.markAudiobookConnected(request.bookId)
+        bridge.markAudiobookConnected(request.bookId, request.title)
+        // The Swift host owns AVPlayer and needs the whole ordered part list.
+        // Pass a small JSON queue through the existing string bridge instead
+        // of teaching Kotlin/Native's generated bridge about a second type.
+        val partsJson = buildJsonArray {
+            request.parts.forEach { part ->
+                add(buildJsonObject {
+                    put("path", part.filePath)
+                    put("startMs", part.startOffsetMs)
+                    put("durationMs", part.durationMs)
+                })
+            }
+        }
         bridge.audiobookPlayHandler?.invoke(
-            request.filePath,
+            partsJson.toString(),
             request.positionMs.toDouble(),
             request.speed.toDouble(),
         )

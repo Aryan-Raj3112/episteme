@@ -30,8 +30,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
 import com.aryan.reader.paginatedreader.serialization.AnnotatedStringSerializer
 import com.aryan.reader.paginatedreader.serialization.ColorSerializer
 import com.aryan.reader.paginatedreader.serialization.DpSerializer
@@ -139,7 +142,18 @@ data class BlockStyle(
     /** Flex `align-self`: this item's cross-axis alignment inside its flex container. */
     @ProtoNumber(52) val alignSelf: String? = null,
     /** See [BlockStyleReset]: properties this rule reset to their zero/none value. */
-    @Transient val explicitZero: Long = 0L
+    @Transient val explicitZero: Long = 0L,
+    /**
+     * The publication's own `line-height` for this block, as the ratio it declared
+     * (`1.5em`), not as pixels.
+     *
+     * Kept beside the reader's leading rather than inside [ParagraphStyle.lineHeight]
+     * because the two alternate: a reader that moved the leading slider replaces the
+     * book's, but a reader that only changed the font size must still read the book in
+     * the leading it was typeset in. Only ever set by the parser; layout and
+     * measurement read it through `sharedPublicationLineHeight`.
+     */
+    @ProtoNumber(53) @Serializable(with = TextUnitSerializer::class) val publicationLineHeight: TextUnit = TextUnit.Unspecified
 ) {
     fun merge(other: BlockStyle): BlockStyle {
         // A declared reset wins over an earlier rule even though its value is
@@ -225,7 +239,8 @@ data class BlockStyle(
             rowGap = if (other.rowGap.isSpecified) other.rowGap else this.rowGap,
             columnGap = if (other.columnGap.isSpecified) other.columnGap else this.columnGap,
             alignSelf = other.alignSelf ?: this.alignSelf,
-            explicitZero = this.explicitZero or other.explicitZero
+            explicitZero = this.explicitZero or other.explicitZero,
+            publicationLineHeight = if (other.publicationLineHeight.isSpecified) other.publicationLineHeight else this.publicationLineHeight
         )
     }
 }
@@ -532,6 +547,53 @@ val BlockStyle.isFlexRow: Boolean
  */
 fun BlockStyle.isVisuallyHidden(): Boolean = visibility == "hidden" || visibility == "collapse"
 
+/**
+ * This block's style with the publication's own `line-height` recorded on it.
+ *
+ * Recorded as the ratio the book asked for, not as the pixels it resolved to: block margins
+ * are already scaled to the size the text is read at, so leading is too. A book's
+ * `line-height: 1.5` on a 3rem chapter title is 1.5 of *that* size, and measuring it as 1.5
+ * of the body size would draw the title's wraps into its neighbour.
+ *
+ * A block that declares nothing keeps the inherited ratio, which is what CSS inheritance
+ * does. Both arrive from the cascade as `1.5em`-shaped values, so the ratio is used
+ * verbatim; only a bare sp needs the size it was resolved against to recover it.
+ */
+fun CssStyle.withPublicationLineHeight(inheritedLineHeight: TextUnit, fontSize: TextUnit): CssStyle = copy(
+    blockStyle = blockStyle.copy(
+        publicationLineHeight = (paragraphStyle.lineHeight.takeIf { it.isSpecified } ?: inheritedLineHeight)
+            .takeIf { it.isSpecified }
+            // A ratio is kept exactly as the book wrote it, ratio to the element that
+            // declared it; only a bare sp needs the size it was resolved against.
+            ?.let { if (it.type == TextUnitType.Sp) it.emRatioAgainst(fontSize) else it.value }
+            ?.em
+            ?: TextUnit.Unspecified
+    )
+)
+
+/**
+ * The publication's own leading for this style, resolved against [fontSize] — the size the
+ * block is actually read at: the ratio the book declared (captured by
+ * [withPublicationLineHeight]) laid over that size, so whichever of the two the reader
+ * scaled, the leading still holds its proportion.
+ */
+fun CssStyle.sharedPublicationLineHeight(fontSize: TextUnit): TextUnit {
+    val ratio = blockStyle.publicationLineHeight.emRatioAgainst(fontSize)
+    return if (ratio == null || !fontSize.isSpecified) TextUnit.Unspecified else (ratio * fontSize.value).sp
+}
+
+/** `lineHeight / fontSize`, or null when either cannot express a ratio. */
+private fun TextUnit.emRatioAgainst(fontSize: TextUnit): Float? {
+    if (!isSpecified || !fontSize.isSpecified || fontSize.value <= 0f) return null
+    return when (type) {
+        // An em is already the ratio, whatever it is measured against.
+        TextUnitType.Em -> value
+        // A bare sp is that ratio resolved against the size, so dividing recovers it.
+        TextUnitType.Sp -> value / fontSize.value
+        else -> null
+    }
+}
+
 /** True when this style requests vertical Japanese layout (`vertical-rl` / `vertical-lr`). */
 fun CssStyle.isVerticalWriting(): Boolean =
     writingMode == "vertical-rl" || writingMode == "vertical-lr"
@@ -605,7 +667,20 @@ data class OptimizedCssRules(
     @ProtoNumber(4) val otherComplex: List<CssRule> = emptyList(),
     @ProtoNumber(5) val allRules: List<CssRule> = emptyList()
 ) {
+    /**
+     * Appends [other] after this sheet, keeping stylesheet order as the cascade tie-breaker.
+     *
+     * `CssParser` numbers every stylesheet's blocks from zero, and two rules of equal
+     * specificity are resolved by that number. Appending a sheet untouched therefore makes
+     * its first rule tie with this sheet's first rule and lose to this sheet's later ones:
+     * a book's `p { margin: 0 }` (its first rule) lost to the user agent's
+     * `p { margin: 1em }`, so pagination drew paragraph spacing the publication had removed
+     * while the WebView kept it removed. Shifting the appended rules past everything merged
+     * so far makes the later sheet win the tie, which is the order the callers merge in.
+     */
     fun merge(other: OptimizedCssRules): OptimizedCssRules {
+        val appended = other.shiftedSourceOrder((toFlatList().maxOfOrNull { it.sourceOrder } ?: -1) + 1)
+
         fun mergeMap(
             m1: Map<String, List<CssRule>>,
             m2: Map<String, List<CssRule>>
@@ -626,11 +701,24 @@ data class OptimizedCssRules(
         }
 
         return OptimizedCssRules(
-            byTag = mergeMap(this.byTag, other.byTag),
-            byClass = mergeMap(this.byClass, other.byClass),
-            byId = mergeMap(this.byId, other.byId),
-            otherComplex = this.otherComplex + other.otherComplex,
-            allRules = this.toFlatList() + other.toFlatList()
+            byTag = mergeMap(this.byTag, appended.byTag),
+            byClass = mergeMap(this.byClass, appended.byClass),
+            byId = mergeMap(this.byId, appended.byId),
+            otherComplex = this.otherComplex + appended.otherComplex,
+            allRules = this.toFlatList() + appended.toFlatList()
+        )
+    }
+
+    private fun shiftedSourceOrder(delta: Int): OptimizedCssRules {
+        if (delta == 0) return this
+        fun List<CssRule>.shifted(): List<CssRule> =
+            map { rule -> rule.copy(sourceOrder = rule.sourceOrder + delta) }
+        return OptimizedCssRules(
+            byTag = byTag.mapValues { (_, rules) -> rules.shifted() },
+            byClass = byClass.mapValues { (_, rules) -> rules.shifted() },
+            byId = byId.mapValues { (_, rules) -> rules.shifted() },
+            otherComplex = otherComplex.shifted(),
+            allRules = allRules.shifted()
         )
     }
 

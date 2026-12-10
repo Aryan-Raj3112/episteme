@@ -4,6 +4,7 @@ import android.net.Uri
 import com.aryan.reader.data.RecentFileItem
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
@@ -47,6 +48,7 @@ class ContentThumbnailGeneratorTest {
         val thumbnail = generator.generate(itemFor(file, FileType.HTML))
 
         assertNotNull(thumbnail)
+        assertEquals(1200, thumbnail?.height)
         thumbnail?.recycle()
     }
 

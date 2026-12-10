@@ -6,11 +6,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
+import com.aryan.reader.paginatedreader.BoxBorders
 import com.aryan.reader.paginatedreader.CssParser
 import com.aryan.reader.paginatedreader.CssRule
 import com.aryan.reader.paginatedreader.CssStyle
@@ -18,6 +22,7 @@ import com.aryan.reader.paginatedreader.FontFaceInfo
 import com.aryan.reader.paginatedreader.FontFamilyMapper
 import com.aryan.reader.paginatedreader.OptimizedCssRules
 import com.aryan.reader.paginatedreader.resolveCssWideKeywords
+import com.aryan.reader.paginatedreader.withPublicationLineHeight
 import com.aryan.reader.paginatedreader.SemanticBlock
 import com.aryan.reader.paginatedreader.isEbookmakerImageMarkerId
 import com.aryan.reader.paginatedreader.readerMissingFigureText
@@ -100,24 +105,6 @@ internal fun parseSharedSemanticCss(
 ): SharedSemanticCssSnapshot {
     var rules = OptimizedCssRules()
     val fontFaces = mutableListOf<FontFaceInfo>()
-    // Each CssParser.parse call restarts block source orders at zero, so ties
-    // across stylesheets would interleave UA rules with author rules. Re-stamp
-    // orders globally (user-agent, then stylesheets in order) so the cascade
-    // resolves cross-file ties by stylesheet order, author over user-agent.
-    var orderBase = 0
-    fun rebase(parsed: OptimizedCssRules): OptimizedCssRules {
-        fun List<CssRule>.rebased(): List<CssRule> =
-            map { rule -> rule.copy(sourceOrder = rule.sourceOrder + orderBase) }
-        val rebased = OptimizedCssRules(
-            byTag = parsed.byTag.mapValues { (_, bucket) -> bucket.rebased() },
-            byClass = parsed.byClass.mapValues { (_, bucket) -> bucket.rebased() },
-            byId = parsed.byId.mapValues { (_, bucket) -> bucket.rebased() },
-            otherComplex = parsed.otherComplex.rebased(),
-            allRules = parsed.allRules.rebased()
-        )
-        orderBase += (parsed.allRules.maxOfOrNull { it.sourceOrder } ?: -1) + 1
-        return rebased
-    }
     fun accumulate(cssContent: String, cssPath: String?) {
         if (cssContent.isBlank()) return
         runCatching {
@@ -130,7 +117,9 @@ internal fun parseSharedSemanticCss(
                 isDarkTheme = false,
                 adaptThemeColors = false
             )
-            rules = rules.merge(rebase(parsed.rules))
+            // `merge` re-stamps the appended sheet past the rules already merged,
+            // so later stylesheets (author over user agent) win same-specificity ties.
+            rules = rules.merge(parsed.rules)
             fontFaces += parsed.fontFaces
         }
     }
@@ -150,7 +139,17 @@ private const val SharedSemanticCssBaseFontSizeSp = 18f
 private const val SharedSemanticCssDensity = 1f
 private val SharedSemanticCssConstraints = Constraints(maxWidth = 980, maxHeight = 720)
 
-private val SharedSemanticCssClassSplitRegex = Regex("\\s+")
+/**
+ * Import-time marker for an author "no indentation" paragraph rule, carried as an attribute
+ * because importers drop inline `style`. Mirrors `htmlImportNoIndentAttribute` on the Android
+ * importer, which is where chapter markup is produced.
+ */
+internal const val SharedSemanticNoIndentAttribute = "data-reader-text-indent"
+
+/** Splits a `class`/`role` token list; shared with the package model. */
+internal val SharedReaderClassSplitRegex = Regex("\\s+")
+
+private val SharedSemanticCssClassSplitRegex = SharedReaderClassSplitRegex
 private val SharedSemanticCssPreWhiteSpace = setOf("pre", "pre-wrap", "pre-line", "break-spaces")
 
 internal fun SharedSemanticCssWhiteSpacePreserves(raw: String?): Boolean {
@@ -547,8 +546,10 @@ private class SharedSemanticCssMatcher(
     private val tagRules: Map<String, List<CssRule>> = rules.byTag.entries
         .groupBy({ it.key.lowercase() }, { it.value })
         .mapValues { (_, grouped) -> grouped.flatten().sortedWith(SharedSemanticCssCascadeComparator) }
-    private val classRules: Map<String, List<CssRule>> =
-        rules.byClass.mapValues { (_, bucket) -> bucket.sortedWith(SharedSemanticCssCascadeComparator) }
+    // HTML class names are case-insensitive; the JVM parser's bucket lookup lowercases too.
+    private val classRules: Map<String, List<CssRule>> = rules.byClass.entries
+        .groupBy({ it.key.lowercase() }, { it.value })
+        .mapValues { (_, grouped) -> grouped.flatten().sortedWith(SharedSemanticCssCascadeComparator) }
     private val idRules: Map<String, List<CssRule>> =
         rules.byId.mapValues { (_, bucket) -> bucket.sortedWith(SharedSemanticCssCascadeComparator) }
     private val complexRules: List<CssRule> =
@@ -566,7 +567,9 @@ private class SharedSemanticCssMatcher(
         return elementRulesCache.getOrPut(element) {
             val candidates = ArrayList<List<CssRule>>(4)
             tagRules[element.localName]?.let { candidates += it }
-            element.sharedCssClassNames().forEach { classRules[it]?.let { bucket -> candidates += bucket } }
+            element.sharedCssClassNames().forEach { className ->
+                classRules[className.lowercase()]?.let { bucket -> candidates += bucket }
+            }
             element.elementId()?.let { idRules[it]?.let { bucket -> candidates += bucket } }
             if (complexRules.isNotEmpty()) candidates += complexRules
             mergeSharedSemanticCssRuleBuckets(candidates).filter { rule ->
@@ -623,6 +626,12 @@ private class SharedSemanticCssMatcher(
             if (textAlign != null) {
                 style = style.merge(CssStyle(paragraphStyle = ParagraphStyle(textAlign = textAlign)))
             }
+        }
+        // Imported EPUB chapters and the Word/RTF importers carry an author "no indentation"
+        // rule out of band because the importer drops inline `style`. It is the strongest
+        // declaration the book can make about the paragraph, so it lands like an important one.
+        element.attribute(SharedSemanticNoIndentAttribute)?.takeIf { it.trim().isNotEmpty() }?.let {
+            style = style.merge(CssStyle(paragraphStyle = ParagraphStyle(textIndent = TextIndent(0.sp))))
         }
         return style
     }
@@ -911,8 +920,13 @@ internal object SharedSemanticHtmlDocument {
         for (token in tokens) {
             if (token.start > cursor) {
                 val raw = html.substring(cursor, token.start)
-                if (raw.isNotBlank()) {
-                    stack.last().children += SharedSemanticDomText(raw.decodeEpubEntities(), stack.last())
+                // Whitespace-only runs between inline elements are word separators, not
+                // indentation: "<b>a</b> <i>b</i>" says "a b". Layout whitespace around block
+                // elements is dropped, and so is the source formatting inside a token
+                // sequence such as MathML, whose own reader joins the tokens itself.
+                val parent = stack.last()
+                if (raw.isNotBlank() || parent.localName !in SharedEpubBlockTags) {
+                    parent.children += SharedSemanticDomText(raw.decodeEpubEntities(), parent)
                 }
             }
             cursor = token.endExclusive
@@ -1038,6 +1052,48 @@ internal object SharedSemanticHtmlDocument {
     }
 }
 
+/**
+ * `display` values that make an otherwise inline element start its own line, which is how
+ * books draw deliberate multi-line headings and ledes.
+ */
+private val SharedSemanticBlockBreakingDisplays = setOf(
+    "block", "list-item", "flex", "grid", "flow-root", "table", "table-caption"
+)
+
+/**
+ * Inserts a newline at each offset in [breaks], which are offsets into [text]. A break replaces
+ * the whitespace it lands on, so it never leaves a blank indented line behind, and a break next
+ * to an existing newline (a `<br>` abutting a block boundary) stays a single line break.
+ */
+private fun splitAtLineBreaks(text: CharSequence, breaks: List<Int>): String {
+    val ordered = breaks.distinct().filter { it in 0..text.length }.sorted()
+    if (ordered.isEmpty()) return text.toString()
+    val output = StringBuilder(text.length + ordered.size)
+    var next = 0
+    var index = 0
+    fun breakHere() {
+        if (output.isNotEmpty() && output.last() != '\n') output.append('\n')
+    }
+    while (index < text.length) {
+        val char = text[index]
+        if (next < ordered.size && index == ordered[next]) {
+            breakHere()
+            next++
+            // Whitespace right after a break is that break's own indentation.
+            while (index < text.length && text[index].isWhitespace() && text[index] != '\n') index++
+            continue
+        }
+
+        output.append(char)
+        index++
+    }
+    while (next < ordered.size) {
+        breakHere()
+        next++
+    }
+    return output.toString()
+}
+
 private val SharedEpubWhitespaceChars = charArrayOf(' ', '\t', '\u000B', '\u000C', '\r')
 
 /**
@@ -1150,6 +1206,13 @@ private class SharedEpubSemanticBlockBuilder(
         constraints = constraints
     )
 
+    /**
+     * [style] stamped with the publication's leading (see [CssStyle.withPublicationLineHeight]);
+     * a block that declares no `line-height` records the one it inherits.
+     */
+    private fun bookLineHeightStyle(style: CssStyle, inheritedLineHeight: TextUnit): CssStyle =
+        style.withPublicationLineHeight(inheritedLineHeight = inheritedLineHeight, fontSize = style.fontSize)
+
     fun build(): List<SemanticBlock> {
         buildContainer(document.root, blocks)
         return blocks
@@ -1163,28 +1226,77 @@ private class SharedEpubSemanticBlockBuilder(
         element: SharedSemanticDomElement,
         inherited: CssStyle
     ): CssStyle {
-        val own = cssMatcher.elementOwnStyle(element, inherited.customProperties)
+        val own = elementOwnStyle(element, inherited)
         return cssMatcher.finalizeElementStyle(own, inherited)
     }
 
+    /**
+     * [finalStyle] with its CSS-wide keywords (`line-height: inherit`) resolved, which is what
+     * the element's boxes are set in. An inherited value is only ever `inherit`, so anything
+     * else here is a leading the element declares for itself.
+     */
+    private fun resolveForLineHeight(element: SharedSemanticDomElement, finalStyle: CssStyle): CssStyle =
+        finalStyle.resolveCssWideKeywords(elementFinalStyle(element, finalStyle))
+
+    /** The element's own declarations, before they are merged over what it inherits. */
+    private fun elementOwnStyle(element: SharedSemanticDomElement, inherited: CssStyle): CssStyle =
+        cssMatcher.elementOwnStyle(element, inherited.customProperties)
+
+    /**
+     * [lineHeight] is the leading this element inherits: the first leading an ancestor declared,
+     * which is what a block that declares none of its own is set in. It is passed down rather
+     * than read back off [CssStyle.paragraphStyle] because a style only carries what its own
+     * rules declare once it has been merged over its parent.
+     */
     private fun buildContainer(
         element: SharedSemanticDomElement,
         target: MutableList<SemanticBlock>,
-        inherited: CssStyle = CssStyle()
+        inherited: CssStyle = CssStyle(),
+        lineHeight: TextUnit = TextUnit.Unspecified
     ) {
         val finalStyle = elementFinalStyle(element, inherited)
         if (finalStyle.display == "none") return
+        val childLineHeight = lineHeightOrOwn(resolveForLineHeight(element, finalStyle), lineHeight)
         if (element.isMissingFigureContainer()) {
             val temp = mutableListOf<SemanticBlock>()
-            buildContainerChildren(element, temp, finalStyle)
-            foldMissingFigureChildren(element, temp)?.let { placeholder ->
+            buildContainerChildren(element, temp, finalStyle, childLineHeight)
+            val placeholder = foldMissingFigureChildren(element, temp)
+            if (placeholder != null) {
                 target += placeholder
-                return
+            } else {
+                target += temp
             }
-            target += temp
-            return
+        } else {
+            buildContainerChildren(element, target, finalStyle, childLineHeight)
         }
-        buildContainerChildren(element, target, finalStyle)
+    }
+
+    /**
+     * Whether the element draws a box of its own — margins, padding, borders, a background —
+     * the way Android's `HtmlParser.hasOwnBoxStyles` decides it. Such an element is laid out
+     * as a flex container rather than folded into the text around it.
+     */
+    private fun CssStyle.hasOwnBoxStyles(): Boolean {
+        val block = blockStyle
+        return block.backgroundColor.alpha > 0f ||
+            block.borderTop != null ||
+            block.borderRight != null ||
+            block.borderBottom != null ||
+            block.borderLeft != null ||
+            block.padding != BoxBorders() ||
+            block.margin != BoxBorders() ||
+            block.borderTopLeftRadius > 0.dp ||
+            block.borderTopRightRadius > 0.dp ||
+            block.borderBottomRightRadius > 0.dp ||
+            block.borderBottomLeftRadius > 0.dp
+    }
+
+    /**
+     * The leading [style]'s descendants are set in: the `line-height` this element declares,
+     * else the one it inherits.
+     */
+    private fun lineHeightOrOwn(style: CssStyle, inheritedLineHeight: TextUnit): TextUnit {
+        return style.paragraphStyle.lineHeight.takeIf { it.isSpecified } ?: inheritedLineHeight
     }
 
     /**
@@ -1218,28 +1330,32 @@ private class SharedEpubSemanticBlockBuilder(
     private fun buildContainerChildren(
         element: SharedSemanticDomElement,
         target: MutableList<SemanticBlock>,
-        inherited: CssStyle
+        inherited: CssStyle,
+        lineHeight: TextUnit
     ) {
         val buffer = mutableListOf<SharedSemanticDomNode>()
         var chunkOrdinal = 0
         val preserveInlineWhitespace = SharedSemanticCssWhiteSpacePreserves(inherited.whiteSpace)
 
-        fun flush() {
-            if (buffer.isEmpty()) return
-            val nodes = buffer.toList()
-            buffer.clear()
+        fun release(nodes: List<SharedSemanticDomNode>, owner: SharedSemanticDomElement) {
+            if (nodes.isEmpty()) return
             val local = buildLocalText(nodes, inherited, preserveInlineWhitespace)
             if (local.text.isBlank()) return
             target += SemanticParagraph(
                 text = local.text,
                 spans = local.spans,
-                style = inherited,
-                elementId = element.elementId().takeIf { chunkOrdinal == 0 },
-                cfi = element.cfiPath() ?: if (element === document.root) "/4" else null,
+                style = bookLineHeightStyle(inherited, lineHeight),
+                elementId = owner.elementId().takeIf { chunkOrdinal == 0 },
+                cfi = owner.cfiPath() ?: if (owner === document.root) "/4" else null,
                 startCharOffsetInSource = local.startCharOffsetInSource,
                 blockIndex = nextBlockIndex++
             )
             chunkOrdinal++
+        }
+
+        fun flush() {
+            release(buffer.toList(), element)
+            buffer.clear()
         }
 
         element.children.forEach { child ->
@@ -1254,42 +1370,44 @@ private class SharedEpubSemanticBlockBuilder(
                     // dissolve into the text buffer and vanish.
                     child.localName == "svg" || child.localName == "picture" -> {
                         flush()
-                        buildSpecific(child, target, inherited)
+                        buildSpecific(child, target, inherited, lineHeight)
                     }
                     child.localName in SharedEpubNonRenderableTags -> Unit
                     child.localName == "br" || child.localName == "hr" || child.localName == "img" ||
                         child.localName == "math" || child.localName == "table" ||
                         child.localName == "ul" || child.localName == "ol" -> {
+                        println("VIA_SPECIFIC " + child.localName)
                         flush()
-                        buildSpecific(child, target, inherited)
+                        buildSpecific(child, target, inherited, lineHeight)
                     }
                     child.localName in SharedEpubHeaderLevels -> {
                         flush()
-                        buildHeader(child, target, inherited)
+                        buildHeader(child, target, inherited, lineHeight)
                     }
                     child.localName == "pre" -> {
                         flush()
-                        buildPreTextBlock(child, target, inherited)
+                        buildPreTextBlock(child, target, inherited, lineHeight)
                     }
                     child.localName in SharedEpubContainerTags || child.hasBlockDescendant() -> {
                         flush()
-                        buildContainer(child, target, inherited)
+                        buildContainer(child, target, inherited, lineHeight)
                     }
                     child.localName in SharedEpubBlockTags -> {
                         flush()
-                        buildTextBlock(child, target, inherited)
+                        buildTextBlock(child, target, inherited, lineHeight)
                     }
                     else -> buffer += child
                 }
             }
         }
-        flush()
+        release(buffer.toList(), element)
     }
 
     private fun buildSpecific(
         element: SharedSemanticDomElement,
         target: MutableList<SemanticBlock>,
-        inherited: CssStyle
+        inherited: CssStyle,
+        lineHeight: TextUnit
     ) {
         val finalStyle = elementFinalStyle(element, inherited)
         if (finalStyle.display == "none") return
@@ -1311,7 +1429,7 @@ private class SharedEpubSemanticBlockBuilder(
             "svg" -> buildSvgImage(element, finalStyle)?.let { target += it }
             "picture" -> buildPictureImage(element, finalStyle)?.let { target += it }
             "math" -> {
-                val text = buildLocalText(listOf(element), finalStyle).text.trim()
+                val text = buildLocalText(listOf(element), finalStyle, joinWords = false).text.trim()
                 target += SemanticMath(
                     svgContent = null,
                     altText = text.ifBlank { "Equation" },
@@ -1325,8 +1443,8 @@ private class SharedEpubSemanticBlockBuilder(
                     blockIndex = nextBlockIndex++
                 )
             }
-            "table" -> buildTable(element, finalStyle)?.let { target += it }
-            "ul", "ol" -> buildList(element, finalStyle)?.let { target += it }
+            "table" -> buildTable(element, finalStyle, lineHeight)?.let { target += it }
+            "ul", "ol" -> buildList(element, finalStyle, lineHeight)?.let { target += it }
         }
     }
 
@@ -1443,7 +1561,8 @@ private class SharedEpubSemanticBlockBuilder(
     private fun buildHeader(
         element: SharedSemanticDomElement,
         target: MutableList<SemanticBlock>,
-        inherited: CssStyle
+        inherited: CssStyle,
+        lineHeight: TextUnit
     ) {
         val finalStyle = elementFinalStyle(element, inherited)
         if (finalStyle.display == "none") return
@@ -1460,7 +1579,7 @@ private class SharedEpubSemanticBlockBuilder(
             level = SharedEpubHeaderLevels[element.localName] ?: 1,
             text = local.text,
             spans = local.spans,
-            style = finalStyle,
+            style = bookLineHeightStyle(finalStyle, lineHeightOrOwn(finalStyle, lineHeight)),
             elementId = element.elementId(),
             cfi = element.cfiPath(),
             startCharOffsetInSource = local.startCharOffsetInSource,
@@ -1471,7 +1590,8 @@ private class SharedEpubSemanticBlockBuilder(
     private fun buildTextBlock(
         element: SharedSemanticDomElement,
         target: MutableList<SemanticBlock>,
-        inherited: CssStyle
+        inherited: CssStyle,
+        lineHeight: TextUnit
     ) {
         val finalStyle = elementFinalStyle(element, inherited)
         if (finalStyle.display == "none") return
@@ -1487,18 +1607,19 @@ private class SharedEpubSemanticBlockBuilder(
         target += SemanticParagraph(
             text = local.text,
             spans = local.spans,
-            style = finalStyle,
+            style = bookLineHeightStyle(finalStyle, lineHeightOrOwn(finalStyle, lineHeight)),
             elementId = element.elementId(),
             cfi = element.cfiPath(),
             startCharOffsetInSource = local.startCharOffsetInSource,
             blockIndex = nextBlockIndex++
-        )
+        ).also { println("MARGINS " + local.text.take(25) + " -> " + it.style.blockStyle.margin + " ta=" + it.style.paragraphStyle.textAlign) }
     }
 
     private fun buildPreTextBlock(
         element: SharedSemanticDomElement,
         target: MutableList<SemanticBlock>,
-        inherited: CssStyle
+        inherited: CssStyle,
+        lineHeight: TextUnit
     ) {
         // The tag default (pre-wrap) sits underneath author CSS so
         // `pre { white-space: normal }` still wins.
@@ -1518,7 +1639,7 @@ private class SharedEpubSemanticBlockBuilder(
         target += SemanticParagraph(
             text = local.text,
             spans = local.spans,
-            style = finalStyle,
+            style = bookLineHeightStyle(finalStyle, lineHeightOrOwn(finalStyle, lineHeight)),
             elementId = element.elementId(),
             cfi = element.cfiPath(),
             startCharOffsetInSource = local.startCharOffsetInSource,
@@ -1526,7 +1647,7 @@ private class SharedEpubSemanticBlockBuilder(
         )
     }
 
-    private fun buildList(element: SharedSemanticDomElement, inherited: CssStyle): SemanticList? {
+    private fun buildList(element: SharedSemanticDomElement, inherited: CssStyle, lineHeight: TextUnit): SemanticList? {
         val finalStyle = elementFinalStyle(element, inherited)
         if (finalStyle.display == "none") return null
         val ordered = element.localName == "ol"
@@ -1538,7 +1659,12 @@ private class SharedEpubSemanticBlockBuilder(
             cfi = element.cfiPath(),
             blockIndex = nextBlockIndex++
         )
-        val items = buildListItems(element, finalStyle, inheritedOrdinal = element.attribute("start")?.toIntOrNull() ?: 1)
+        val items = buildListItems(
+            element,
+            finalStyle,
+            inheritedOrdinal = element.attribute("start")?.toIntOrNull() ?: 1,
+            lineHeight = lineHeightOrOwn(finalStyle, lineHeight)
+        )
         if (items.isEmpty()) return null
         return list.copy(items = items)
     }
@@ -1546,7 +1672,8 @@ private class SharedEpubSemanticBlockBuilder(
     private fun buildListItems(
         listElement: SharedSemanticDomElement,
         listStyle: CssStyle,
-        inheritedOrdinal: Int
+        inheritedOrdinal: Int,
+        lineHeight: TextUnit
     ): List<SemanticListItem> {
         var ordinal = inheritedOrdinal
         val items = mutableListOf<SemanticListItem>()
@@ -1574,7 +1701,7 @@ private class SharedEpubSemanticBlockBuilder(
                 items += SemanticListItem(
                     text = local.text,
                     spans = local.spans,
-                    style = itemStyle,
+                    style = bookLineHeightStyle(itemStyle, lineHeightOrOwn(itemStyle, lineHeight)),
                     elementId = child.elementId(),
                     cfi = child.cfiPath(),
                     startCharOffsetInSource = local.startCharOffsetInSource,
@@ -1584,18 +1711,21 @@ private class SharedEpubSemanticBlockBuilder(
                 )
             }
             ordinal = value + 1
+            val itemLineHeight = lineHeightOrOwn(itemStyle, lineHeight)
             nestedLists.forEach { nested ->
+                val nestedStyle = elementFinalStyle(nested, itemStyle)
                 items += buildListItems(
                     nested,
-                    elementFinalStyle(nested, itemStyle),
-                    inheritedOrdinal = nested.attribute("start")?.toIntOrNull() ?: 1
+                    nestedStyle,
+                    inheritedOrdinal = nested.attribute("start")?.toIntOrNull() ?: 1,
+                    lineHeight = lineHeightOrOwn(nestedStyle, itemLineHeight)
                 )
             }
         }
         return items
     }
 
-    private fun buildTable(element: SharedSemanticDomElement, inherited: CssStyle): SemanticTable? {
+    private fun buildTable(element: SharedSemanticDomElement, inherited: CssStyle, lineHeight: TextUnit): SemanticTable? {
         val finalStyle = elementFinalStyle(element, inherited)
         if (finalStyle.display == "none") return null
         val rows = mutableListOf<List<SemanticTableCell>>()
@@ -1627,7 +1757,7 @@ private class SharedEpubSemanticBlockBuilder(
         if (rows.isEmpty()) return null
         return SemanticTable(
             rows = rows,
-            style = finalStyle,
+            style = bookLineHeightStyle(finalStyle, lineHeightOrOwn(finalStyle, lineHeight)),
             elementId = element.elementId(),
             cfi = element.cfiPath(),
             blockIndex = nextBlockIndex++
@@ -1643,10 +1773,20 @@ private class SharedEpubSemanticBlockBuilder(
     private fun buildLocalText(
         nodes: List<SharedSemanticDomNode>,
         inherited: CssStyle = CssStyle(),
-        preserveWhitespace: Boolean = false
+        preserveWhitespace: Boolean = false,
+        joinWords: Boolean = true
     ): LocalTextResult {
         val text = StringBuilder()
         val spans = mutableListOf<SemanticSpan>()
+        // Offsets in the run where a line ends. A block boundary is one break however many
+        // sides report it, and the break sits after the whitespace that separated the two
+        // blocks, so that separator is not left over as an indented blank line.
+        val lineBreaks = mutableListOf<Int>()
+        fun markLineBreak() {
+            var offset = text.length
+            while (offset > 0 && text[offset - 1].isWhitespace() && text[offset - 1] != '\n') offset--
+            if (lineBreaks.lastOrNull() != offset) lineBreaks += offset
+        }
 
         fun spanStyleFor(tag: String): SpanStyle? = when {
             tag in SharedEpubBoldTags -> SpanStyle(fontWeight = FontWeight.Bold)
@@ -1665,7 +1805,19 @@ private class SharedEpubSemanticBlockBuilder(
 
         fun process(node: SharedSemanticDomNode, inheritedLinkHref: String?, inheritedStyle: CssStyle) {
             when (node) {
-                is SharedSemanticDomText -> text.append(node.text.transformedSharedSemanticText(inheritedStyle.textTransform))
+                is SharedSemanticDomText -> {
+                    // Whitespace between two inline elements is the separator that marks the
+                    // word boundary, and the whitespace pass below cannot recover it once it
+                    // is gone ("<b>a</b> <i>b</i>" reads "a b"), so it is kept as a single
+                    // space here. It collapses with any adjacent whitespace, like the source.
+                    val value = node.text.transformedSharedSemanticText(inheritedStyle.textTransform)
+                    if (joinWords && text.isNotEmpty() && !text.last().isWhitespace() &&
+                        value.isNotEmpty() && !value.first().isWhitespace()
+                    ) {
+                        text.append(' ')
+                    }
+                    text.append(value)
+                }
                 is SharedSemanticDomElement -> when {
                     node.localName in SharedEpubNonRenderableTags -> Unit
                     node.localName == "br" -> text.append('\n')
@@ -1675,10 +1827,25 @@ private class SharedEpubSemanticBlockBuilder(
                         // Hidden subtrees contribute no text, mirroring the
                         // JVM parser's display:none pruning.
                         if (elementStyle.display == "none") return
+                        // An inline element the book turns into a block starts its own line:
+                        // publishers lay out deliberate two-line headings as
+                        // `h1 span { display: block }` (one span per line), and without the
+                        // break the lines run together. Record the offset so the text blocks
+                        // that receive it start a new line.
+                        val startsLine = elementStyle.display in SharedSemanticBlockBreakingDisplays
+                        if (startsLine) {
+                            markLineBreak()
+                        }
                         val start = text.length
                         val href = (if (node.localName == "a") node.attribute("href") else null)
                             ?: inheritedLinkHref
                         node.children.forEach { process(it, href, elementStyle) }
+                        // A block ends its parent's line too, unless it also started that same
+                        // line: then only its own leading break applies, and the trailing
+                        // whitespace belongs to the next line.
+                        if (startsLine && text.length > start && text.last() != '\n') {
+                            markLineBreak()
+                        }
                         val end = text.length
                         val style = tagBaseStyle(node.localName).merge(elementStyle)
                         val elementId = node.elementId()
@@ -1701,7 +1868,15 @@ private class SharedEpubSemanticBlockBuilder(
 
         nodes.forEach { process(it, null, inherited) }
 
-        val rawText = text.toString()
+        // A run is the element's whole content, so the whitespace at its edges only separated
+        // it from a neighbour and is dropped. The run carries its line breaks first, because
+        // the whitespace a break stands for lives between two blocks rather than at the edge:
+        // a heading's "<span>One</span> <span>Two</span>" must read "One" / "Two", not fuse.
+        val rawRun = text.toString()
+        val trimmedStart = rawRun.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) rawRun.length else it }
+        val trimmedEnd = rawRun.indexOfLast { !it.isWhitespace() } + 1
+        val rawEdgeTrimmed = rawRun.substring(trimmedStart, trimmedEnd.coerceAtLeast(trimmedStart))
+        val rawText = splitAtLineBreaks(rawEdgeTrimmed, lineBreaks.map { it - trimmedStart })
         val startOffset = nodes.firstOrNull()?.normalizedStart ?: -1
         if (preserveWhitespace) {
             val trimmed = rawText.trim()

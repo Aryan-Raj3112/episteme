@@ -40,7 +40,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.CustomFontItem
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.PageInfoPosition
+import com.aryan.reader.shared.forEInk
+import com.aryan.reader.shared.toEInkGrey
 import com.aryan.reader.shared.shouldShowEpubPageInfoBar
 import com.aryan.reader.shared.shouldReserveEpubPageInfoBarSpace
 import com.aryan.reader.shared.ReaderAiByokSettings
@@ -185,9 +188,16 @@ fun SharedReaderScreen(
     val readerState = session.reader
     val page = readerState.currentPage
     val settings = readerState.settings
+    // Rendering-only mapping: `settings` stays the saved value so a sheet opened from this
+    // screen can never persist the e-ink transformation.
+    val eInkProfile = LocalEInkDisplay.current
+    val eInk = eInkProfile.enabled
+    val renderSettings = remember(settings, eInkProfile) { settings.forEInk(eInkProfile) }
     val byokSettings = aiByokSettings.sanitized()
-    val background = settings.backgroundColorArgb?.toComposeColor() ?: if (settings.darkMode) Color(0xFF171A17) else Color(0xFFFFFCF5)
-    val foreground = settings.textColorArgb?.toComposeColor() ?: if (settings.darkMode) Color(0xFFE7E3D8) else Color(0xFF24231F)
+    val background = (renderSettings.backgroundColorArgb?.toComposeColor() ?: if (renderSettings.darkMode) Color(0xFF171A17) else Color(0xFFFFFCF5))
+        .let { if (eInkProfile.monochromeContent) it.toEInkGrey() else it }
+    val foreground = (renderSettings.textColorArgb?.toComposeColor() ?: if (renderSettings.darkMode) Color(0xFFE7E3D8) else Color(0xFF24231F))
+        .let { if (eInkProfile.monochromeContent) it.toEInkGrey() else it }
     val chromeBarColor = MaterialTheme.colorScheme.surfaceVariant
     val chromeContentColor = MaterialTheme.colorScheme.onSurface
     val pageInfoText = readerState.pageInfoText()
@@ -519,8 +529,8 @@ fun SharedReaderScreen(
                 Text(pageInfoText, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            val textureDataUri = remember(settings.textureId) {
-                settings.textureId?.let(readerTextureDataUri)
+            val textureDataUri = remember(renderSettings.textureId) {
+                renderSettings.textureId?.let(readerTextureDataUri)
             }
             val navigationTarget = ReaderContentNavigationTarget(
                 locator = navigationLocator,
@@ -535,7 +545,7 @@ fun SharedReaderScreen(
                         book = readerState.book,
                         pages = readerState.pages,
                         currentPageIndex = readerState.currentPageIndex,
-                        settings = settings,
+                        settings = renderSettings,
                         searchQuery = session.searchQuery,
                         searchOptions = session.searchOptions,
                         highlightPalette = highlightPalette,
@@ -625,15 +635,16 @@ fun SharedReaderScreen(
                         }
                     }
                 }
-                val appearanceSignature = settings.appearanceSignature()
+                val appearanceSignature = renderSettings.appearanceSignature(eInk)
                 val formatSignature = settings.layoutSignature()
                 val appearanceScript = remember(appearanceSignature, formatSignature, textureDataUri, readerState.pages) {
                     val startedAt = currentTimestamp()
                     buildString {
                         append(
                             ReaderHtmlDocumentBuilder.appearanceUpdateScript(
-                                settings = settings,
-                                textureDataUri = textureDataUri
+                                settings = renderSettings,
+                                textureDataUri = textureDataUri,
+                                eInk = eInk
                             )
                         )
                         append('\n')
@@ -658,7 +669,8 @@ fun SharedReaderScreen(
                     renderedChapterRange?.last,
                     byokSettings.areReaderAiFeaturesAvailable,
                     effectiveCloudTtsAvailable,
-                    externalLookupAvailable
+                    externalLookupAvailable,
+                    eInk
                 ) {
                     val startedAt = currentTimestamp()
                     val renderedChapterCount = renderedChapterRange
@@ -678,7 +690,7 @@ fun SharedReaderScreen(
                     }
                     ReaderHtmlDocumentBuilder.verticalDocument(
                         book = readerState.book,
-                        settings = settings,
+                        settings = renderSettings,
                         searchQuery = session.searchQuery,
                         searchOptions = session.searchOptions,
                         highlights = emptyList(),
@@ -689,7 +701,8 @@ fun SharedReaderScreen(
                         cloudTtsEnabled = effectiveCloudTtsAvailable,
                         externalLookupEnabled = externalLookupAvailable,
                         textureDataUri = textureDataUri,
-                        renderedChapterRange = renderedChapterRange
+                        renderedChapterRange = renderedChapterRange,
+                        eInk = eInk
                     ).also { html ->
                         logReaderOpenTrace {
                             "event=vertical_html_build_done book=\"${readerState.book.title.readerOpenTracePreview(120)}\" " +
@@ -713,7 +726,7 @@ fun SharedReaderScreen(
             } else {
                 ReaderContentRenderPlan.NativePaginatedPages(
                     visiblePages = readerState.visiblePages,
-                    settings = settings,
+                    settings = renderSettings,
                     searchQuery = session.searchQuery,
                     searchOptions = session.searchOptions,
                     highlightPalette = highlightPalette,

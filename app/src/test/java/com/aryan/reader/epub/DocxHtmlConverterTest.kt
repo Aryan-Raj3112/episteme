@@ -127,6 +127,31 @@ class DocxHtmlConverterTest {
     }
 
     @Test
+    fun `anchor gate falls back when oxide renders toc links without bookmark ids`() {
+        val file = writeTocDocx("toc-gate-fallback.docx")
+        // office_oxide emits the TOC hyperlink but never parses w:bookmarkStart, so
+        // the rendered link has no destination — the dead-tap bug this gate fixes.
+        val oxide = DocxHtmlConverter.OxideRenderer {
+            "<p><a href=\"#_Toc1001\">Chapter One</a></p><h1>Chapter One</h1>"
+        }
+
+        val html = DocxHtmlConverter.convert(file, "Toc.docx", oxide)
+
+        assertTrue("mammoth should define the bookmark target", html.contains("id=\"_Toc1001\""))
+        assertTrue(html.contains("href=\"#_Toc1001\""))
+    }
+
+    @Test
+    fun `anchor gate keeps oxide html whose links already resolve`() {
+        val file = writeTocDocx("toc-gate-kept.docx")
+        val oxideHtml =
+            "<p><a href=\"#_Toc1001\">Chapter One</a></p><h1><a id=\"_Toc1001\"></a>Chapter One</h1>"
+        val oxide = DocxHtmlConverter.OxideRenderer { oxideHtml }
+
+        assertEquals(oxideHtml, DocxHtmlConverter.convert(file, "Toc.docx", oxide))
+    }
+
+    @Test
     fun `docx import falls back to mammoth when the native bridge is unavailable`() = runTest {
         val importer = SingleFileImporter(contextWithCache(temp.newFolder("docx-fallback-cache")))
 
@@ -142,6 +167,25 @@ class DocxHtmlConverterTest {
         val chapter = book.chapters.single()
         assertTrue(chapter.plainTextContent.contains("Fallback"))
         assertTrue(chapter.plainTextContent.contains("bold"))
+    }
+
+    @Test
+    fun `docx import keeps word toc anchors on the written chapter`() = runTest {
+        val importer = SingleFileImporter(contextWithCache(temp.newFolder("docx-toc-anchors-cache")))
+        val file = writeTocDocx("toc-anchors.docx")
+
+        val book = importer.importSingleFile(
+            inputStream = file.inputStream(),
+            type = FileType.DOCX,
+            originalBookNameHint = "Toc.docx",
+            bookId = "docx-toc-anchors-book",
+        )
+
+        val html = book.chapters.joinToString("\n") {
+            File(book.extractionBasePath, it.htmlFilePath).readText()
+        }
+        assertTrue("the toc link must survive import", html.contains("href=\"#_Toc1001\""))
+        assertTrue("the bookmark target must survive import", html.contains("id=\"_Toc1001\""))
     }
 
     @Test
@@ -256,6 +300,19 @@ class DocxHtmlConverterTest {
         return file
     }
 
+    /** A DOCX shaped like a Word TOC: an internal hyperlink pointing at a heading bookmark. */
+    private fun writeTocDocx(name: String): File {
+        val buffer = ByteArrayOutputStream()
+        ZipOutputStream(buffer).use { zip ->
+            zip.putAndWrite("[Content_Types].xml", CONTENT_TYPES)
+            zip.putAndWrite("_rels/.rels", RELS)
+            zip.putAndWrite("word/document.xml", TOC_DOCUMENT)
+        }
+        val file = temp.newFile(name)
+        file.writeBytes(buffer.toByteArray())
+        return file
+    }
+
     private fun minimalDocxBytes(bodyWord: String): ByteArray {
         val buffer = ByteArrayOutputStream()
         ZipOutputStream(buffer).use { zip ->
@@ -300,6 +357,14 @@ class DocxHtmlConverterTest {
             "<w:body>"
 
         private const val DOCUMENT_CLOSE = "</w:body></w:document>"
+
+        private const val TOC_DOCUMENT = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+            "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
+            "<w:body>" +
+            "<w:p><w:hyperlink w:anchor=\"_Toc1001\"><w:r><w:t>Chapter One</w:t></w:r></w:hyperlink></w:p>" +
+            "<w:p><w:bookmarkStart w:id=\"0\" w:name=\"_Toc1001\"/>" +
+            "<w:r><w:t>Chapter One</w:t></w:r><w:bookmarkEnd w:id=\"0\"/></w:p>" +
+            "</w:body></w:document>"
 
         private const val ONE_PX_PNG_BASE64 =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="

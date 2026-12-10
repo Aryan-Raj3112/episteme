@@ -7,8 +7,9 @@ import com.aryan.reader.shared.reader.parseSharedXmlDocument
 
 /**
  * Portable DOCX reader producing semantic HTML comparable to Android's mammoth
- * conversion: `Heading1..6`/`Title` styles map to `h1..h6` (and start chapters,
- * like Android's downstream HTML import pipeline), bold/italic/underline/
+ * conversion: `Heading1..6`/`Title` styles map to `h1..h6` (the shared
+ * [SharedDocumentOutline] then chapters the document at the top-level heading),
+ * bold/italic/underline/
  * strikethrough runs map to strong/em/u/s, numbered and bulleted paragraphs
  * become ordered/unordered lists using `numbering.xml`, hyperlinks resolve
  * through `document.xml.rels`, and embedded media render through a caller
@@ -16,13 +17,15 @@ import com.aryan.reader.shared.reader.parseSharedXmlDocument
  */
 internal object SharedDocxDocumentParser {
 
-    data class Chapter(
-        val title: String?,
-        val html: String,
-    )
-
+    /**
+     * The package body as one HTML document, in source order.
+     *
+     * Chaptering is deliberately not this parser's job: every document path (oxide, mammoth,
+     * this parser) hands the fragment to [SharedDocumentOutline], so chapter boundaries and the
+     * TOC are identical no matter which engine rendered the file.
+     */
     data class Result(
-        val chapters: List<Chapter>,
+        val html: String,
     )
 
     /** rId → external target URL from `word/_rels/document.xml.rels`. */
@@ -67,9 +70,9 @@ internal object SharedDocxDocumentParser {
         val state = ParserState(hyperlinkTargets, mediaSrcResolver, numbering)
         body.children.forEach { state.visitBlock(it) }
         state.flushSection()
-        val chapters = state.chapters
-        if (chapters.isEmpty()) return null
-        return Result(chapters)
+        val html = state.documentHtml()
+        if (html.isBlank()) return null
+        return Result(html)
     }
 
     private class ParserState(
@@ -80,11 +83,9 @@ internal object SharedDocxDocumentParser {
         val sections = mutableListOf<SectionBuilder>()
         var current: SectionBuilder = SectionBuilder(null)
 
-        val chapters: List<Chapter>
-            get() {
-                val all = sections + listOfNotNull(current.takeIf { it.hasContent() })
-                return all.map { Chapter(title = it.title, html = it.html.toString()) }
-            }
+        fun documentHtml(): String =
+            (sections + listOfNotNull(current.takeIf { it.hasContent() }))
+                .joinToString("\n") { it.html }
 
         var openListTag: String? = null
 
@@ -236,6 +237,15 @@ internal object SharedDocxDocumentParser {
                     }
                     if (href != null) html.append("</a>")
                 }
+                // A Word bookmark is the destination of every `w:hyperlink w:anchor` — the
+                // shape a table of contents is made of. Emitting it as an anchor is what
+                // makes those links resolvable at all; mammoth does the same.
+                "bookmarkstart" -> {
+                    val name = node.attributeByLocalName("name")
+                    if (!name.isNullOrBlank()) {
+                        html.append("<a id=\"${name.escapeHtmlAttribute()}\"></a>")
+                    }
+                }
                 "drawing" -> {
                     val blip = node.firstDescendant("blip")
                     val relationshipId = blip?.attributeByLocalName("embed")
@@ -284,10 +294,12 @@ internal object SharedDocxDocumentParser {
         fun hasContent(): Boolean = html.isNotBlank()
 
         fun htmlText(): String {
-            // Heading sections are generated as exactly one element; strip tags for the TOC title.
+            // Heading sections are generated as exactly one element; strip inline markup
+            // (bookmark anchors, bold/italic runs) so a TOC title is the heading's text.
             return html.toString()
                 .substringAfter('>', "")
                 .substringBeforeLast('<', "")
+                .replace(Regex("<[^>]+>"), "")
                 .decodeEpubEntities()
                 .replace(Regex("\\s+"), " ")
                 .trim()

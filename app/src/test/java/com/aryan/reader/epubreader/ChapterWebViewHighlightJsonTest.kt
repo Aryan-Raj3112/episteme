@@ -1,6 +1,7 @@
 package com.aryan.reader.epubreader
 
 import com.aryan.reader.shared.ReaderLocator
+import com.aryan.reader.shared.ui.DebugMarketingThemeState
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -41,5 +42,28 @@ class ChapterWebViewHighlightJsonTest {
         assertEquals(120, locator.getInt("startOffset"))
         assertEquals(145, locator.getInt("endOffset"))
         assertEquals("synced desktop text", locator.getString("textQuote"))
+    }
+
+    @Test
+    fun `marketing override replaces webview color css but keeps stored argb`() {
+        val storedArgb = 0xFFFBC02D.toInt()
+        val highlight = UserHighlight(
+            id = "highlight-1",
+            cfi = "desktop:6:120:145",
+            text = "stored yellow highlight",
+            color = HighlightColor.YELLOW,
+            chapterIndex = 6,
+            colorArgb = storedArgb,
+        )
+
+        DebugMarketingThemeState.setEnabled(true)
+        try {
+            val obj = JSONArray(highlightsJsonForWebView(listOf(highlight))).getJSONObject(0)
+            assertEquals(storedArgb, obj.getInt("colorArgb"))
+            assertEquals("rgba(216,255,62,0.4)", obj.getString("colorCss"))
+            assertEquals("rgba(216,255,62,0.4)", obj.getString("fillCss"))
+        } finally {
+            DebugMarketingThemeState.setEnabled(false)
+        }
     }
 }

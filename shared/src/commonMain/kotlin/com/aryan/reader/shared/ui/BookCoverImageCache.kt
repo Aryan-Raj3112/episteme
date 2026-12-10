@@ -6,17 +6,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import com.aryan.reader.shared.LIBRARY_COVER_LOG_TAG
 import com.aryan.reader.shared.reader.writeSharedReaderDiagnostic
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
-/**
- * Longest edge a decoded cover is kept at. Covers render inside ~100-160dp
- * library cells, so decoding the 1200px source at full size only burns memory.
- */
-internal const val BookCoverMaxDimensionPx = 512
+/** Safety cap for a single displayed cover. Views larger than this are downscaled. */
+internal const val BookCoverMaxDecodeDimensionPx = 2048
 
 /** Roughly two screens of a dense grid. */
 internal const val BookCoverMaxEntries = 160
+
+/** Decoded cover budget. At 480x720 a slot is ~1.4MB, so this holds a useful working set. */
+internal const val BookCoverCacheBudgetBytes = 64L * 1024L * 1024L
+
+/**
+ * Decode requests are bucketed to this edge. Cells move within a few pixels as a layout settles;
+ * keying on every exact pixel would decode and store the same cover repeatedly.
+ */
+internal const val BookCoverSizeBucketPx = 64
 
 /**
  * Decoding is CPU+IO bound; more slots than this just trades memory for latency.
@@ -33,8 +44,51 @@ private const val BookCoverMaxConcurrentDecodes = 2
  */
 internal expect fun bookCoverFileStamp(path: String): String?
 
-/** Decodes [path] and downscales it to fit [maxDimension] on its longest edge. */
-internal expect fun decodeBookCoverBitmap(path: String, maxDimension: Int): ImageBitmap?
+/**
+ * Decodes [path] into a bitmap that at least covers [targetWidthPx] x [targetHeightPx],
+ * without upscaling past the source and without decoding the full original when a
+ * sampled decode can satisfy the request.
+ */
+internal expect fun decodeBookCoverBitmap(
+    path: String,
+    targetWidthPx: Int,
+    targetHeightPx: Int,
+): ImageBitmap?
+
+/**
+ * The draw size, in physical pixels, a cover should be decoded for.
+ *
+ * The decoder chooses the exact output aspect from the source, so this only needs
+ * to be the view box. Values are rounded up to [BookCoverSizeBucketPx] and capped at
+ * [maxDimensionPx] to keep one very large hero from allocating a full-screen bitmap.
+ */
+internal data class BookCoverDecodeTarget(val widthPx: Int, val heightPx: Int)
+
+internal fun coverDecodeTarget(
+    widthPx: Int,
+    heightPx: Int,
+    maxDimensionPx: Int = BookCoverMaxDecodeDimensionPx,
+): BookCoverDecodeTarget {
+    val safeWidth = when {
+        widthPx > 0 -> widthPx
+        heightPx > 0 -> (heightPx * 2 / 3).coerceAtLeast(1)
+        else -> 512
+    }
+    val safeHeight = when {
+        heightPx > 0 -> heightPx
+        widthPx > 0 -> (widthPx * 3 / 2).coerceAtLeast(1)
+        else -> 512
+    }
+    val cap = maxDimensionPx.coerceAtLeast(BookCoverSizeBucketPx)
+    val scale = min(1f, cap.toFloat() / max(safeWidth, safeHeight).toFloat())
+    return BookCoverDecodeTarget(
+        widthPx = bucket((safeWidth * scale).roundToInt().coerceAtLeast(1)),
+        heightPx = bucket((safeHeight * scale).roundToInt().coerceAtLeast(1)),
+    )
+}
+
+private fun bucket(value: Int): Int =
+    ((value + BookCoverSizeBucketPx - 1) / BookCoverSizeBucketPx) * BookCoverSizeBucketPx
 
 /**
  * In-memory cover cache shared by every platform, so iOS, Android and desktop all
@@ -43,21 +97,27 @@ internal expect fun decodeBookCoverBitmap(path: String, maxDimension: Int): Imag
  * drawn at, re-read when the file on disk changes, and decoded off the
  * composition thread.
  *
- * The table is immutable and swapped wholesale on write, so [peek] is a lock-free
- * read on the composition thread and a decode racing another decode cannot corrupt
- * it. Copy-on-write is affordable because a write only happens on a cache miss,
- * which is immediately preceded by a far more expensive decode.
+ * Entries are keyed by path *and* decode target, because the same 1200px source is
+ * a 44dp thumbnail in one place and a full-width hero in another. The table is
+ * immutable and swapped wholesale on write, so [peek] is a lock-free read on the
+ * composition thread and a decode racing another decode cannot corrupt it.
+ * Copy-on-write is affordable because a write only happens on a cache miss, which
+ * is immediately preceded by a far more expensive decode.
  *
- * Eviction is oldest-insertion-first. Recency is not tracked, because doing so
- * would mean republishing the table on every hit, and [peek] runs on the
- * composition thread; at this size the only cost of the simpler policy is an
- * occasional re-decode.
+ * Eviction is oldest-insertion-first, but bounded by decoded bytes as well as
+ * entries. A byte budget is what actually prevents a tablet grid of large covers
+ * from retaining hundreds of megabytes; an entry count alone cannot.
  */
 internal object BookCoverImageCache {
-    private class Entry(val stamp: String, val bitmap: ImageBitmap)
+    private data class Key(val path: String, val widthPx: Int, val heightPx: Int)
+
+    private class Entry(val stamp: String, val bitmap: ImageBitmap) {
+        val byteCount: Long = bitmap.width.toLong() * bitmap.height.toLong() * 4L
+    }
 
     private val decodeSlots = Semaphore(BookCoverMaxConcurrentDecodes)
-    private var entries by mutableStateOf<Map<String, Entry>>(emptyMap())
+    private val cacheLock = Mutex()
+    private var entries by mutableStateOf<Map<Key, Entry>>(emptyMap())
     private val revisionState = mutableStateOf(0)
 
     /**
@@ -67,9 +127,13 @@ internal object BookCoverImageCache {
     val revision: Int get() = revisionState.value
 
     /** Instant first paint for an already-cached cover. Never blocks on IO. */
-    fun peek(path: String): ImageBitmap? = entries[path]?.bitmap
+    fun peek(path: String, widthPx: Int, heightPx: Int): ImageBitmap? =
+        entries[Key(path, widthPx, heightPx)]?.bitmap
 
-    suspend fun load(path: String): ImageBitmap? {
+    suspend fun load(path: String, widthPx: Int, heightPx: Int): ImageBitmap? {
+        val targetWidth = widthPx.coerceAtLeast(1)
+        val targetHeight = heightPx.coerceAtLeast(1)
+        val key = Key(path, targetWidth, targetHeight)
         val stamp = bookCoverFileStamp(path)
         if (stamp == null) {
             // The renderer was handed a path with no file behind it. Either the
@@ -80,7 +144,7 @@ internal object BookCoverImageCache {
             )
             return null
         }
-        val cached = entries[path]
+        val cached = entries[key]
         if (cached != null) {
             // Cache hits are the steady state and repeat on every recomposition of
             // every visible cell, so only the interesting outcomes are logged.
@@ -90,37 +154,55 @@ internal object BookCoverImageCache {
                 "cache.load.stale path=${path.coverLogPath()} cachedStamp=${cached.stamp} diskStamp=$stamp",
             )
         }
-        val bitmap = decodeSlots.withPermit { decodeBookCoverBitmap(path, BookCoverMaxDimensionPx) }
+        val bitmap = decodeSlots.withPermit {
+            decodeBookCoverBitmap(path, targetWidth, targetHeight)
+        }
         if (bitmap == null) {
             writeSharedReaderDiagnostic(
                 LIBRARY_COVER_LOG_TAG,
-                "cache.load.decode-failed path=${path.coverLogPath()} stamp=$stamp",
+                "cache.load.decode-failed path=${path.coverLogPath()} " +
+                    "target=${targetWidth}x$targetHeight stamp=$stamp",
             )
             return null
         }
         writeSharedReaderDiagnostic(
             LIBRARY_COVER_LOG_TAG,
             "cache.load.decoded path=${path.coverLogPath()} " +
-                "size=${bitmap.width}x${bitmap.height} storedStamp=$stamp",
+                "size=${bitmap.width}x${bitmap.height} target=${targetWidth}x$targetHeight storedStamp=$stamp",
         )
-        val current = entries
-        val updated = LinkedHashMap<String, Entry>(current.size + 1)
-        updated.putAll(current)
-        updated.remove(path)
-        updated[path] = Entry(stamp, bitmap)
-        entries = if (updated.size > BookCoverMaxEntries) {
-            updated.entries
-                .drop(updated.size - BookCoverMaxEntries)
-                .associateTo(LinkedHashMap()) { it.key to it.value }
-        } else {
-            updated
+        cacheLock.withLock {
+            val updated = LinkedHashMap<Key, Entry>(entries.size + 1)
+            updated.putAll(entries)
+            updated.remove(key)
+            updated[key] = Entry(stamp, bitmap)
+            entries = evict(updated)
         }
         return bitmap
     }
 
+    private fun evict(updated: LinkedHashMap<Key, Entry>): Map<Key, Entry> {
+        var totalBytes = updated.values.sumOf { it.byteCount }
+        if (updated.size <= BookCoverMaxEntries && totalBytes <= BookCoverCacheBudgetBytes) {
+            return updated
+        }
+        val iterator = updated.entries.iterator()
+        while (
+            iterator.hasNext() &&
+            (updated.size > BookCoverMaxEntries || totalBytes > BookCoverCacheBudgetBytes)
+        ) {
+            // Always keep the entry just decoded: evicting it would make the caller
+            // hold a bitmap that is no longer reusable.
+            if (updated.size == 1) break
+            val removed = iterator.next()
+            totalBytes -= removed.value.byteCount
+            iterator.remove()
+        }
+        return updated
+    }
+
     /**
-     * Drops [path] after its file was rewritten, so the next draw shows the new
-     * bytes.
+     * Drops every size variant of [path] after its file was rewritten, so the next
+     * draw shows the new bytes.
      *
      * The revision only moves when something was actually cached: bulk extraction
      * writes a cover for every imported book, and bumping per write would make
@@ -131,15 +213,19 @@ internal object BookCoverImageCache {
      * again.
      */
     fun invalidate(path: String) {
-        val wasCached = entries.containsKey(path)
+        val wasCached = entries.keys.any { it.path == path }
         if (!wasCached) return
-        entries = entries.filterKeys { it != path }
+        entries = entries.filterKeys { it.path != path }
         revisionState.value = revisionState.value + 1
         writeSharedReaderDiagnostic(
             LIBRARY_COVER_LOG_TAG,
             "cache.invalidate path=${path.coverLogPath()} revision=$revision",
         )
     }
+
+    internal fun cacheEntryCountForTests(): Int = entries.size
+
+    internal fun cacheByteCountForTests(): Long = entries.values.sumOf { it.byteCount }
 
     fun clearForTests() {
         entries = emptyMap()

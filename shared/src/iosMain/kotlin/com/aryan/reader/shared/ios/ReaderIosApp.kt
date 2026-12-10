@@ -142,6 +142,7 @@ import com.aryan.reader.shared.MobileHandoffTtsTarget
 import com.aryan.reader.shared.MobilePdfLifecycleAction
 import com.aryan.reader.shared.mobilePdfLifecycleAction
 import com.aryan.reader.shared.SharedLibrarySnapshot
+import com.aryan.reader.shared.SharedListeningActivity
 import com.aryan.reader.shared.SharedLibrarySnapshotJson
 import com.aryan.reader.shared.SharedSummaryCache
 import com.aryan.reader.shared.withoutTags
@@ -153,6 +154,7 @@ import com.aryan.reader.shared.SharedFolderScannedFile
 import com.aryan.reader.shared.SharedMobileFolderScanResult
 import com.aryan.reader.shared.availableMobileFolderName
 import com.aryan.reader.shared.SharedReaderScreenState
+import com.aryan.reader.shared.sharedNowListeningBarState
 import com.aryan.reader.shared.SharedSettingsAction
 import com.aryan.reader.shared.SharedSettingsDestination
 import com.aryan.reader.shared.SharedSettingsHubInput
@@ -160,13 +162,20 @@ import com.aryan.reader.shared.SharedSettingsPlatform
 import com.aryan.reader.shared.Shelf
 import com.aryan.reader.shared.ShelfType
 import com.aryan.reader.shared.SharedAudiobook
+import com.aryan.reader.shared.SharedAudiobookGroupingMode
 import com.aryan.reader.shared.SharedAudiobookImportMetadata
+import com.aryan.reader.shared.SharedAudiobookProbe
+import com.aryan.reader.shared.SharedAudiobookTagRoleConvention
+import com.aryan.reader.shared.planSharedAudiobookImport
+import com.aryan.reader.shared.toSharedAudiobook
 import com.aryan.reader.shared.SharedAudiobookImportRequest
 import com.aryan.reader.shared.SharedAudiobookImportStatus
 import com.aryan.reader.shared.SharedAudiobookFormats
+import com.aryan.reader.shared.effectiveParts
 import com.aryan.reader.shared.sortBooks
 import com.aryan.reader.shared.splitFilesByAudiobookDecodability
 import com.aryan.reader.shared.SharedAudiobookPlaybackRequest
+import com.aryan.reader.shared.toPlaybackRequest
 import com.aryan.reader.shared.SharedAudiobookPlaybackState
 import com.aryan.reader.shared.SharedTtsListenStartPolicy
 import com.aryan.reader.shared.isOverlay
@@ -310,6 +319,7 @@ import com.aryan.reader.shared.ui.SharedAppThemeBottomSheet
 import com.aryan.reader.shared.ui.SharedGoogleFontsBottomSheet
 import com.aryan.reader.shared.ui.SharedGoogleFontsLabels
 import com.aryan.reader.shared.ui.SharedMobileFontsScreen
+import com.aryan.reader.shared.ui.normalizeBookCoverBytesWithSkia
 import com.aryan.reader.shared.ui.SharedMobileFontsStrings
 import com.aryan.reader.shared.ui.SharedMobileLanguageSelectionList
 import com.aryan.reader.shared.ui.SharedMobileTopAppBar
@@ -344,7 +354,6 @@ import com.aryan.reader.shared.ui.SharedMobileLibraryScreen
 import com.aryan.reader.shared.ui.SharedMobileTagSheet
 import com.aryan.reader.shared.ui.SharedMobileUnifiedLibraryScreen
 import com.aryan.reader.shared.ui.SharedMobileUnifiedLibraryActions
-import com.aryan.reader.shared.ui.SharedMobileTtsBookPickerSheet
 import com.aryan.reader.shared.ui.SharedMobileBookCover
 import com.aryan.reader.shared.ui.BookCoverImageCache
 import com.aryan.reader.shared.ui.MobileAppDrawerCapabilities
@@ -844,10 +853,11 @@ class ReaderIosBridge internal constructor(
         )
     }
 
-    internal fun markAudiobookConnected(bookId: String) {
+    internal fun markAudiobookConnected(bookId: String, title: String? = null) {
         audiobookPlaybackSnapshot = audiobookPlaybackSnapshot.copy(
             connected = true,
             bookId = bookId,
+            title = title?.takeIf(String::isNotBlank),
             error = null,
         )
     }
@@ -2145,9 +2155,16 @@ class ReaderIosBridge internal constructor(
         private set
     private var cloudFolderSyncRequestHandler: ((String, String?, Boolean) -> Unit)? = null
     private var cloudFolderBindHandler: ((String, String) -> Unit)? = null
+    private var cloudFolderMaterializationHandler: ((String, String, Long) -> Unit)? = null
     private var cloudFolderConflictResolveHandler: ((String, String, String) -> Unit)? = null
     private var cloudFolderDeleteHandler: ((String, Boolean) -> Unit)? = null
 
+    /**
+     * Arms [cloudFolderSyncEligible] with Android's account + Pro + sync
+     * gates. The app composes every part when it calls this, so Swift only
+     * ever reads one plain boolean and never touches Compose state from the
+     * executor queue.
+     */
     fun armFolderSyncExecution(eligible: Boolean) {
         folderSyncExecutionArmed = eligible
     }
@@ -2173,6 +2190,43 @@ class ReaderIosBridge internal constructor(
         cloudFolderBindHandler?.invoke(rootId, folderName)
     }
 
+    fun setCloudFolderMaterializationHandler(handler: (String, String, Long) -> Unit) {
+        cloudFolderMaterializationHandler = handler
+    }
+
+    /**
+     * Publish this device's materialized folders as `{folderName: rootPath}`.
+     *
+     * Android keeps a mirrored folder in app storage readable with no grant;
+     * iOS must do the same, but folder-book sidecars resolve their root through
+     * the scope registry, which only knows picker bookmarks. Registering these
+     * paths keeps cloud-folder books on the same sidecar path Android uses.
+     */
+    fun publishCloudFolderLocalRoots(json: String) {
+        val paths = parseCloudFolderLocalRoots(json)
+        IosFolderScopeRegistry.replacePlainPaths(paths)
+        paths.values.forEach(IosBackupExclusionPolicy::exclude)
+    }
+
+    private fun parseCloudFolderLocalRoots(json: String): Map<String, String> = runCatching {
+        Json.parseToJsonElement(json).jsonObject.mapNotNull { (name, value) ->
+            val path = value.jsonPrimitive.contentOrNull?.trim().orEmpty()
+            name.trim().takeIf { it.isNotEmpty() && path.isNotEmpty() }?.let { it to path }
+        }.toMap()
+    }.getOrDefault(emptyMap())
+
+    /**
+     * Persist this device's materialization mode for a discovered root.
+     * Android's `recordIncomingCloudFolderChoice` writes the binding *before*
+     * it pulls; without it DOWNLOAD_ALL has no local target and CLOUD_ONLY
+     * keeps re-prompting on every discovery pass. [revision] is the revision
+     * the choice was made against: CLOUD_ONLY acknowledges it immediately
+     * because that mode transfers nothing (Android does the same).
+     */
+    fun requestCloudFolderMaterialization(rootId: String, modeRaw: String, revision: Long) {
+        cloudFolderMaterializationHandler?.invoke(rootId, modeRaw, revision)
+    }
+
     fun setCloudFolderConflictResolveHandler(handler: (String, String, String) -> Unit) {
         cloudFolderConflictResolveHandler = handler
     }
@@ -2185,7 +2239,7 @@ class ReaderIosBridge internal constructor(
         cloudFolderDeleteHandler = handler
     }
 
-    /** deleteEverywhere=true removes the Drive copy account-wide; false detaches this device only. */
+    /** deleteEverywhere=true removes the cloud copy account-wide; false detaches this device only. */
     fun requestCloudFolderDelete(rootId: String, deleteEverywhere: Boolean) {
         cloudFolderDeleteHandler?.invoke(rootId, deleteEverywhere)
     }
@@ -2567,6 +2621,7 @@ private const val IosReaderAutoScrollMinDefaultsKey = "reader_ios_auto_scroll_mi
 private const val IosReaderAutoScrollMaxDefaultsKey = "reader_ios_auto_scroll_max_v1"
 private const val IosReaderAutoScrollSliderDefaultsKey = "reader_ios_auto_scroll_slider_v1"
 private const val IosReaderAutoScrollMusicianDefaultsKey = "reader_ios_auto_scroll_musician_v1"
+private const val IosReaderAutoScrollAdvanceChaptersDefaultsKey = "reader_ios_auto_scroll_advance_chapters_v1"
 private const val IosReaderTtsOverlaySizeDefaultsKey = "reader_ios_tts_overlay_size_v1"
 private const val IosPdfAutoScrollSpeedDefaultsKey = "reader_ios_pdf_auto_scroll_speed_v1"
 private const val IosPdfAutoScrollMinDefaultsKey = "reader_ios_pdf_auto_scroll_min_v1"
@@ -2945,6 +3000,21 @@ private fun persistIosReaderAutoScrollMusicianMode(enabled: Boolean) {
     NSUserDefaults.standardUserDefaults.setBool(enabled, forKey = IosReaderAutoScrollMusicianDefaultsKey)
 }
 
+private fun loadIosReaderAutoScrollAdvanceChapters(): Boolean {
+    val defaults = NSUserDefaults.standardUserDefaults
+    // boolForKey returns false for a missing key, so an explicit nil check is required to keep
+    // the Android default (advance chapters) for existing installs.
+    if (defaults.objectForKey(IosReaderAutoScrollAdvanceChaptersDefaultsKey) == null) return true
+    return defaults.boolForKey(IosReaderAutoScrollAdvanceChaptersDefaultsKey)
+}
+
+private fun persistIosReaderAutoScrollAdvanceChapters(enabled: Boolean) {
+    NSUserDefaults.standardUserDefaults.setBool(
+        enabled,
+        forKey = IosReaderAutoScrollAdvanceChaptersDefaultsKey,
+    )
+}
+
 private fun loadIosReaderTtsOverlaySize(): ReaderTtsOverlaySize =
     resolveReaderTtsOverlaySize(
         NSUserDefaults.standardUserDefaults.stringForKey(IosReaderTtsOverlaySizeDefaultsKey),
@@ -3173,6 +3243,78 @@ private fun String.stableIosImportedFilePath(): String {
         } else {
             canonicalPath
         }
+    }
+}
+
+/**
+ * Copies audio found by a linked-folder scan into app-owned storage.
+ *
+ * Linked folders are book roots: their audio must never become generic
+ * library rows. Staging the bytes under Imports keeps playback working when
+ * the provider scope is not held, and gives repeated scans a stable path to
+ * de-duplicate against.
+ */
+private fun stageIosFolderAudiobooks(
+    folderName: String,
+    files: List<SharedFolderScannedFile>,
+    folderRoot: String,
+    knownSources: Set<String>,
+): List<IosImportedFile> {
+    val importsRoot = iosImportsDirectoryPath() ?: return emptyList()
+    val fileManager = NSFileManager.defaultManager
+    val safeFolder = folderName
+        .replace(Regex("""[^A-Za-z0-9._ -]"""), "_")
+        .trim()
+        .take(80)
+        .ifBlank { "Folder" }
+    return files.mapNotNull { file ->
+        if (!SharedAudiobookFormats.supportsFileName(file.name)) return@mapNotNull null
+        val relative = file.relativePath
+            .split('/')
+            .filter { it.isNotBlank() && it != "." && it != ".." }
+            .joinToString("/")
+        if (relative.isBlank()) return@mapNotNull null
+        val destination = "$importsRoot/FolderAudio/$safeFolder/$relative"
+        if (destination.stableIosImportedFilePath() in knownSources) return@mapNotNull null
+        val source = "$folderRoot/$relative"
+        if (!fileManager.fileExistsAtPath(source)) return@mapNotNull null
+        val parent = destination.substringBeforeLast('/', missingDelimiterValue = "")
+        if (parent.isNotBlank()) {
+            fileManager.createDirectoryAtPath(
+                path = parent,
+                withIntermediateDirectories = true,
+                attributes = null,
+                error = null,
+            )
+        }
+        if (fileManager.fileExistsAtPath(destination)) {
+            val currentSize = (fileManager.attributesOfItemAtPath(destination, error = null)
+                ?.get(NSFileSize) as? NSNumber)?.longLongValue
+            if (file.size <= 0L || currentSize == file.size) {
+                return@mapNotNull IosImportedFile(
+                    name = file.name,
+                    path = destination,
+                    sourceFolder = folderName,
+                    contentId = "folder-audio:${folderName.normalizedId()}:$relative",
+                    relativePath = relative,
+                    fileSize = file.size,
+                    lastModifiedTimestamp = file.lastModified,
+                )
+            }
+            fileManager.removeItemAtPath(destination, error = null)
+        }
+        if (!fileManager.copyItemAtPath(source, toPath = destination, error = null)) {
+            return@mapNotNull null
+        }
+        IosImportedFile(
+            name = file.name,
+            path = destination,
+            sourceFolder = folderName,
+            contentId = "folder-audio:${folderName.normalizedId()}:$relative",
+            relativePath = relative,
+            fileSize = file.size,
+            lastModifiedTimestamp = file.lastModified,
+        )
     }
 }
 
@@ -3983,6 +4125,14 @@ private fun ReaderIosApp(
         }
     }
     val audiobookPlaybackSnapshot = bridge.audiobookPlaybackSnapshot
+    // What the reader must keep audible and must not talk over. Publisher narration is left out
+    // on purpose: in this route the reader is the narration's own host, and its chrome already
+    // shows that session, so counting it here would put two bars on the same screen.
+    val nowListening = sharedNowListeningBarState(
+        audiobook = audiobookPlaybackSnapshot,
+        listenTts = ttsListenController.nowListeningSnapshot(),
+        narration = null,
+    )
     var lastAudiobookPersistAt by remember { mutableStateOf(0L) }
     LaunchedEffect(audiobookPlaybackSnapshot) {
         val snapshot = audiobookPlaybackSnapshot
@@ -4129,6 +4279,10 @@ private fun ReaderIosApp(
     val appReduceMotion = rememberReaderMotionPolicy().reduceMotion
     var settingsDestination by remember { mutableStateOf(SharedSettingsDestination.ROOT) }
     var pendingCloudSyncSetup by remember { mutableStateOf(false) }
+    // Folder sync keeps its own surface even though it shares the CloudKit
+    // backend: the library-sync setup effect must not open a folder screen
+    // that cannot transfer yet, and folder setup must not toggle library sync.
+    var pendingFolderSyncSetup by remember { mutableStateOf(false) }
     var languageReturnScreen by remember { mutableStateOf<IosUtilityScreen?>(null) }
     var settingsQuery by remember { mutableStateOf("") }
     // Cloud-folder sync (P0 #4). Executor state (roots/bindings/progress/
@@ -4143,6 +4297,15 @@ private fun ReaderIosApp(
     }
     var cloudFolderIncomingPrompt by remember { mutableStateOf<CloudFolderIncomingFolderPrompt?>(null) }
     var pendingFolderBindPrompt by remember { mutableStateOf<CloudFolderIncomingFolderPrompt?>(null) }
+    // Folder sync rides the same CloudKit backend as library sync, so its
+    // only setup gate is the Pro entitlement: there is no second identity to
+    // link and no Drive grant to collect.
+    fun folderSyncSetupIntent(): CloudSyncSetupIntent = resolveCloudSyncSetupIntent(
+        isProUser = state.isProUser,
+        providers = bridge.accountState.providers,
+        hasGoogleDrivePermission = false,
+        requiresGoogle = false,
+    )
 
     fun navigateIosSettingsUp() {
         if (settingsQuery.isNotBlank()) {
@@ -4178,7 +4341,6 @@ private fun ReaderIosApp(
     // Android benchmark (AudiobooksUi): the audiobook player sheet exposes "TTS Voice Settings",
     // which opens the same voice settings as the reader but with Listen's own voice choice.
     var showListenTtsVoiceSettings by remember { mutableStateOf(false) }
-    var showIosTtsBookPicker by remember { mutableStateOf(false) }
     val settingsTts = rememberSharedMobileEpubLocalTts()
     val listenTtsAdapter = remember(ttsListenController) { IosListenLocalTtsAdapter(ttsListenController) }
     var showDictionarySettingsSheet by remember { mutableStateOf(false) }
@@ -4253,6 +4415,7 @@ private fun ReaderIosApp(
     var readerAutoScrollProfile by remember { mutableStateOf(loadIosReaderAutoScrollProfile()) }
     var readerAutoScrollUseSlider by remember { mutableStateOf(loadIosReaderAutoScrollUseSlider()) }
     var readerAutoScrollMusicianMode by remember { mutableStateOf(loadIosReaderAutoScrollMusicianMode()) }
+    var readerAutoScrollAdvanceChapters by remember { mutableStateOf(loadIosReaderAutoScrollAdvanceChapters()) }
     var pdfAutoScrollProfile by remember { mutableStateOf(loadIosPdfAutoScrollProfile()) }
     var pdfAutoScrollMusicianMode by remember {
         mutableStateOf(NSUserDefaults.standardUserDefaults.boolForKey(IosPdfAutoScrollMusicianDefaultsKey))
@@ -5107,7 +5270,7 @@ private fun ReaderIosApp(
         }
     }
 
-    fun importIosAudiobooks(files: List<IosImportedFile>) {
+    fun importIosAudiobooks(files: List<IosImportedFile>, announce: Boolean = true) {
         val split = splitFilesByAudiobookDecodability(
             files.filter { SharedAudiobookFormats.supportsFileName(it.name) },
             IosImportedFile::name,
@@ -5123,38 +5286,23 @@ private fun ReaderIosApp(
         // dropping a second selection before it reaches state.
         val candidates = split.decodable.distinctBy { it.path }
         if (candidates.isEmpty()) return
-        val pending = candidates.withIndex().toMutableList()
+        val pending = candidates.toMutableList()
+        val probes = mutableListOf<SharedAudiobookProbe>()
         val total = candidates.size
-        var addedCount = 0
-        var duplicateCount = 0
-        candidates.forEach { file ->
-            val id = file.contentId.takeIf { it.isNotBlank() }
-                ?: "ios_audio_${file.path.stableIosImportedFilePath().normalizedId()}"
-            audiobookPlayer.extractAudiobookMetadata(
-                filePath = file.path,
-                fallbackTitle = file.name.substringBeforeLast('.').ifBlank { file.name },
-            ) { title, author, album, durationMs ->
-                val result = state.withAudiobookImportedToLibrary(
-                    SharedAudiobookImportRequest(
-                        bookId = id,
-                        filePath = file.path.stableIosImportedFilePath(),
-                        displayName = file.name,
-                        format = file.name.substringAfterLast('.', "").uppercase(),
-                        metadata = SharedAudiobookImportMetadata(
-                            title = title,
-                            author = author,
-                            album = album,
-                            // Android stores narrator metadata independently;
-                            // iOS currently exposes artist/author only, so use
-                            // the same value as the safe narrator fallback.
-                            narrator = author,
-                            durationMs = durationMs,
-                        ),
-                        addedAt = currentTimestamp(),
-                        fileSize = file.fileSize,
-                        isAvailable = NSFileManager.defaultManager.fileExistsAtPath(file.path),
-                    )
-                )
+        var finished = false
+        fun finishImport() {
+            if (finished) return
+            finished = true
+            val plan = planSharedAudiobookImport(
+                probes = probes.toList(),
+                mode = SharedAudiobookGroupingMode.AUTO,
+                roleConvention = SharedAudiobookTagRoleConvention.STANDARD,
+            )
+            var addedCount = 0
+            var duplicateCount = 0
+            plan.books.forEach { planned ->
+                val audiobook = planned.toSharedAudiobook(addedAt = currentTimestamp())
+                val result = state.withAudiobookImportedToLibrary(audiobook)
                 state = result.state
                 when (result.status) {
                     SharedAudiobookImportStatus.ADDED -> addedCount += 1
@@ -5162,22 +5310,53 @@ private fun ReaderIosApp(
                     SharedAudiobookImportStatus.INVALID,
                     SharedAudiobookImportStatus.FAILED -> Unit
                 }
-                pending.removeAll { it.value.path == file.path }
-                if (pending.isEmpty()) {
-                    selectMainPage(SharedMobileMainDestination.LIBRARY)
-                    showMessage(
-                        when {
-                            addedCount > 0 -> if (addedCount == 1) "Added 1 audiobook" else "Added $addedCount audiobooks"
-                            duplicateCount > 0 -> if (duplicateCount == 1) {
-                                "This audiobook is already in the library"
-                            } else {
-                                "$duplicateCount audiobooks are already in the library"
-                            }
-                            total == 1 -> "Could not import the selected audiobook"
-                            else -> "Could not import the selected audiobooks"
+            }
+            if (announce) {
+                selectMainPage(SharedMobileMainDestination.LIBRARY)
+                showMessage(
+                    when {
+                        addedCount > 0 -> if (addedCount == 1) {
+                            "Added 1 audiobook to Listen"
+                        } else {
+                            "Added $addedCount audiobooks to Listen"
                         }
-                    )
-                }
+                        duplicateCount > 0 -> if (duplicateCount == 1) {
+                            "This audiobook is already in Listen"
+                        } else {
+                            "$duplicateCount audiobooks are already in Listen"
+                        }
+                        total == 1 -> "Could not import the selected audiobook"
+                        else -> "Could not import the selected audiobooks"
+                    }
+                )
+            }
+        }
+        candidates.forEach { file ->
+            val stablePath = file.path.stableIosImportedFilePath()
+            audiobookPlayer.extractAudiobookMetadata(
+                filePath = file.path,
+                fallbackTitle = file.name.substringBeforeLast('.').ifBlank { file.name },
+            ) { title, author, album, durationMs ->
+                probes += SharedAudiobookProbe(
+                    sourceUri = stablePath,
+                    displayName = file.name,
+                    folderPath = stablePath.substringBeforeLast('/', ""),
+                    relativePath = file.name,
+                    sizeBytes = file.fileSize,
+                    title = title,
+                    album = album,
+                    artist = author,
+                    albumArtist = author,
+                    composer = null,
+                    trackNumber = Regex("""(?i)(?:part|teil|chapter|kapitel|track)\s*0*(\d{1,4})""")
+                        .find(file.name.substringBeforeLast('.'))
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.toIntOrNull(),
+                    durationMs = durationMs,
+                )
+                pending.removeAll { it.path == file.path }
+                if (pending.isEmpty()) finishImport()
             }
         }
     }
@@ -5275,6 +5454,27 @@ private fun ReaderIosApp(
     }
 
     /**
+     * Resume a folder-sync open that was interrupted by the Pro paywall.
+     * Android's folder settings are usable as soon as the account and Pro
+     * entitlement exist; folder transfers still need library sync turned on,
+     * which the folder screen states plainly, so this must not flip the
+     * library toggle the way [pendingCloudSyncSetup] does.
+     */
+    LaunchedEffect(pendingFolderSyncSetup, state.isProUser) {
+        if (!pendingFolderSyncSetup) return@LaunchedEffect
+        if (folderSyncSetupIntent() != CloudSyncSetupIntent.READY) return@LaunchedEffect
+        pendingFolderSyncSetup = false
+        refreshIosCloudFolderSyncState()
+        utilityScreen = IosUtilityScreen.FOLDER_SYNC
+        showMessage(
+            stringResolver.string(
+                "account_icloud_folder_ready",
+                "Folder sync is available.",
+            )
+        )
+    }
+
+    /**
      * Android parity (MainViewModel.setCloudFolderSyncSelection): persist the
      * normalized selection, then queue a durable folder pass when sync is
      * enabled so the persisted policy is observed even if the process dies
@@ -5286,6 +5486,16 @@ private fun ReaderIosApp(
         val normalized = selection.normalized()
         IosCloudFolderSyncPrefs.saveSelection(accountId, normalized)
         cloudFolderSelection = normalized
+        // A selection must never be a no-op: re-register each local folder's
+        // logical root before scheduling (Android registerLocalCloudFolders
+        // inside setCloudFolderSyncSelection), so a root row lost to an
+        // earlier "Delete from iCloud" is restored from the persisted folder.
+        state.syncedFolders
+            .filterNot { it.isCloudPlaceholder }
+            .mapNotNull { folder ->
+                folder.cloudRootId?.trim()?.takeIf { it.isNotBlank() }?.let { it to folder.name }
+            }
+            .forEach { (rootId, name) -> bridge.requestCloudFolderBind(rootId, name) }
         if (state.isSyncEnabled) {
             bridge.requestCloudFolderSync("sync", null, true)
         }
@@ -5316,6 +5526,14 @@ private fun ReaderIosApp(
         ).also { IosCloudFolderSyncPrefs.saveSelection(accountId, it) }
         IosCloudFolderSyncPrefs.dismissIncomingPrompt(accountId, prompt.rootId, prompt.root.manifestRevision)
         cloudFolderIncomingPrompt = null
+        // The decision is a binding, not just a preference (Android saves the
+        // binding before pulling): CLOUD_ONLY never materializes and
+        // DOWNLOAD_ALL downloads into this account's app storage.
+        bridge.requestCloudFolderMaterialization(
+            prompt.rootId,
+            choice.materializationMode.name,
+            prompt.root.manifestRevision,
+        )
         if (shouldPullAfterIncomingChoice(choice, state.isSyncEnabled)) {
             bridge.requestCloudFolderSync("pull", prompt.rootId, true)
         }
@@ -5380,17 +5598,30 @@ private fun ReaderIosApp(
     }
 
     /**
-     * Delete a synced folder from Drive account-wide, mirroring Android's
+     * Delete a synced folder account-wide, mirroring Android's
      * `deleteCloudFolderFromDrive`: the executor publishes a tombstone so
-     * other devices observe the deletion.
+     * other devices observe the deletion. Storage is the CloudKit folder
+     * zone here, not Drive.
      */
-    fun deleteIosCloudFolderFromDrive(rootId: String) {
+    fun deleteIosCloudFolderEverywhere(rootId: String) {
         val normalized = rootId.trim().takeIf { it.isNotBlank() } ?: return
         bridge.requestCloudFolderDelete(normalized, true)
         refreshIosCloudFolderSyncState()
     }
 
+    /**
+     * Open the folder surface. The Pro entitlement is the only setup gate
+     * (Android's is identical for folders), so a non-Pro account goes to the
+     * account screen first instead of opening a screen that cannot transfer.
+     */
     fun openIosFolderSync() {
+        if (folderSyncSetupIntent() != CloudSyncSetupIntent.READY) {
+            pendingFolderSyncSetup = true
+            pendingCloudSyncSetup = false
+            utilityScreen = IosUtilityScreen.ACCOUNT
+            return
+        }
+        pendingFolderSyncSetup = false
         refreshIosCloudFolderSyncState()
         utilityScreen = IosUtilityScreen.FOLDER_SYNC
     }
@@ -5405,9 +5636,10 @@ private fun ReaderIosApp(
         if (!bridge.appLifecycleState.isActive) return@LaunchedEffect
         refreshIosCloudFolderSyncState()
         requestCloudSyncIfEligible()
-        // Drive folder mirror is not ported to CloudKit; only run its pull
-        // when that backend is exposed (it also needs the hidden Google auth).
-        if (IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC) {
+        // Folder sync has its own surface and gate, so it runs only when that
+        // gate is armed (account + Pro + sync on, composed in the arm effect
+        // above). The executor re-checks the same gate before every pass.
+        if (bridge.cloudFolderSyncEligible()) {
             bridge.requestCloudFolderSync("pull", null, false)
         }
     }
@@ -5434,13 +5666,23 @@ private fun ReaderIosApp(
     }
 
     // Arm the executor's second-line eligibility gate (account + Pro + sync),
-    // mirroring Android's in-worker re-gate before every run. The Drive folder
-    // executor stays unarmed while that backend is hidden (CloudKit port N/A).
-    LaunchedEffect(iosAccountId, state.isProUser, state.isSyncEnabled) {
-        bridge.armFolderSyncExecution(
-            IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC &&
-                iosAccountId != null && state.isProUser && state.isSyncEnabled,
-        )
+    // mirroring Android's in-worker re-gate before every run. Everything is
+    // composed here, on the main thread, so the executor only ever reads one
+    // plain boolean; the iCloud account itself is checked by Swift before the
+    // first CloudKit call.
+    LaunchedEffect(
+        iosAccountId,
+        state.isProUser,
+        state.isSyncEnabled,
+    ) {
+        val armed = IosFeatureGating.SHOW_FOLDER_SYNC &&
+            iosAccountId != null && state.isProUser && state.isSyncEnabled
+        bridge.armFolderSyncExecution(armed)
+        // Arming is itself a reason to sync (Android enqueues a pull when the
+        // toggle flips or the account re-enters scope).
+        // The foreground effect covers later resumes; this covers the moment
+        // the gates first open, including a cold start that begins armed.
+        if (armed) bridge.requestCloudFolderSync("pull", null, false)
     }
 
     // Publish the per-folder scan watermarks so `bridge` can decide whether a
@@ -5455,12 +5697,17 @@ private fun ReaderIosApp(
     }
     // Register every local folder as a logical root + LOCAL_MIRROR binding
     // (Android `registerLocalCloudFolders` parity). Registration is not
-    // selection: unselected roots stay inert until the user opts in.
-    LaunchedEffect(state.syncedFolders, iosAccountId, state.isProUser) {
-        if (!IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC) return@LaunchedEffect
-        if (iosAccountId == null || !state.isProUser) return@LaunchedEffect
+    // selection: unselected roots stay inert until the user opts in, so like
+    // Android it only needs a signed-in account - the Pro and sync gates
+    // guard every transfer, not the local bookkeeping.
+    LaunchedEffect(
+        state.syncedFolders,
+        iosAccountId,
+    ) {
+        if (!IosFeatureGating.SHOW_FOLDER_SYNC) return@LaunchedEffect
+        if (iosAccountId == null) return@LaunchedEffect
         state.syncedFolders
-            .filterNot { it.isCloudPlaceholder }
+            .filterNot { it.isAppManaged || it.isCloudPlaceholder }
             .mapNotNull { folder ->
                 folder.cloudRootId?.trim()?.takeIf { it.isNotBlank() }?.let { it to folder.name }
             }
@@ -5478,11 +5725,10 @@ private fun ReaderIosApp(
             action()
             closeDrawer()
         }
-        // Intentional temporary iOS scope (IosFeatureGating): Google sign-in,
-        // cloud sync, credits purchase, and cloud TTS are hidden from the UI
-        // while their logic/data stays intact for later. Only Apple sign-in
-        // and Pro purchase remain visible for now. Flip the gating flags back
-        // to restore the hidden options.
+        // Intentional temporary iOS scope (IosFeatureGating): Google sign-in
+        // is hidden while its logic stays intact for later. CloudKit library
+        // and folder sync, credits purchase, and cloud TTS stay visible. Flip
+        // the gating flags back to restore the hidden options.
         SharedMobileAppDrawerContent(
             account = MobileAccountPresentation(
                 currentUser = state.currentUser,
@@ -5531,10 +5777,10 @@ private fun ReaderIosApp(
             drawerCapabilities = capabilities,
             topInset = topInset,
             modifier = modifier,
-            // Library sync (CloudKit) is visible; the Drive folder row stays
-            // hidden until that backend is ported (IosFeatureGating).
+            // Library and folder sync both run on CloudKit and are visible
+            // (IosFeatureGating).
             showSyncControls = IosFeatureGating.SHOW_CLOUD_SYNC,
-            showFolderSyncControls = IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC,
+            showFolderSyncControls = IosFeatureGating.SHOW_FOLDER_SYNC,
             // Wallet balance badge next to Pro status.
             showCreditsBalance = IosFeatureGating.SHOW_WALLET_TOPUP,
             isSyncEnabled = state.isSyncEnabled,
@@ -6099,6 +6345,28 @@ private fun ReaderIosApp(
                 state = state.copy(isRefreshing = bridge.pendingFolderScans.isNotEmpty())
                 return@LaunchedEffect
             }
+            // A linked folder may be a book root that also contains audio.
+            // Stage those bytes in app-owned storage and add them to Listen,
+            // never to rawLibraryBooks. Android's FolderSyncWorker takes the
+            // same branch before its generic book sync.
+            val knownAudiobookSources = state.audiobooks
+                .asSequence()
+                .flatMap { it.effectiveParts.asSequence() }
+                .mapNotNull { it.sourceUri }
+                .toSet()
+            val folderAudiobooks = withContext(Dispatchers.Default) {
+                withIosFolderScope(scan.folderName) { root ->
+                    stageIosFolderAudiobooks(
+                        folderName = scan.folderName,
+                        files = scan.files,
+                        folderRoot = root,
+                        knownSources = knownAudiobookSources,
+                    )
+                }.orEmpty()
+            }
+            if (folderAudiobooks.isNotEmpty()) {
+                importIosAudiobooks(folderAudiobooks, announce = false)
+            }
             // Books indexed before in-place reads still point at the managed
             // copy. Re-point them at a provider ref so the next reconciliation
             // does not see every book as a new file and re-add it. Without
@@ -6113,7 +6381,18 @@ private fun ReaderIosApp(
                     uriString = "ios-local-folder://${scan.folderName.normalizedId()}",
                     name = scan.folderName,
                     lastScanTime = 0L,
-                    cloudRootId = newIosCloudRootId(),
+                    // A folder that already belongs to a cloud root must adopt
+                    // that root id instead of minting one, or the same content
+                    // would publish twice under two roots (Android binds the
+                    // prompt's rootId to the SAF tree and mints nothing):
+                    // - a folder picked to satisfy a BIND_LOCAL_FOLDER prompt;
+                    // - a folder the cloud executor just materialized
+                    //   (`cloud_mirror` scan detail feeds these rows).
+                    cloudRootId = pendingFolderBindPrompt?.rootId
+                        ?: bridge.cloudFolderRootsState
+                            .firstOrNull { it.name == scan.folderName }
+                            ?.rootId
+                        ?: newIosCloudRootId(),
                 )
             // Sidecars carry reading position, highlights and edited metadata
             // for folder books, so they survive a rescan, a device change and a
@@ -6300,16 +6579,19 @@ private fun ReaderIosApp(
             )
             // PDF cover/metadata extraction rasterizes a page through PDFium; keep it off the
             // UI thread and serialized with the shared reader pipeline (Android parity).
-            val presentation = withContext(Dispatchers.Default) {
-                if (book.type == FileType.PDF) {
+            val (presentation, coverPath) = withContext(Dispatchers.Default) {
+                val extracted = if (book.type == FileType.PDF) {
                     IosPdfiumRuntime.mutex.withLock { extractIosBookPresentation(book) }
                 } else {
                     extractIosBookPresentation(book)
                 }
+                // A comic's first page can be a multi-megabyte scan. Normalizing and
+                // writing it belongs here with extraction, not on the main thread.
+                val path = extracted.coverBytes
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { bytes -> persistIosGeneratedCover(book, bytes) }
+                extracted to path
             }
-            val coverPath = presentation.coverBytes
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { bytes -> persistIosGeneratedCover(book, bytes) }
             IosDiagnosticLogStore.record(
                 LIBRARY_COVER_LOG_TAG,
                 "extract.done id=${book.id} coverBytes=${presentation.coverBytes?.size} " +
@@ -6881,32 +7163,6 @@ private fun ReaderIosApp(
                     trace = { iosTtsListenLog("ttsSettings. $it") },
                 )
             }
-            if (showIosTtsBookPicker) {
-                SharedMobileTtsBookPickerSheet(
-                    books = state.rawLibraryBooks,
-                    onBookSelected = { book ->
-                        showIosTtsBookPicker = false
-                        listeningArbiter.onListenSessionStarting()
-                        ttsListenController.start(
-                            book = book,
-                            policy = SharedTtsListenStartPolicy.RESUME,
-                            chapterIndex = null,
-                            replacements = state.readerTtsReplacementPreferences,
-                        )
-                    },
-                    onDismiss = { showIosTtsBookPicker = false },
-                    coverContent = { book, coverModifier ->
-                        SharedMobileBookCover(
-                            book = book,
-                            selected = false,
-                            pinned = false,
-                            onTogglePinned = {},
-                            modifier = coverModifier,
-                            compact = true,
-                        )
-                    },
-                )
-            }
             activeReaderBook?.let { book ->
                 // Touch-deadness correlation (auto-open after app restart vs
                 // manual open): launchedWith is the book the app restored at
@@ -7214,6 +7470,43 @@ private fun ReaderIosApp(
             // reader screen only states the intent that narration is about to claim the output.
             onMediaOverlayStarting = { listeningArbiter.onMediaOverlayStarting() },
             onMediaOverlayStopped = { mediaOverlayEngine.stop() },
+            nowListening = nowListening,
+            onNowListeningTogglePlayback = {
+                when (nowListening?.activity) {
+                    SharedListeningActivity.IMPORTED_AUDIOBOOK -> audiobookPlayer.togglePlayPause()
+                    SharedListeningActivity.LISTEN_TTS -> ttsListenController.togglePlay()
+                    // Reader-owned narration never reaches here; the reader chrome owns it.
+                    SharedListeningActivity.LISTEN_NARRATION, null -> Unit
+                }
+            },
+            onNowListeningSkipBack = {
+                if (nowListening?.activity == SharedListeningActivity.LISTEN_TTS) {
+                    ttsListenController.previousChapter()
+                }
+            },
+            onNowListeningSkipForward = {
+                if (nowListening?.activity == SharedListeningActivity.LISTEN_TTS) {
+                    ttsListenController.nextChapter()
+                }
+            },
+            onNowListeningSkipChunkBack = {
+                if (nowListening?.activity == SharedListeningActivity.LISTEN_TTS) {
+                    ttsListenController.previousChunk()
+                }
+            },
+            onNowListeningSkipChunkForward = {
+                if (nowListening?.activity == SharedListeningActivity.LISTEN_TTS) {
+                    ttsListenController.nextChunk()
+                }
+            },
+            onNowListeningStop = {
+                when (nowListening?.activity) {
+                    SharedListeningActivity.IMPORTED_AUDIOBOOK -> audiobookPlayer.stop()
+                    SharedListeningActivity.LISTEN_TTS -> ttsListenController.stop()
+                    SharedListeningActivity.LISTEN_NARRATION -> mediaOverlayEngine.stop()
+                    null -> Unit
+                }
+            },
             onReaderTtsSessionChange = {
                                 readerTtsMiniBarState = it
                                 // Android parity (sharedListeningHandoff): reader read-aloud
@@ -7250,6 +7543,11 @@ private fun ReaderIosApp(
                             onAutoScrollMusicianModePreferenceChange = { enabled ->
                                 readerAutoScrollMusicianMode = enabled
                                 persistIosReaderAutoScrollMusicianMode(enabled)
+                            },
+                            initialAutoScrollAdvanceChapters = readerAutoScrollAdvanceChapters,
+                            onAutoScrollAdvanceChaptersPreferenceChange = { enabled ->
+                                readerAutoScrollAdvanceChapters = enabled
+                                persistIosReaderAutoScrollAdvanceChapters(enabled)
                             },
                             initialPageSliderVisible = loadIosEpubPageSliderVisible(book.id),
                             onPageSliderVisibilityPreferenceChange = { visible ->
@@ -8037,7 +8335,6 @@ private fun ReaderIosApp(
                                     // sheet still exposes the dedicated action;
                                     // the host can specialize its scan later.
                                     onAddAudiobookFolder = onImportAudiobookFolder,
-                                    onChooseTtsBook = { showIosTtsBookPicker = true },
                                     onAddFolder = onImportFolder,
                                     onScanFolders = ::refreshFolders,
                                     onSyncFolderMetadata = ::refreshFolders,
@@ -8215,18 +8512,14 @@ private fun ReaderIosApp(
                                     audiobookPlayback = audiobookPlaybackSnapshot,
                                     onPlayAudiobook = { audiobook ->
                                         listeningArbiter.onAudiobookStarting()
+                                        val request = audiobook.toPlaybackRequest()
                                         audiobookPlayer.connect(
-                                            SharedAudiobookPlaybackRequest(
-                                                bookId = audiobook.bookId,
-                                                filePath = audiobook.filePath.resolvedIosImportedFilePath(),
-                                                title = audiobook.title,
-                                                author = audiobook.author,
-                                                narrator = audiobook.narrator,
-                                                album = audiobook.album,
-                                                coverPath = audiobook.coverPath,
-                                                positionMs = sharedAudiobookResumePosition(audiobook.positionMs),
-                                                durationMs = audiobook.durationMs,
-                                                speed = audiobook.playbackSpeed.takeIf { it > 0f } ?: 1f,
+                                            request.copy(
+                                                filePath = request.filePath.resolvedIosImportedFilePath(),
+                                                positionMs = sharedAudiobookResumePosition(request.positionMs),
+                                                parts = request.parts.map { part ->
+                                                    part.copy(filePath = part.filePath.resolvedIosImportedFilePath())
+                                                },
                                             )
                                         )
                                     },
@@ -8348,7 +8641,12 @@ private fun ReaderIosApp(
                         IosUtilityScreen.ACCOUNT -> IosAccountScreen(
                             account = bridge.accountState,
                             onBack = {
+                                // Setup intents are one-shot: leaving the
+                                // account screen abandons the interrupted
+                                // action instead of firing it at the next
+                                // unrelated link.
                                 pendingCloudSyncSetup = false
+                                pendingFolderSyncSetup = false
                                 utilityScreen = null
                             },
                             onAuthenticate = bridge::requestAuthentication,
@@ -8438,7 +8736,7 @@ private fun ReaderIosApp(
                                     syncAvailable = IosFeatureGating.SHOW_CLOUD_SYNC,
                                     cloudSyncSetupIntent = cloudSyncSetupIntent,
                                     // Drive folder mirror is not ported to CloudKit.
-                                    folderSyncAvailable = IosFeatureGating.SHOW_DRIVE_FOLDER_SYNC,
+                                    folderSyncAvailable = IosFeatureGating.SHOW_FOLDER_SYNC,
                                     aiSettingsAvailable = true,
                                     ttsSettingsAvailable = true,
                                     bookCacheMaintenanceAvailable = true,
@@ -8657,7 +8955,8 @@ private fun ReaderIosApp(
                                         // DEBUG_ONLY per IosSettingsParity.kt: hidden unless debug Android,
                                         // so unreachable on iOS — no error toast.
                                         SharedSettingsAction.TEST_PANEL_DETECTION,
-                                        SharedSettingsAction.TEST_SPEECH_BUBBLE_DETECTION -> Unit
+                                        SharedSettingsAction.TEST_SPEECH_BUBBLE_DETECTION,
+                                        SharedSettingsAction.DEBUG_MARKETING_THEME -> Unit
                                         SharedSettingsAction.EXPORT_LOGS -> {
                                             if (!bridge.exportDiagnosticLogs()) {
                                                 showMessage("Unable to export diagnostic logs")
@@ -8966,7 +9265,13 @@ private fun ReaderIosApp(
                                 onIncomingChoice = ::recordIosIncomingCloudFolderChoice,
                                 onDismissIncoming = ::dismissIosIncomingCloudFolderPrompt,
                                 onRemoveFromDevice = ::removeIosCloudFolderFromDevice,
-                                onDeleteFromDrive = ::deleteIosCloudFolderFromDrive,
+                                onDeleteEverywhere = ::deleteIosCloudFolderEverywhere,
+                                onAddFolder = onImportFolder,
+                                onSyncNow = {
+                                    // An explicit pass: same entry point the
+                                    // toggle and foreground pull use.
+                                    bridge.requestCloudFolderSync("sync", null, true)
+                                },
                             )
                         }
                     }
@@ -9782,9 +10087,11 @@ private fun IosAccountScreen(
                     }
                 )
             }
-            // Intentional temporary iOS scope: Google sign-in is hidden from
-            // the UI (auth/linking logic kept for later). Only Apple remains.
-            // To restore: remove this `if` gate.
+            // Intentional temporary iOS scope: no Google identity is offered
+            // here at all (auth/linking logic kept for later); Apple remains
+            // the only way in. Nothing on iOS needs a Google account any
+            // more: library and folder sync both run on CloudKit.
+            // To restore full Google sign-in: remove this `if` gate.
             if (IosFeatureGating.SHOW_GOOGLE_SIGN_IN) {
                 TextButton(onClick = { onAuthenticate("GOOGLE") }) {
                     Text(
@@ -9800,7 +10107,9 @@ private fun IosAccountScreen(
             }
             // Intentional temporary iOS scope: linking copy only makes sense
             // with a second provider visible, so it is hidden with Google.
-            if (IosFeatureGating.SHOW_GOOGLE_SIGN_IN && account.uid != null && account.providers.size == 1) {
+            if (IosFeatureGating.SHOW_GOOGLE_SIGN_IN && account.uid != null &&
+                AccountAuthProvider.GOOGLE !in account.providers
+            ) {
                 Text(
                     readerString(
                         "account_linking_desc",
@@ -9809,6 +10118,7 @@ private fun IosAccountScreen(
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
+
             // Sync status copy follows the active backend: the CloudKit path never
             // mentions Google, the Drive path keeps the benchmark strings.
             if (IosFeatureGating.SHOW_CLOUD_SYNC) {
@@ -11117,17 +11427,18 @@ private fun persistIosGeneratedCover(book: BookItem, bytes: ByteArray): String? 
         attributes = null,
         error = null,
     )
+    val storedBytes = runCatching { normalizeBookCoverBytesWithSkia(bytes) }.getOrNull() ?: bytes
     val extension = when {
-        bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xD8.toByte() &&
-            bytes[2] == 0xFF.toByte() -> "jpg"
-        bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() &&
-            bytes[1] == 0x50.toByte() &&
-            bytes[2] == 0x4E.toByte() &&
-            bytes[3] == 0x47.toByte() -> "png"
-        bytes.size >= 6 && bytes.decodeToString(0, 6) in setOf("GIF87a", "GIF89a") -> "gif"
+        storedBytes.size >= 3 &&
+            storedBytes[0] == 0xFF.toByte() &&
+            storedBytes[1] == 0xD8.toByte() &&
+            storedBytes[2] == 0xFF.toByte() -> "jpg"
+        storedBytes.size >= 8 &&
+            storedBytes[0] == 0x89.toByte() &&
+            storedBytes[1] == 0x50.toByte() &&
+            storedBytes[2] == 0x4E.toByte() &&
+            storedBytes[3] == 0x47.toByte() -> "png"
+        storedBytes.size >= 6 && storedBytes.decodeToString(0, 6) in setOf("GIF87a", "GIF89a") -> "gif"
         else -> "img"
     }
     val outputPath = "$directoryPath/${book.id.normalizedId()}.$extension"
@@ -11135,23 +11446,23 @@ private fun persistIosGeneratedCover(book: BookItem, bytes: ByteArray): String? 
     if (file == null) {
         IosDiagnosticLogStore.record(
             LIBRARY_COVER_LOG_TAG,
-            "persist.open-failed id=${book.id} path=$outputPath bytes=${bytes.size}",
+            "persist.open-failed id=${book.id} path=$outputPath bytes=${storedBytes.size}",
         )
         return null
     }
     val written = try {
-        bytes.usePinned { pinned ->
-            fwrite(pinned.addressOf(0), 1u, bytes.size.toULong(), file)
+        storedBytes.usePinned { pinned ->
+            fwrite(pinned.addressOf(0), 1u, storedBytes.size.toULong(), file)
         }
     } finally {
         fclose(file)
     }
-    val succeeded = outputPath.takeIf { written == bytes.size.toULong() }
+    val succeeded = outputPath.takeIf { written == storedBytes.size.toULong() }
     // The whole point of logging the resolved path: the renderer is later handed
     // whatever this returns, and a mismatch between the two is invisible otherwise.
     IosDiagnosticLogStore.record(
         LIBRARY_COVER_LOG_TAG,
-        "persist.done id=${book.id} path=$outputPath expected=${bytes.size} written=$written " +
+        "persist.done id=${book.id} path=$outputPath expected=${storedBytes.size} written=$written " +
             "exists=${NSFileManager.defaultManager.fileExistsAtPath(outputPath)} ok=${succeeded != null}",
     )
     // Covers are rewritten in place at a stable path, so any decoded bitmap still

@@ -63,7 +63,7 @@ final class CloudFolderStore {
     private let queue = DispatchQueue(label: "com.aryan.reader.cloudfolder.store")
 
     init?(accountId: String) {
-        let digest = CloudFolderDriveProtocol.segment(accountId)
+        let digest = CloudFolderObjectNaming.segment(accountId)
         guard let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
@@ -77,19 +77,40 @@ final class CloudFolderStore {
     // MARK: - low level
 
     private func readDictionary(_ name: String) -> [String: String] {
-        queue.sync {
-            let url = directory.appendingPathComponent(name)
-            guard let data = try? Data(contentsOf: url),
-                  let dict = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
-            return dict
-        }
+        queue.sync { readDictionaryUnlocked(name) }
+    }
+
+    /// Caller must already hold `queue`.
+    private func readDictionaryUnlocked(_ name: String) -> [String: String] {
+        let url = directory.appendingPathComponent(name)
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return dict
+    }
+
+    /// Caller must already hold `queue`.
+    private func writeDictionaryUnlocked(_ name: String, _ dict: [String: String]) {
+        let url = directory.appendingPathComponent(name)
+        guard let data = try? JSONEncoder().encode(dict) else { return }
+        writeAtomically(data, to: url)
     }
 
     private func writeDictionary(_ name: String, _ dict: [String: String]) {
+        queue.sync { writeDictionaryUnlocked(name, dict) }
+    }
+
+    /// Atomic read-modify-write of one dictionary file.
+    ///
+    /// Callers reach the store from two lanes: the serial executor queue and
+    /// the main actor (UI handlers persisting a binding or selection while a
+    /// pass is running). A read outside the lock followed by a locked write
+    /// can drop the other lane's entry, so every dictionary mutation goes
+    /// through here and the read/modify/write happens under one acquisition.
+    private func mutateDictionary(_ name: String, _ mutate: (inout [String: String]) -> Void) {
         queue.sync {
-            let url = directory.appendingPathComponent(name)
-            guard let data = try? JSONEncoder().encode(dict) else { return }
-            writeAtomically(data, to: url)
+            var dict = readDictionaryUnlocked(name)
+            mutate(&dict)
+            writeDictionaryUnlocked(name, dict)
         }
     }
 
@@ -110,7 +131,7 @@ final class CloudFolderStore {
 
     private func manifestURL(_ rootId: String) -> URL {
         directory.appendingPathComponent("manifests", isDirectory: true)
-            .appendingPathComponent("\(CloudFolderDriveProtocol.segment(rootId)).json")
+            .appendingPathComponent("\(CloudFolderObjectNaming.segment(rootId)).json")
     }
 
     // MARK: - manifests (roots + nodes + tombstones)
@@ -160,15 +181,12 @@ final class CloudFolderStore {
     }
 
     func saveBinding(_ binding: CloudFolderDeviceBinding) {
-        var dict = readDictionary("bindings.json")
-        dict[binding.rootId] = CloudFolderSyncCodecKt.encodeCloudFolderDeviceBinding(binding: binding)
-        writeDictionary("bindings.json", dict)
+        let encoded = CloudFolderSyncCodecKt.encodeCloudFolderDeviceBinding(binding: binding)
+        mutateDictionary("bindings.json") { $0[binding.rootId] = encoded }
     }
 
     func removeBinding(rootId: String) {
-        var dict = readDictionary("bindings.json")
-        dict.removeValue(forKey: rootId)
-        writeDictionary("bindings.json", dict)
+        mutateDictionary("bindings.json") { $0.removeValue(forKey: rootId) }
     }
 
     func markBindingError(rootId: String, message: String) {
@@ -187,15 +205,12 @@ final class CloudFolderStore {
     }
 
     func savePendingMaterialization(_ manifest: CloudFolderManifest) {
-        var dict = readDictionary("pending.json")
-        dict[manifest.rootId] = CloudFolderSyncCodecKt.encodeCloudFolderManifest(manifest: manifest)
-        writeDictionary("pending.json", dict)
+        let encoded = CloudFolderSyncCodecKt.encodeCloudFolderManifest(manifest: manifest)
+        mutateDictionary("pending.json") { $0[manifest.rootId] = encoded }
     }
 
     func clearPendingMaterialization(rootId: String) {
-        var dict = readDictionary("pending.json")
-        dict.removeValue(forKey: rootId)
-        writeDictionary("pending.json", dict)
+        mutateDictionary("pending.json") { $0.removeValue(forKey: rootId) }
     }
 
     // MARK: - content outbox
@@ -321,18 +336,23 @@ final class CloudFolderStore {
     }
 
     func saveConflictRecords(rootId: String, records: [CloudFolderConflictRecord]) {
-        var dict = readDictionary("conflicts.json")
-        dict = dict.filter { !$0.key.hasPrefix("\(rootId)/") }
-        for record in records {
-            dict["\(rootId)/\(record.conflictId)"] = CloudFolderSyncCodecKt.encodeCloudFolderConflictRecord(record: record)
+        let prefix = "\(rootId)/"
+        let encoded = records.map {
+            ($0.conflictId, CloudFolderSyncCodecKt.encodeCloudFolderConflictRecord(record: $0))
         }
-        writeDictionary("conflicts.json", dict)
+        mutateDictionary("conflicts.json") { dict in
+            dict = dict.filter { !$0.key.hasPrefix(prefix) }
+            for (conflictId, json) in encoded {
+                dict[prefix + conflictId] = json
+            }
+        }
     }
 
     func clearConflicts(rootId: String) {
-        var dict = readDictionary("conflicts.json")
-        dict = dict.filter { !$0.key.hasPrefix("\(rootId)/") }
-        writeDictionary("conflicts.json", dict)
+        let prefix = "\(rootId)/"
+        mutateDictionary("conflicts.json") { dict in
+            dict = dict.filter { !$0.key.hasPrefix(prefix) }
+        }
     }
 
     // MARK: - progress
@@ -361,7 +381,6 @@ final class CloudFolderStore {
     }
 
     func saveProgress(_ progress: CloudFolderSyncProgress) {
-        var dict = readDictionary("progress.json")
         let row = ProgressRow(
             rootId: progress.rootId,
             phase: CloudFolderSyncSwiftBridgeKt.cloudFolderPhaseName(phase: progress.phase),
@@ -372,16 +391,13 @@ final class CloudFolderStore {
             updatedAt: Double(progress.updatedAt) / 1000,
             errorStatus: progress.errorStatus
         )
-        if let data = try? JSONEncoder().encode(row), let json = String(data: data, encoding: .utf8) {
-            dict[progress.rootId] = json
-            writeDictionary("progress.json", dict)
-        }
+        guard let data = try? JSONEncoder().encode(row),
+              let json = String(data: data, encoding: .utf8) else { return }
+        mutateDictionary("progress.json") { $0[progress.rootId] = json }
     }
 
     func clearProgress(rootId: String) {
-        var dict = readDictionary("progress.json")
-        dict.removeValue(forKey: rootId)
-        writeDictionary("progress.json", dict)
+        mutateDictionary("progress.json") { $0.removeValue(forKey: rootId) }
     }
 
     // MARK: - inventory
@@ -393,11 +409,9 @@ final class CloudFolderStore {
     }
 
     func saveInventory(_ row: InventoryRow) {
-        var dict = readDictionary("inventory.json")
-        if let data = try? JSONEncoder().encode(row), let json = String(data: data, encoding: .utf8) {
-            dict[row.rootId] = json
-            writeDictionary("inventory.json", dict)
-        }
+        guard let data = try? JSONEncoder().encode(row),
+              let json = String(data: data, encoding: .utf8) else { return }
+        mutateDictionary("inventory.json") { $0[row.rootId] = json }
     }
 
     // MARK: - transfer state
@@ -409,8 +423,6 @@ final class CloudFolderStore {
         clearConflicts(rootId: rootId)
         clearPendingMaterialization(rootId: rootId)
         clearProgress(rootId: rootId)
-        var inventory = readDictionary("inventory.json")
-        inventory.removeValue(forKey: rootId)
-        writeDictionary("inventory.json", inventory)
+        mutateDictionary("inventory.json") { $0.removeValue(forKey: rootId) }
     }
 }

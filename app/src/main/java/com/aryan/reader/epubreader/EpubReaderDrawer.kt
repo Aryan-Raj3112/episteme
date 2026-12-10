@@ -101,7 +101,7 @@ fun EpubReaderDrawerSheet(
     currentChapterInPaginatedMode: Int?,
     renderMode: RenderMode,
     onNavigateToChapter: (Int) -> Unit,
-    onNavigateToTocEntry: (EpubTocEntry) -> Unit,
+    onNavigateToTocEntry: (Int, EpubTocEntry) -> Unit,
     onNavigateToImage: (EpubReaderImageReference) -> Unit,
     onDownloadImage: (EpubReaderImageReference) -> Unit,
     onNavigateToBookmark: (Bookmark) -> Unit,
@@ -283,12 +283,15 @@ private fun ChaptersList(
     currentChapterInPaginatedMode: Int?,
     renderMode: RenderMode,
     activeFragmentId: String?,
-    onNavigateToTocEntry: (EpubTocEntry) -> Unit,
+    onNavigateToTocEntry: (Int, EpubTocEntry) -> Unit,
     onNavigateToChapter: (Int) -> Unit
 ) {
+    // Chapters the book marks as unlisted keep their place in the reading order but
+    // belong to no TOC row; leaving them in drew those rows as gaps. The book's own
+    // TOC has already dropped the rows that point at them.
     val effectiveToc = remember(tocEntries, chapters) {
         tocEntries.ifEmpty {
-            chapters.map { EpubTocEntry(it.title, it.absPath, null, it.depth) }
+            chapters.filter { it.isInToc }.map { EpubTocEntry(it.title, it.absPath, null, it.depth) }
         }
     }
 
@@ -320,7 +323,7 @@ private fun ChaptersList(
             if (tocEntries.isEmpty()) {
                 onNavigateToChapter(originalIndex)
             } else {
-                onNavigateToTocEntry(entry)
+                onNavigateToTocEntry(originalIndex, entry)
             }
         },
         labelOf = { it.label },

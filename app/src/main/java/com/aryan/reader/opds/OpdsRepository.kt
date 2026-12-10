@@ -4,19 +4,26 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.aryan.reader.R
+import com.aryan.reader.shared.opds.SharedOpdsAcquisition
 import com.aryan.reader.shared.opds.SharedOpdsCatalogs
 import com.aryan.reader.shared.opds.SharedOpdsDownloadLocation
 import com.aryan.reader.shared.opds.SharedOpdsDownloadLocationCodec
 import com.aryan.reader.shared.opds.SharedOpdsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import timber.log.Timber
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.util.UUID
 import javax.net.ssl.SSLException
+
+internal class OpdsDownloadFailedException(message: String) : Exception(message)
 
 class OpdsRepository(context: Context) : SharedOpdsRepository {
     private val appContext: Context = context.applicationContext
@@ -26,9 +33,12 @@ class OpdsRepository(context: Context) : SharedOpdsRepository {
     companion object {
         private const val KEY_CATALOGS_JSON = "opds_catalogs_json"
         private const val KEY_DOWNLOAD_LOCATION_JSON = "opds_download_location_json"
+        private const val MaxAcquisitionHtmlBytes = 256L * 1024L
+        private const val HtmlSniffBytes = 8L * 1024L
 
         val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .cookieJar(InMemoryCookieJar)
                 .addInterceptor { chain ->
                     val originalRequest = chain.request()
                     val requestWithUserAgent = originalRequest.newBuilder()
@@ -37,6 +47,46 @@ class OpdsRepository(context: Context) : SharedOpdsRepository {
                     chain.proceed(requestWithUserAgent)
                 }
                 .build()
+        }
+
+        /**
+         * Catalog downloads can be two-step: the acquisition URL sets a session
+         * cookie and returns an HTML meta-refresh to a token URL. OkHttp only
+         * applies cookies through a CookieJar, so without this the token request
+         * did not share the session and the intermediate page was saved as EPUB.
+         */
+        private object InMemoryCookieJar : CookieJar {
+            private const val MaxCookiesPerHost = 32
+            private const val MaxCookies = 256
+            private val cookiesByHost = mutableMapOf<String, MutableList<Cookie>>()
+
+            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                if (cookies.isEmpty()) return
+                synchronized(this) {
+                    val hostCookies = cookiesByHost.getOrPut(url.host) { mutableListOf() }
+                    cookies.forEach { cookie ->
+                        hostCookies.removeAll { existing ->
+                            existing.name == cookie.name && existing.path == cookie.path
+                        }
+                        hostCookies.add(cookie)
+                    }
+                    while (hostCookies.size > MaxCookiesPerHost) hostCookies.removeAt(0)
+                    while (cookiesByHost.values.sumOf { it.size } > MaxCookies) {
+                        val oldestHost = cookiesByHost.entries.firstOrNull { it.value.isNotEmpty() } ?: break
+                        oldestHost.value.removeAt(0)
+                        if (oldestHost.value.isEmpty()) cookiesByHost.remove(oldestHost.key)
+                    }
+                }
+            }
+
+            override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                val now = System.currentTimeMillis()
+                return synchronized(this) {
+                    cookiesByHost.values
+                        .flatten()
+                        .filter { it.matches(url) && it.expiresAt > now }
+                }
+            }
         }
 
         /**
@@ -145,6 +195,77 @@ class OpdsRepository(context: Context) : SharedOpdsRepository {
             .authenticator(OpdsAuthenticator(username, password))
             .build()
     }
+
+    /**
+     * Opens [url] and follows catalog HTML interstitials (meta refresh) to the
+     * real acquisition response. Cookies set by the first response are retained
+     * by the shared [CookieJar]; [Referer] mirrors what a browser would send.
+     * Returns a response the caller must close.
+     */
+    fun openAcquisitionResponse(
+        url: String,
+        username: String?,
+        password: String?,
+    ): Response {
+        val client = getAuthenticatedClient(username, password)
+        var currentUrl = url
+        var referer: String? = null
+        var hops = 0
+        while (true) {
+            val request = Request.Builder()
+                .url(currentUrl)
+                .apply { referer?.let { header("Referer", it) } }
+                .build()
+            val response = client.newCall(request).execute()
+            if (!response.isSuccessful) return response
+            if (!response.isHtmlBody()) return response
+
+            val html = response.peekBody(MaxAcquisitionHtmlBytes).string()
+            val refresh = SharedOpdsAcquisition.metaRefreshUrl(html)
+            response.close()
+            if (refresh == null) {
+                throw OpdsDownloadFailedException(
+                    appContext.getString(
+                        R.string.opds_error_download_failed,
+                        "The server returned a web page instead of a book.",
+                    )
+                )
+            }
+            hops += 1
+            val nextUrl = SharedOpdsAcquisition.resolveUrl(currentUrl, refresh)
+                ?: throw OpdsDownloadFailedException(
+                    appContext.getString(
+                        R.string.opds_error_download_failed,
+                        "The download link pointed to an unsupported URL.",
+                    )
+                )
+            if (hops > SharedOpdsAcquisition.MaxMetaRefreshHops) {
+                throw OpdsDownloadFailedException(
+                    appContext.getString(
+                        R.string.opds_error_download_failed,
+                        "Too many download redirects.",
+                    )
+                )
+            }
+            referer = currentUrl
+            currentUrl = nextUrl
+        }
+    }
+
+    private fun Response.isHtmlBody(): Boolean {
+        if (SharedOpdsAcquisition.isHtmlContentType(header("Content-Type"))) return true
+        val contentType = header("Content-Type").orEmpty().lowercase()
+        // A few catalogs label their interstitial application/octet-stream.
+        // Only sniff ambiguous responses; a declared EPUB is returned as-is.
+        if (contentType.isNotEmpty() &&
+            ("epub" in contentType || "pdf" in contentType || "zip" in contentType)
+        ) {
+            return false
+        }
+        val prefix = peekBody(HtmlSniffBytes).string()
+        return SharedOpdsAcquisition.looksLikeHtmlPrefix(prefix)
+    }
+
 
     class OpdsAuthenticator(private val user: String?, private val pass: String?) : okhttp3.Authenticator {
         private var cnonceCount = 0

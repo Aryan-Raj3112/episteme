@@ -13,34 +13,139 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import com.aryan.reader.paginatedreader.SemanticImage
+import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.reader.parseSharedEpubResourceUrl
 import com.aryan.reader.shared.reader.resolveSharedEpubResourceBytes
-import com.aryan.reader.shared.reader.sharedEpubResourceMimeType
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
-@Composable
-fun SharedMobileEpubNativeImage(
-    image: SemanticImage,
-    modifier: Modifier = Modifier
-) {
-    var bitmap by remember(image.path) {
-        mutableStateOf(SharedMobileEpubNativeImageCache.peek(image.path))
-    }
+/**
+ * A small byte-budgeted LRU for decoded reader images. The old cache capped the
+ * entry count only, so a book full of full-resolution images could retain
+ * hundreds of megabytes.
+ */
+private object SharedMobileEpubNativeImageLoader {
+    private const val MaxConcurrentDecodes = 2
 
-    LaunchedEffect(image.path) {
-        if (bitmap == null) {
-            bitmap = withContext(Dispatchers.Default) {
-                SharedMobileEpubNativeImageCache.load(image.path)
-            }
+    private val cache = SharedReaderImageBitmapCache()
+    private val decodePermits = Semaphore(MaxConcurrentDecodes)
+
+    /**
+     * Serializes work for the same path. A reader page can be recomposed (and
+     * re-launched) while its first decode is still running; without this, both
+     * callers read and decode the same bytes and only one result survives.
+     *
+     * Entries are kept for the process lifetime. There is one small mutex per
+     * image path, which is bounded by the number of images a session opens.
+     */
+    private val locksMutex = Mutex()
+    private val pathLocks = mutableMapOf<Int, Mutex>()
+
+    fun peek(path: String, targetDimensionPx: Int): ImageBitmap? =
+        cache.peek(path, targetDimensionPx)
+
+    suspend fun load(path: String, targetDimensionPx: Int): ImageBitmap? {
+        cache.peek(path, targetDimensionPx)?.let { return it }
+        // Hash collisions only serialize unrelated decodes; they can never return
+        // the wrong bitmap because the cache itself is keyed by the full path.
+        val pathLock = pathLocks.forPath(path.hashCode())
+        return pathLock.withLock {
+            // Another caller may have completed the decode while this one waited.
+            cache.peek(path, targetDimensionPx)?.let { return@withLock it }
+            val source = SharedMobileEpubNativeImageSource.from(path) ?: return@withLock null
+            val bitmap = decodePermits.withPermit {
+                val bytes = withContext(Dispatchers.Default) { source.readBytes() }
+                    ?: return@withPermit null
+                withContext(Dispatchers.Default) {
+                    decodeSharedMobileEpubImage(
+                        bytes = bytes,
+                        isSvg = source.isSvg,
+                        targetDimensionPx = targetDimensionPx,
+                    )
+                }
+            } ?: return@withLock null
+            cache.put(path, bitmap, targetDimensionPx)
+            bitmap
         }
     }
 
+    private suspend fun MutableMap<Int, Mutex>.forPath(pathHash: Int): Mutex =
+        locksMutex.withLock { getOrPut(pathHash) { Mutex() } }
+}
+
+internal expect suspend fun decodeSharedMobileEpubImage(
+    bytes: ByteArray,
+    isSvg: Boolean,
+    targetDimensionPx: Int,
+): ImageBitmap?
+
+private class SharedMobileEpubNativeImageSource(
+    val key: String,
+    private val isSvgValue: Boolean,
+    private val readBytesBlock: () -> ByteArray?,
+) {
+    fun readBytes(): ByteArray? = readBytesBlock()
+
+    val isSvg: Boolean
+        get() = isSvgValue
+
+    companion object {
+        @OptIn(ExperimentalEncodingApi::class)
+        fun from(path: String): SharedMobileEpubNativeImageSource? {
+            val reference = parseSharedEpubResourceUrl(path)
+            if (reference != null) {
+                return SharedMobileEpubNativeImageSource(
+                    key = path,
+                    isSvgValue = reference.entryPath.substringBefore('?').substringBefore('#')
+                        .endsWith(".svg", ignoreCase = true),
+                    readBytesBlock = { resolveSharedEpubResourceBytes(path) },
+                )
+            }
+            if (!path.startsWith("data:image/", ignoreCase = true)) return null
+            val comma = path.indexOf(',')
+            if (comma <= 5) return null
+            val metadata = path.substring(5, comma)
+            if (!metadata.contains(";base64", ignoreCase = true)) return null
+            val payload = path.substring(comma + 1)
+            return SharedMobileEpubNativeImageSource(
+                key = path,
+                isSvgValue = metadata.substringBefore(';').equals("image/svg+xml", ignoreCase = true),
+                readBytesBlock = { runCatching { Base64.Default.decode(payload) }.getOrNull() },
+            )
+        }
+    }
+}
+
+@Composable
+fun SharedMobileEpubNativeImage(
+    image: SemanticImage,
+    modifier: Modifier = Modifier,
+    decodeMaxWidthPx: Int = SharedReaderImageMaxDecodeDimensionPx,
+    decodeMaxHeightPx: Int = SharedReaderImageMaxDecodeDimensionPx,
+) {
+    // The cache is keyed by path and uses a byte budget. Figuring out the target
+    // size from the caller's viewport lets the decoder throw away pixels the
+    // reader will never draw instead of allocating the full-resolution bitmap.
+    val targetDimension = remember(decodeMaxWidthPx, decodeMaxHeightPx) {
+        sharedReaderImageDecodeDimension(decodeMaxWidthPx, decodeMaxHeightPx)
+    }
+    var bitmap by remember(image.path, targetDimension) {
+        mutableStateOf(SharedMobileEpubNativeImageLoader.peek(image.path, targetDimension))
+    }
+
+    LaunchedEffect(image.path, targetDimension) {
+        if (bitmap == null) {
+            bitmap = SharedMobileEpubNativeImageLoader.load(image.path, targetDimension)
+        }
+    }
+
+    val eInk = LocalEInkDisplay.current.monochromeContent
     val currentBitmap = bitmap
     val isDecorative = image.altText != null && image.altText.isBlank()
     if (currentBitmap != null) {
@@ -51,7 +156,7 @@ fun SharedMobileEpubNativeImage(
                 ?: if (isDecorative) null else "Image from EPUB",
             modifier = modifier,
             contentScale = image.sharedNativeImageContentScale(),
-            colorFilter = image.sharedNativeImageColorFilter()
+            colorFilter = image.sharedNativeImageColorFilter(eInk)
         )
     } else if (isDecorative) {
         Spacer(modifier = modifier)
@@ -62,87 +167,5 @@ fun SharedMobileEpubNativeImage(
             modifier = modifier,
             style = MaterialTheme.typography.bodySmall
         )
-    }
-}
-
-@OptIn(ExperimentalEncodingApi::class)
-private object SharedMobileEpubNativeImageCache {
-    private const val MaxEntries = 160
-
-    private val mutex = Mutex()
-    private val entries = LinkedHashMap<String, ImageBitmap>()
-
-    fun peek(path: String): ImageBitmap? {
-        val source = SharedMobileEpubNativeImageSource.from(path) ?: return null
-        return runBlocking {
-            mutex.withLock {
-                val bitmap = entries.remove(source.key)
-                if (bitmap != null) {
-                    entries[source.key] = bitmap
-                }
-                bitmap
-            }
-        }
-    }
-
-    suspend fun load(path: String): ImageBitmap? {
-        peek(path)?.let { return it }
-        val source = SharedMobileEpubNativeImageSource.from(path) ?: return null
-        val bytes = source.bytes() ?: return null
-        val bitmap = decodeSharedMobileEpubImage(bytes, source.isSvg) ?: return null
-        runBlocking {
-            mutex.withLock {
-                entries[source.key] = bitmap
-                while (entries.size > MaxEntries) {
-                    val eldestKey = entries.keys.firstOrNull() ?: break
-                    entries.remove(eldestKey)
-                }
-            }
-        }
-        return bitmap
-    }
-
-}
-
-internal expect suspend fun decodeSharedMobileEpubImage(
-    bytes: ByteArray,
-    isSvg: Boolean
-): ImageBitmap?
-
-private class SharedMobileEpubNativeImageSource(
-    val key: String,
-    val mimeType: String?,
-    private val payload: ByteArray?
-) {
-    fun bytes(): ByteArray? = payload
-
-    val isSvg: Boolean
-        get() = mimeType.equals("image/svg+xml", ignoreCase = true) ||
-            key.substringBefore('?').substringBefore('#').endsWith(".svg", ignoreCase = true)
-
-    companion object {
-        @OptIn(ExperimentalEncodingApi::class)
-        fun from(path: String): SharedMobileEpubNativeImageSource? {
-            resolveSharedEpubResourceBytes(path)?.let { bytes ->
-                return SharedMobileEpubNativeImageSource(
-                    key = path,
-                    mimeType = parseSharedEpubResourceUrl(path)
-                        ?.let { reference -> sharedEpubResourceMimeType(reference.entryPath) },
-                    payload = bytes
-                )
-            }
-            if (!path.startsWith("data:image/", ignoreCase = true)) return null
-            val comma = path.indexOf(',')
-            if (comma <= 5) return null
-            val metadata = path.substring(5, comma)
-            val payload = path.substring(comma + 1)
-            if (!metadata.contains(";base64", ignoreCase = true)) return null
-            val bytes = runCatching { Base64.Default.decode(payload) }.getOrNull() ?: return null
-            return SharedMobileEpubNativeImageSource(
-                key = path,
-                mimeType = metadata.substringBefore(';'),
-                payload = bytes
-            )
-        }
     }
 }

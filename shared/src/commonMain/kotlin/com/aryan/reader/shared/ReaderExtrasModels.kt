@@ -723,12 +723,23 @@ enum class ReaderAutoScrollBoundaryAction { NEXT_CHAPTER, STOP }
 fun readerAutoScrollBoundaryAction(
     currentChapterIndex: Int,
     chapterCount: Int,
+    autoAdvanceChapters: Boolean = true,
 ): ReaderAutoScrollBoundaryAction =
-    if (currentChapterIndex in 0 until (chapterCount - 1)) {
+    if (autoAdvanceChapters && currentChapterIndex in 0 until (chapterCount - 1)) {
         ReaderAutoScrollBoundaryAction.NEXT_CHAPTER
     } else {
         ReaderAutoScrollBoundaryAction.STOP
     }
+
+/**
+ * Manual Play is an explicit request to continue reading, so it may cross a
+ * chapter boundary that automatic advance is configured to stop at.
+ */
+fun readerAutoScrollManualStartAdvancesChapter(
+    atChapterEnd: Boolean,
+    currentChapterIndex: Int,
+    chapterCount: Int,
+): Boolean = atChapterEnd && currentChapterIndex in 0 until (chapterCount - 1)
 
 const val ReaderMusicianHoldDurationMillis = 1_000L
 const val ReaderMusicianTapPauseMillis = 600L

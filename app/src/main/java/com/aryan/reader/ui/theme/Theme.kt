@@ -19,6 +19,7 @@
  */
 package com.aryan.reader.ui.theme
 
+import android.content.Context
 import android.content.res.Resources
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -29,9 +30,16 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import com.aryan.reader.shared.EInkFullRefreshDriver
+import com.aryan.reader.shared.SharedEInkTheme
+import com.aryan.reader.shared.rememberEInkDisplayController
+import com.aryan.reader.shared.ui.EInkPanelActions
+import com.aryan.reader.shared.ui.LocalEInkPanelActions
 import com.materialkolor.PaletteStyle
 import androidx.compose.ui.platform.LocalContext
 import com.aryan.reader.shared.ui.withAppFontFamily
@@ -122,6 +130,8 @@ fun AppTheme(
     contrastLevel: Double = 0.0,
     textDimFactor: Float = 1.0f,
     appFontFamily: FontFamily? = null,
+    /** Debug-only exact palette; skips seed generation and text dimming. */
+    forcedColorScheme: ColorScheme? = null,
     content: @Composable () -> Unit
 ) {
     val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -155,8 +165,10 @@ fun AppTheme(
         }
     }
 
-    val finalColorScheme = remember(baseColorScheme, textDimFactor) {
-        if (textDimFactor >= 1.0f) {
+    val finalColorScheme = remember(baseColorScheme, textDimFactor, forcedColorScheme) {
+        if (forcedColorScheme != null) {
+            forcedColorScheme
+        } else if (textDimFactor >= 1.0f) {
             baseColorScheme
         } else {
             baseColorScheme.copy(
@@ -187,11 +199,53 @@ fun AppTheme(
         }
     }
 
-    MaterialTheme(
+    val eInkController = rememberEInkDisplayController()
+    val refreshDriver = remember { AndroidEInkRefreshDriver(context) }
+    // What the driver covers is published on the controller, so a build with a driver
+    // offers the refresh control and a build without one offers nothing.
+    LaunchedEffect(eInkController, refreshDriver) {
+        eInkController.reportFullRefreshAvailability(refreshDriver.isAvailable)
+    }
+    LaunchedEffect(eInkController, eInkController.fullRefreshRequests) {
+        if (eInkController.fullRefreshRequests > 0) refreshDriver.requestFullRefresh()
+    }
+    val panelActions = remember(refreshDriver, eInkController) {
+        EInkPanelActions(
+            onFullRefreshIntervalChange = { pages ->
+                eInkController.update { it.copy(ghostRefreshIntervalPages = pages.coerceAtLeast(0)) }
+            },
+            onFullRefreshNow = { eInkController.requestFullRefresh() },
+        )
+    }
+    SharedEInkTheme(
         colorScheme = finalColorScheme,
-        typography = appFontFamily?.let { AppTypography.withAppFontFamily(it) } ?: AppTypography,
-        content = content
-    )
+        controller = eInkController,
+    ) {
+        CompositionLocalProvider(LocalEInkPanelActions provides panelActions) {
+            MaterialTheme(
+                typography = appFontFamily?.let { AppTypography.withAppFontFamily(it) } ?: AppTypography,
+                content = content
+            )
+        }
+    }
+}
+
+/**
+ * The Android panel driver.
+ *
+ * Android has no public e-ink refresh API: every vendor patches the framework, so the
+ * behaviour is opt-in per device and the app ships none by default. Rather than guess
+ * with reflection across firmware the app has not been tested on — a wrong call here is a
+ * full-screen flash at the wrong moment, or a crash inside a vendor class — this stays a
+ * named seam. A driver for a tested device slots in here and the controls above appear;
+ * until then [isAvailable] is false and nothing is offered.
+ */
+private class AndroidEInkRefreshDriver(
+    @Suppress("UNUSED_PARAMETER") context: Context,
+) : EInkFullRefreshDriver {
+    override val isAvailable: Boolean = false
+
+    override fun requestFullRefresh() = Unit
 }
 
 /**

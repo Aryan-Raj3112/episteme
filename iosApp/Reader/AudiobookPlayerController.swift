@@ -31,6 +31,16 @@ class AudiobookPlayerController {
     private var nowPlayingArtwork: MPMediaItemArtwork?
     private var wasPlayingBeforeInterruption = false
 
+    private struct Part {
+        let url: URL
+        let startMs: Double
+        let durationMs: Double
+    }
+
+    private var parts: [Part] = []
+    private var currentPartIndex = 0
+    private var totalDurationMs: Double = 0
+
     /// Invoked from the main thread on every playback state change (tick,
     /// pause, resume, seek, sleep-timer tick, end or error updates).
     var onPlaybackUpdate: (
@@ -47,35 +57,41 @@ class AudiobookPlayerController {
     /// its matching session snapshot.
     var onPlaybackSessionEnded: (() -> Void)?
 
-    func play(filePath: String, positionMs: Double, speed: Double) {
+    func play(queueJSON: String, positionMs: Double, speed: Double) {
         stopInternal()
-        guard FileManager.default.fileExists(atPath: filePath) else {
+        guard let parsed = parseParts(queueJSON), !parsed.isEmpty else {
             pushUpdate(isPlaying: false, isLoading: false, error: "Could not find this audiobook file")
             return
         }
+        if let missing = parsed.first(where: { !FileManager.default.fileExists(atPath: $0.url.path) }) {
+            pushUpdate(isPlaying: false, isLoading: false, error: "Could not find \(missing.url.lastPathComponent)")
+            return
+        }
+        beginPlayback(parts: parsed, positionMs: positionMs, speed: speed)
+    }
+
+    private func beginPlayback(parts: [Part], positionMs: Double, speed: Double) {
+        self.parts = parts
+        totalDurationMs = parts.last.map { $0.startMs + $0.durationMs } ?? 0
+        let target = max(positionMs, 0)
+        let index = parts.lastIndex(where: { $0.startMs <= target }) ?? 0
+        currentPartIndex = index
+        currentSpeed = Float(speed) > 0 ? Float(speed) : 1
+        nowPlayingTitle = parts[index].url.lastPathComponent
+        nowPlayingSubtitle = nil
+        nowPlayingArtwork = nil
         // setActive/setCategory can block on route negotiation
         // (AVAudioSession_iOS.mm:978); never run them on the main thread.
         DispatchQueue.global(qos: .userInitiated).async {
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.allowAirPlay])
             try? AVAudioSession.sharedInstance().setActive(true)
         }
-        let url = URL(fileURLWithPath: filePath)
-        let item = AVPlayerItem(url: url)
-        let newPlayer = AVPlayer(playerItem: item)
-        player = newPlayer
-        isLoading = true
-        pendingSeekMs = positionMs > 0 ? positionMs : nil
-        currentSpeed = Float(speed) > 0 ? Float(speed) : 1
-        nowPlayingTitle = url.lastPathComponent
-        nowPlayingSubtitle = nil
-        nowPlayingArtwork = nil
         installRemoteCommands()
-        installObservers(for: item)
         installAudioSessionObservers()
-        refreshNowPlayingInfo()
+        startPart(index: index, localSeekMs: target - parts[index].startMs, autoplay: true)
         // Embedded metadata (title/artist/album) replaces the filename once known,
         // matching the library card presentation.
-        extractMetadata(filePath: filePath, fallbackTitle: url.lastPathComponent) { [weak self] title, author, album, _ in
+        extractMetadata(filePath: parts[index].url.path, fallbackTitle: parts[index].url.lastPathComponent) { [weak self] title, author, album, _ in
             self?.nowPlayingTitle = title
             self?.nowPlayingSubtitle = author ?? album
             self?.refreshNowPlayingInfo()
@@ -84,13 +100,44 @@ class AudiobookPlayerController {
         // media notification): publish embedded artwork to Now Playing so the
         // lock screen shows cover art instead of a blank tile. In-app cover
         // rendering already uses SharedMobileAudiobookCover via coverPath.
-        extractNowPlayingArtwork(filePath: filePath)
-        if positionMs > 0 {
-            newPlayer.seek(to: CMTime(seconds: positionMs / 1000.0, preferredTimescale: 1000))
+        extractNowPlayingArtwork(filePath: parts[index].url.path)
+    }
+
+    private func startPart(index: Int, localSeekMs: Double, autoplay: Bool) {
+        guard parts.indices.contains(index) else { return }
+        removePlayerObservers()
+        let part = parts[index]
+        currentPartIndex = index
+        let item = AVPlayerItem(url: part.url)
+        let newPlayer = AVPlayer(playerItem: item)
+        player = newPlayer
+        isLoading = true
+        pendingSeekMs = localSeekMs > 0 ? localSeekMs : nil
+        installObservers(for: item)
+        refreshNowPlayingInfo()
+        if localSeekMs > 0 {
+            newPlayer.seek(to: CMTime(seconds: localSeekMs / 1000.0, preferredTimescale: 1000))
         }
-        newPlayer.rate = Float(speed)
-        newPlayer.play()
-        pushUpdate(isPlaying: true, isLoading: true)
+        if autoplay {
+            newPlayer.rate = Float(currentSpeed)
+            newPlayer.play()
+            pushUpdate(isPlaying: true, isLoading: true)
+        } else {
+            pushUpdate(isPlaying: false, isLoading: false)
+        }
+    }
+
+    private func parseParts(_ raw: String) -> [Part]? {
+        guard let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data),
+              let objects = json as? [[String: Any]]
+        else { return nil }
+        return objects.compactMap { object in
+            guard let path = object["path"] as? String else { return nil }
+            let start = (object["startMs"] as? NSNumber)?.doubleValue ?? 0
+            let duration = (object["durationMs"] as? NSNumber)?.doubleValue ?? 0
+            return Part(url: URL(fileURLWithPath: path), startMs: start, durationMs: duration)
+        }
     }
 
     func pause() {
@@ -112,14 +159,21 @@ class AudiobookPlayerController {
     }
 
     func seek(to positionMs: Double) {
-        guard let player = player else { return }
+        guard let player = player, !parts.isEmpty else { return }
         let position = max(positionMs, 0)
-        if isLoading {
-            pendingSeekMs = position
+        let index = parts.lastIndex(where: { $0.startMs <= position }) ?? 0
+        let local = position - parts[index].startMs
+        let autoplay = player.timeControlStatus == .playing
+        if index != currentPartIndex {
+            startPart(index: index, localSeekMs: local, autoplay: autoplay)
             return
         }
-        player.seek(to: CMTime(seconds: position / 1000.0, preferredTimescale: 1000))
-        pushUpdate(isPlaying: player.timeControlStatus == .playing, isLoading: false)
+        if isLoading {
+            pendingSeekMs = local
+            return
+        }
+        player.seek(to: CMTime(seconds: local / 1000.0, preferredTimescale: 1000))
+        pushUpdate(isPlaying: autoplay, isLoading: false)
     }
 
     func setSpeed(_ speed: Double) {
@@ -200,20 +254,7 @@ class AudiobookPlayerController {
             player?.pause()
             pushUpdate(isPlaying: false, isLoading: false)
         }
-        if let timeObserver = timeObserver {
-            player?.removeTimeObserver(timeObserver)
-        }
-        timeObserver = nil
-        if let endObserver = endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-        }
-        endObserver = nil
-        if let failureObserver = failureObserver {
-            NotificationCenter.default.removeObserver(failureObserver)
-        }
-        failureObserver = nil
-        statusObserver?.invalidate()
-        statusObserver = nil
+        removePlayerObservers()
         if let interruptionObserver = interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
         }
@@ -223,6 +264,9 @@ class AudiobookPlayerController {
         }
         routeChangeObserver = nil
         player = nil
+        parts = []
+        currentPartIndex = 0
+        totalDurationMs = 0
         isLoading = false
         pendingSeekMs = nil
         wasPlayingBeforeInterruption = false
@@ -268,10 +312,8 @@ class AudiobookPlayerController {
         ] {
             command.preferredIntervals = [NSNumber(value: abs(interval))]
             command.addTarget(handler:) { [weak self] _ in
-                guard let self = self, let player = self.player else { return .commandFailed }
-                let current = player.currentTime().seconds
-                let target = max(current + interval, 0)
-                self.seek(to: target * 1000)
+                guard let self = self, self.player != nil else { return .commandFailed }
+                self.seek(to: self.aggregatePositionMs + interval * 1000)
                 return .success
             }
         }
@@ -304,18 +346,35 @@ class AudiobookPlayerController {
         if let subtitle = nowPlayingSubtitle, !subtitle.isEmpty {
             info[MPMediaItemPropertyArtist] = subtitle
         }
-        let durationSeconds = player?.currentItem?.duration.seconds ?? 0
-        if durationSeconds.isFinite && durationSeconds > 0 {
-            info[MPMediaItemPropertyPlaybackDuration] = durationSeconds
+        let durationMs = playbackDurationMs
+        if durationMs > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = Double(durationMs) / 1000.0
         }
-        let elapsedSeconds = player?.currentTime().seconds ?? 0
-        if elapsedSeconds.isFinite && elapsedSeconds >= 0 {
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsedSeconds
+        let elapsedMs = aggregatePositionMs
+        if elapsedMs.isFinite && elapsedMs >= 0 {
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsedMs / 1000.0
         }
         if let artwork = nowPlayingArtwork {
             info[MPMediaItemPropertyArtwork] = artwork
         }
         center.nowPlayingInfo = info
+    }
+
+    private func removePlayerObservers() {
+        if let timeObserver = timeObserver {
+            player?.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        if let endObserver = endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = nil
+        if let failureObserver = failureObserver {
+            NotificationCenter.default.removeObserver(failureObserver)
+        }
+        failureObserver = nil
+        statusObserver?.invalidate()
+        statusObserver = nil
     }
 
     private func installObservers(for item: AVPlayerItem) {
@@ -326,11 +385,14 @@ class AudiobookPlayerController {
             queue: .main
         ) { [weak self] _ in
             guard let self = self else { return }
-            // Android parity (AudiobookPlayback.kt:228-230 persistPosition
-            // completed=true forces position=duration). Push the completed
-            // boundary so Kotlin persists 100% progress; fall back to the
-            // current tick when duration is unknown instead of persisting 0.
-            let duration = self.itemDurationMs
+            let next = self.currentPartIndex + 1
+            if self.parts.indices.contains(next) {
+                self.startPart(index: next, localSeekMs: 0, autoplay: true)
+                return
+            }
+            // Android parity: a finished book publishes the aggregate duration,
+            // so Kotlin persists 100% progress even when the last part is short.
+            let duration = self.playbackDurationMs
             self.isLoading = false
             self.pushUpdate(isPlaying: false, isLoading: false, positionMs: duration > 0 ? duration : nil)
         }
@@ -364,11 +426,18 @@ class AudiobookPlayerController {
         }
     }
 
-    private var itemDurationMs: Int64 {
+    private var playbackDurationMs: Int64 {
+        if totalDurationMs > 0 { return Int64(totalDurationMs) }
         guard let duration = player?.currentItem?.duration,
               duration.isNumeric && !duration.seconds.isNaN && duration.seconds > 0
         else { return 0 }
         return Int64(duration.seconds * 1000)
+    }
+
+    private var aggregatePositionMs: Double {
+        let local = player?.currentTime().seconds ?? 0
+        guard local.isFinite, local >= 0 else { return parts.indices.contains(currentPartIndex) ? parts[currentPartIndex].startMs : 0 }
+        return (parts.indices.contains(currentPartIndex) ? parts[currentPartIndex].startMs : 0) + local * 1000
     }
 
     // AVPlayer does not automatically mirror Android's audio-focus/noisy
@@ -438,10 +507,8 @@ class AudiobookPlayerController {
         positionMs: Int64? = nil,
         error: String? = nil
     ) {
-        let seconds = player?.currentTime().seconds
-        let position = positionMs
-            ?? ((seconds != nil && seconds!.isFinite && seconds! >= 0) ? Int64(seconds! * 1000) : 0)
-        let duration = itemDurationMs
+        let position = positionMs ?? Int64(aggregatePositionMs)
+        let duration = playbackDurationMs
         let speed = currentSpeed
         let sleepRemainingMs = sleepRemainingSeconds > 0 ? sleepRemainingSeconds * 1000 : 0
         refreshNowPlayingInfo()

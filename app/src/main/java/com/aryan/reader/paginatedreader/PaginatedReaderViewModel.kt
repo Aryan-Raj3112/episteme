@@ -33,6 +33,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aryan.reader.epub.EpubBook
 import com.aryan.reader.paginatedreader.data.BookCacheDatabase
+import com.aryan.reader.shared.reader.ReaderTypographyLayer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -145,9 +146,7 @@ class PaginatedReaderViewModel : ViewModel() {
                 allFontFaces = allFontFaces,
                 context = context.applicationContext,
                 mathMLRenderer = mathMLRenderer,
-                userTextAlign = null,
-                paragraphGapMultiplier = paragraphGapMultiplier,
-                userLineHeightMultiplier = 1f,
+                typography = ReaderTypographyLayer(paragraphGapMultiplier = paragraphGapMultiplier),
                 imageSizeMultiplier = 1.0f,
                 verticalMarginMultiplier = 1.0f
             )

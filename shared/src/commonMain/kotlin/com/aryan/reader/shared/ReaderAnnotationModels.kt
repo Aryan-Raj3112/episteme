@@ -2,6 +2,7 @@ package com.aryan.reader.shared
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.aryan.reader.shared.ui.debugMarketingHighlightColorOrNull
 import kotlinx.serialization.SerialName
 
 data class EpubBookmark(
@@ -453,6 +454,7 @@ data class UserHighlight(
             LEGACY_TRANSIENT_BAND_ID_PREFIXES.any(id::startsWith)
 
     fun renderColor(legacyAlpha: Float): Color {
+        debugMarketingHighlightColorOrNull()?.let { return it.copy(alpha = legacyAlpha) }
         val argb = colorArgb ?: return color.color.copy(alpha = legacyAlpha)
         val storedAlpha = (argb ushr 24) and 0xFF
         return Color(argb).let { storedColor ->

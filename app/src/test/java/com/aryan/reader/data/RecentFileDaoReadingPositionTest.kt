@@ -54,8 +54,8 @@ class RecentFileDaoReadingPositionTest {
         assertEquals(42, saved.locatorBlockIndex)
         assertEquals(33, saved.locatorCharOffset)
         assertEquals(58.5f, saved.progressPercentage)
-        assertEquals(9_000L, saved.timestamp)
-        assertEquals(9_000L, saved.lastModifiedTimestamp)
+        assertEquals(1_000L, saved.timestamp)
+        assertEquals(1_000L, saved.lastModifiedTimestamp)
         assertEquals(9_000L, saved.readingPositionModifiedTimestamp)
     }
 
@@ -104,9 +104,8 @@ class RecentFileDaoReadingPositionTest {
         assertEquals("/4/2:99", recovered.lastPositionCfi)
         assertEquals(5, recovered.lastChapterIndex)
         assertEquals(61f, recovered.progressPercentage)
-        // And it is newer than any pre-position row, which is exactly what the
-        // startup merge uses to decide an unsynced position must be uploaded.
-        assertTrue(recovered.lastModifiedTimestamp > 1_000L)
+        // The position clock moves without touching the library's modification clock.
+        assertTrue(recovered.readingPositionModifiedTimestamp > recovered.lastModifiedTimestamp)
     }
 
     @Test
@@ -168,7 +167,7 @@ class RecentFileDaoReadingPositionTest {
     }
 
     @Test
-    fun `recent file summary keeps only description previews while full lookup keeps metadata`() = runTest {
+    fun `recent file summary omits descriptions while full lookup keeps metadata`() = runTest {
         val longDescription = "Summary ".repeat(2_000)
         val longOriginalDescription = "Original ".repeat(2_000)
         dao.insertOrUpdateFile(
@@ -181,8 +180,8 @@ class RecentFileDaoReadingPositionTest {
         val summary = dao.getRecentFiles().first().single()
         val full = dao.getFileByBookId("book-1")!!
 
-        assertEquals(512, summary.description?.length)
-        assertEquals(512, summary.originalDescription?.length)
+        assertNull(summary.description)
+        assertNull(summary.originalDescription)
         assertEquals(longDescription, full.description)
         assertEquals(longOriginalDescription, full.originalDescription)
     }

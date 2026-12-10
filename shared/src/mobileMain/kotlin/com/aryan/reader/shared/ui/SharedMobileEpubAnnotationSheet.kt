@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.CUSTOM_HIGHLIGHT_COLOR_ID_PREFIX
 import com.aryan.reader.shared.HighlightStyle
 import com.aryan.reader.shared.ReaderHighlightPalette
+import com.aryan.reader.shared.readerPaletteSwatchColor
 import com.aryan.reader.shared.UserHighlight
 import com.aryan.reader.shared.generated.resources.Res
 import com.aryan.reader.shared.generated.resources.copy
@@ -207,7 +208,9 @@ fun SharedMobileEpubHighlightColorRow(
         sanitizedPalette.colors.indices.forEach { slot ->
             val slotArgb = sanitizedPalette.argbAt(slot)
             val selected = selectedColorArgb == slotArgb
-            val swatchColor = Color(slotArgb)
+            // A palette slot keeps its identity when hue is gone: the fill is the tone the
+            // page will actually paint, so four slots stay four distinguishable greys.
+            val swatchColor = readerPaletteSwatchColor(Color(slotArgb))
             // Swatches are pure colour, so they were unlabelled: TalkBack announced an unlabelled
             // button and tests had no stable handle to select one by.
             val colorId = sanitizedPalette.colorIdAt(slot)

@@ -129,6 +129,7 @@ import com.aryan.reader.data.RecentFileItem
 import com.aryan.reader.data.AppDatabase
 import com.aryan.reader.data.AudiobookImporter
 import com.aryan.reader.audiobook.AudiobookController
+import com.aryan.reader.audiobook.BookTtsAudiobookController
 import com.aryan.reader.audiobook.ListenOverlayHost
 import com.aryan.reader.shared.ui.readerString
 import com.aryan.reader.shared.AnnotationExportFormat
@@ -154,6 +155,10 @@ import timber.log.Timber
 internal typealias UnifiedLibrarySection = com.aryan.reader.shared.ui.MobileUnifiedLibrarySection
 internal typealias UnifiedLibraryFilter = com.aryan.reader.shared.ui.MobileUnifiedLibraryFilter
 
+/** Home imports accept both reader books and audiobook files; audio lands in Listen. */
+private val UNIFIED_IMPORT_MIME_TYPES: Array<String> =
+    MainViewModel.SUPPORTED_MIME_TYPES + arrayOf("audio/*")
+
 @androidx.annotation.OptIn(UnstableApi::class)
 internal fun shouldAutoStartTtsAudiobook(
     requestedBookId: String?,
@@ -172,6 +177,14 @@ fun UnifiedLibraryScreen(
     viewModel: MainViewModel,
     navController: NavHostController,
     widthSizeClass: WindowWidthSizeClass,
+    /**
+     * The app-scoped controller, when there is one. Passing it in keeps a single poller for the
+     * process and ensures leaving the library does not drop the session the reader is using.
+     * Null falls back to a screen-scoped controller for previews and tests.
+     */
+    audiobookController: AudiobookController? = null,
+    /** The app-wide Listen TTS controller, so a session started from a sheet stays observable. */
+    listenTtsController: BookTtsAudiobookController? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -183,7 +196,13 @@ fun UnifiedLibraryScreen(
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val bookTtsProgress by remember(context) { AppDatabase.getDatabase(context).bookTtsListeningProgressDao().observeAll() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val globalAudiobookController = remember(context) { AudiobookController(context) }
+    // Only build a fallback when no host supplied one; the host's controller must be the only
+    // extra MediaController the library opens, or two pollers disagree for half a second after
+    // every command.
+    val screenAudiobookController = remember(context, audiobookController) {
+        audiobookController ?: AudiobookController(context)
+    }
+    val globalAudiobookController = screenAudiobookController
     val importedPlayback by globalAudiobookController.state.collectAsStateWithLifecycle()
     val ttsPlayback by viewModel.ttsController.ttsState.collectAsStateWithLifecycle()
     // Publisher narration outlives the player sheet by design (ListenOverlayHost
@@ -197,7 +216,12 @@ fun UnifiedLibraryScreen(
     LaunchedEffect(importedAudiobooks.isNotEmpty()) {
         if (importedAudiobooks.isNotEmpty()) globalAudiobookController.connectSession()
     }
-    DisposableEffect(globalAudiobookController) { onDispose(globalAudiobookController::release) }
+    // Only release what this screen created. The app-scoped controller outlives the route.
+    DisposableEffect(screenAudiobookController) {
+        onDispose {
+            if (audiobookController == null) screenAudiobookController.release()
+        }
+    }
     val activeListeningItemId = when {
         ttsPlayback.playbackSource == "AUDIOBOOK_TTS" ->
             ttsPlayback.bookId?.let { "tts-$it" }
@@ -236,9 +260,6 @@ fun UnifiedLibraryScreen(
     var pendingAnnotationExportText by remember { mutableStateOf<String?>(null) }
     var showAnnotationExportFormatDialogFor by remember { mutableStateOf<RecentFileItem?>(null) }
     var showAudiobookAddSheet by rememberSaveable { mutableStateOf(false) }
-    var showTtsBookPicker by rememberSaveable {
-        mutableStateOf(false)
-    }
     var audiobookPlayerItem by remember { mutableStateOf<AudiobookUiItem?>(null) }
     // Shelf CRUD moved here from the retired Library screen: rename, delete, add books,
     // and remove-from-shelf are driven off the ViewModel's shelf dialogs so both the
@@ -296,34 +317,75 @@ fun UnifiedLibraryScreen(
         }
     }
 
-    val filePicker = rememberFilePickerLauncher(viewModel::onFilesSelected)
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let(viewModel::addSyncedFolder)
     }
-    val audiobookPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let {
-            scope.launch {
-                audiobookImporter.import(it)
-                    .onSuccess { imported -> viewModel.showBanner(context.getString(R.string.audiobooks_imported, imported.book.title ?: imported.book.displayName)) }
-                    .onFailure { error -> viewModel.showBanner(error.message ?: context.getString(R.string.audiobooks_import_failed), isError = true) }
+
+    fun importAudiobooks(uris: List<Uri> = emptyList(), folder: Uri? = null) {
+        if (uris.isEmpty() && folder == null) return
+        scope.launch {
+            val results = runCatching {
+                if (folder != null) {
+                    audiobookImporter.importFolder(
+                        treeUri = folder,
+                        roleConvention = com.aryan.reader.shared.SharedAudiobookTagRoleConvention.STANDARD,
+                    )
+                } else {
+                    audiobookImporter.importAll(
+                        uris = uris,
+                        roleConvention = com.aryan.reader.shared.SharedAudiobookTagRoleConvention.STANDARD,
+                    )
+                }
+            }.getOrElse { listOf(Result.failure(it)) }
+            val imported = results.count { it.isSuccess }
+            val failures = results.count { it.isFailure }
+            when {
+                imported > 0 && failures > 0 -> viewModel.showBanner(
+                    context.resources.getQuantityString(
+                        R.plurals.listen_audiobooks_imported_partial,
+                        imported,
+                        imported,
+                        failures,
+                    )
+                )
+                imported > 0 -> viewModel.showBanner(
+                    context.resources.getQuantityString(
+                        R.plurals.listen_audiobooks_imported,
+                        imported,
+                        imported,
+                    )
+                )
+                results.isEmpty() -> viewModel.showBanner(
+                    context.getString(R.string.audiobooks_no_files_found)
+                )
+                else -> {
+                    val error = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+                    val duplicateOnly = results.all { result ->
+                        result.exceptionOrNull()?.message
+                            ?.contains("already in Listen", ignoreCase = true) == true
+                    }
+                    viewModel.showBanner(
+                        message = error?.message?.takeIf(String::isNotBlank)
+                            ?: context.getString(R.string.audiobooks_import_failed),
+                        isError = !duplicateOnly,
+                    )
+                }
             }
         }
     }
+
     val audiobookMultiplePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) scope.launch {
-            val results = audiobookImporter.importAll(uris)
-            val imported = results.count { it.isSuccess }
-            val failed = results.size - imported
-            viewModel.showBanner("Imported $imported audiobook${if (imported == 1) "" else "s"}${if (failed > 0) "; $failed failed" else ""}", isError = imported == 0)
-        }
+        importAudiobooks(uris)
     }
     val audiobookFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        uri?.let { folderUri -> scope.launch {
-            val results = audiobookImporter.importFolder(folderUri)
-            val imported = results.count { it.isSuccess }
-            val failed = results.size - imported
-            viewModel.showBanner("Imported $imported audiobook${if (imported == 1) "" else "s"}${if (failed > 0) "; $failed failed" else ""}", isError = imported == 0)
-        } }
+        uri?.let { importAudiobooks(folder = it) }
+    }
+    val homeImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val audioUris = uris.filter { isAudiobookImportUri(context, it) }
+        val readerUris = uris.filterNot { it in audioUris }
+        if (audioUris.isNotEmpty()) importAudiobooks(audioUris)
+        if (readerUris.isNotEmpty()) viewModel.onFilesSelected(readerUris)
     }
     val saveOriginalLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -628,7 +690,13 @@ fun UnifiedLibraryScreen(
             importDescription = stringResource(R.string.unified_library_import),
             addAudiobookDescription = stringResource(R.string.listen_add),
             newShelfLabel = stringResource(R.string.fab_new_shelf),
-            onImport = { launchDocumentPicker { filePicker.launch(if (uiState.useStrictFileFilter) MainViewModel.SUPPORTED_MIME_TYPES else arrayOf("*/*")) } },
+            onImport = {
+                launchDocumentPicker {
+                    homeImportPicker.launch(
+                        if (uiState.useStrictFileFilter) UNIFIED_IMPORT_MIME_TYPES else arrayOf("*/*")
+                    )
+                }
+            },
             onAddAudiobook = { showAudiobookAddSheet = true },
             onNewShelf = viewModel::showCreateShelfDialog,
             canPullToSync = canPullToSync,
@@ -640,7 +708,7 @@ fun UnifiedLibraryScreen(
                     ?.takeIf { ttsPlayback.playbackSource == "AUDIOBOOK_TTS" }
                     ?.let { id -> uiState.rawLibraryFiles.firstOrNull { it.bookId == id } }
                 val activeImported = importedPlayback.bookId
-                    ?.let { id -> importedAudiobooks.firstOrNull { it.bookId == id } }
+                    ?.let { id -> importedAudiobooks.firstOrNull { it.audiobook.bookId == id } }
                 // Narration continues with no TTS service session, so it gets
                 // the first slot: the other branches are necessarily idle then.
                 val activeOverlayBook = overlayBook
@@ -821,11 +889,7 @@ fun UnifiedLibraryScreen(
                     onAdvancedFiltersClick = { showAdvancedFilters = true },
                     onListViewChange = viewModel::setUnifiedLibraryListView,
                     widthSizeClass = widthSizeClass,
-                    onBookClick = { item ->
-                        if (item.type == FileType.AUDIOBOOK) {
-                            importedAudiobooks.firstOrNull { it.bookId == item.bookId }?.let { audiobookPlayerItem = it.toUiItem() }
-                        } else viewModel.onRecentFileClicked(item)
-                    },
+                    onBookClick = { item -> viewModel.onRecentFileClicked(item) },
                     onBookLongClick = viewModel::onRecentItemLongPress,
                     onContentHitClick = { item, hit, hitQuery ->
                         viewModel.openLibrarySearchHit(item, hit, hitQuery)
@@ -1022,18 +1086,7 @@ fun UnifiedLibraryScreen(
     }
     if (showAudiobookAddSheet) {
         AudiobookAddSheet(
-            onChooseFile = {
-                showAudiobookAddSheet = false
-                launchDocumentPicker {
-                    audiobookPicker.launch(
-                        arrayOf(
-                            "audio/*",
-                            "application/octet-stream"
-                        )
-                    )
-                }
-            },
-            onChooseMultiple = {
+            onChooseFiles = {
                 showAudiobookAddSheet = false
                 launchDocumentPicker {
                     audiobookMultiplePicker.launch(
@@ -1048,42 +1101,8 @@ fun UnifiedLibraryScreen(
                 showAudiobookAddSheet = false
                 launchDocumentPicker { audiobookFolderPicker.launch(null) }
             },
-            onChooseTtsBook = {
-                showAudiobookAddSheet = false
-                showTtsBookPicker = true
-            },
             onDismiss = {
                 showAudiobookAddSheet = false
-            }
-        )
-    }
-    if (showTtsBookPicker) {
-        TtsBookPickerSheet(
-            books = uiState.rawLibraryFiles,
-            onBookSelected = { book ->
-                showTtsBookPicker = false
-
-                val shouldStart =
-                    shouldAutoStartTtsAudiobook(
-                        book.bookId,
-                        ttsPlayback
-                    )
-
-                if (shouldStart) {
-                    viewModel.ttsController.connect()
-                }
-
-                audiobookPlayerItem =
-                    book.toTtsAudiobookUiItem(
-                        bookTtsProgress.firstOrNull {
-                            it.bookId == book.bookId
-                        }
-                    ).copy(
-                        autoStart = shouldStart
-                    )
-            },
-            onDismiss = {
-                showTtsBookPicker = false
             }
         )
     }
@@ -1108,6 +1127,7 @@ fun UnifiedLibraryScreen(
             },
             onDismiss = { audiobookPlayerItem = null },
             getAuthToken = viewModel::getAuthToken,
+            listenTtsController = listenTtsController,
         )
     }
     if (showAdvancedFilters) {
@@ -1420,6 +1440,23 @@ internal fun findContinueReadingBook(books: List<RecentFileItem>): RecentFileIte
     val mapper = SharedProjectionBookItemCache(maxEntries = books.size)
     val picked = mobileUnifiedContinueReadingBook(mapper.map(books)) ?: return null
     return books.firstOrNull { it.bookId == picked.id }
+}
+
+/** Home import routes audio to Listen even when a provider hides the file extension. */
+private fun isAudiobookImportUri(context: android.content.Context, uri: Uri): Boolean {
+    if (context.contentResolver.getType(uri)?.startsWith("audio/") == true) return true
+    val name = runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+    return AudiobookImporter.isSupportedAudiobookFileName(name)
 }
 
 /** Innermost-first system-back priority for the unified library. */

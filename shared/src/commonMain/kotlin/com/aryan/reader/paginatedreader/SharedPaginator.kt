@@ -88,7 +88,10 @@ suspend fun paginateReaderBlocks(
             with(density) { it.style.margin.bottom.toPx() }
         }
         val rawTopMargin = with(density) { block.style.margin.top.toPx() }
-        val effectiveTopMargin = effectiveTopMarginPxForPagination(currentPageContent.isEmpty(), rawTopMargin)
+        // Only a page that follows a break drops the margin; a chapter's first page keeps it so
+        // its opening gap matches the WebView.
+        val startsAfterBreak = currentPageContent.isEmpty() && pageIndex > 0
+        val effectiveTopMargin = effectiveTopMarginPxForPagination(startsAfterBreak, rawTopMargin)
         val spaceBetweenBlocks = collapsedVerticalMarginPxForPagination(previousBottomMargin, effectiveTopMargin)
         val heightForSplitting = remainingHeight - spaceBetweenBlocks
 

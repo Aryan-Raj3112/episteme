@@ -10,6 +10,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.aryan.reader.shared.reader.SharedMediaOverlayAudioRun
+import com.aryan.reader.shared.reader.SharedMediaOverlayClip
+import com.aryan.reader.shared.reader.audioRuns
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -20,24 +23,30 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Collections
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * The Android design decision, on a device: **ExoPlayer is the SMIL sequencer**.
+ * The Android playback design, on a device: **one clipped `MediaItem` per run, and the clip read off
+ * the player's clock**.
  *
- * The alternative is one `MediaItem` per audio file plus a position poll that works out which `par`
- * you are inside, and the claim being tested here is that handing the boundaries to the player is
- * better. That claim is only worth anything if it holds up through the framework — the clip has to
- * actually be clipped, a clip starting mid-file has to start mid-file, `onMediaItemTransition` has to
- * fire in clip order, and a clip's reported duration has to be the *clip's*, because that duration is
- * what the reader's scrubber shows.
+ * The design this replaced made every SMIL `par` its own clipped item, so `onMediaItemTransition`
+ * could be the active-fragment signal — cheaper to reason about, and more expensive to hear. A
+ * playlist transition resets the audio renderer, and an Opus decoder discards its 80 ms seek pre-roll
+ * after every reset, so each sentence lost its first word (issue #611). The replacement rests on two
+ * assumptions about the framework, and they are what this class pins:
  *
- * Instrumented for the same reason as the data-source test: `DataSpec` carries an `android.net.Uri`,
- * which JVM tests stub to throw. The audio is generated here (a small non-silent PCM WAV) so no binary
- * fixture has to live in the repo.
+ * - a run — several `par`s over one audio file — plays as **one continuous item**, with no transition
+ *   at any internal clip boundary, and
+ * - a position inside a clipped item is **relative to the clip**, so `run.startMs + position` is file
+ *   time and the shared run model can resolve which `par` is lit.
+ *
+ * The second one is the quiet one: if it stopped being true, every highlight would be out by the start
+ * of the run, and nothing else in the suite would notice. It is also what makes a skip a seek to
+ * `clipBegin - run.startMs` rather than to `clipBegin`.
+ *
+ * The audio is generated here (a small non-silent PCM WAV) so no binary fixture has to live in the
+ * repo, and the runs are cut by the shared [audioRuns] rather than by a copy of the rule.
  */
 @OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -50,7 +59,7 @@ class MediaOverlaySequencingInstrumentedTest {
     private lateinit var holder: SharedMediaOverlayArchiveHolder
     private var player: ExoPlayer? = null
 
-    /** Long enough to be clipped into several segments; see [wavBytes]. */
+    /** Long enough to hold several clips; see [mediaOverlayTestWavBytes]. */
     private val audioDurationMs = 1_200
     private val audioEntry = "OEBPS/Audio/chapter1.wav"
 
@@ -75,56 +84,73 @@ class MediaOverlaySequencingInstrumentedTest {
     }
 
     /**
-     * A `par`'s playable length is the clip's, not the file's.
+     * A clipped item reports its own length **and a position relative to that clip**.
      *
-     * Every clip in a chapter points at the same audio file, so a player that ignored the clipping
-     * configuration would report the whole file and play straight past the end of the paragraph.
+     * The length is what the reader's scrubber shows, and it is why the closed span of a run is the
+     * clipping configuration. The position is the conversion the whole engine turns on: the run below
+     * starts 300 ms into the file, so a file-absolute clock would read ~300 here and every highlight
+     * would lag by that much.
      */
     @Test
-    fun aClipPlaysAndReportsOnlyItsOwnSpan() {
-        val reachedEnd = CountDownLatch(1)
-        playMain(0, clip(0, 300), clip(300, 600)) { index ->
-            if (index == 1) reachedEnd.countDown()
-        }
-        assertTrue("the second clip never started", reachedEnd.await(10, TimeUnit.SECONDS))
+    fun aClippedRunReportsItsOwnSpanAndItsOwnClock() {
+        val run = clipsOf(300L to 900L).audioRuns().single()
+        playMain(0, runItem(run))
 
         val clippedDuration = awaitClipDurationMs()
-        // 300 ms of PCM at a fixed sample rate, so the tolerance only absorbs container rounding.
+        // 600 ms of PCM at a fixed sample rate, so the tolerance only absorbs container rounding.
         assertTrue(
-            "a clip must report its own length, not the file's (was $clippedDuration ms)",
-            clippedDuration in 280..320
+            "a run must report its own length, not the file's (was $clippedDuration ms)",
+            clippedDuration in 580..620
+        )
+        val position = awaitPosition()
+        assertTrue(
+            "a clipped item must report a position relative to itself (was $position ms)",
+            position in 0..150
         )
     }
 
     /**
-     * All four clips of a chapter, in order, over one audio file.
+     * The fix itself: four clips over one file, played as one item, with no boundary between them.
      *
-     * The transition sequence *is* the active-fragment signal the reader paints from, so a clip that
-     * is skipped or replayed would show as the wrong paragraph highlighted.
+     * A transition at any internal boundary is a decoder flush, and on Opus a flush costs the next
+     * line its first 80 ms. The clock has to cross all four clips while the player stays on one item,
+     * which is exactly the behaviour the engine now depends on for the highlight.
      */
     @Test
-    fun everyClipTransitionsInOrderOverOneFile() {
+    fun oneRunPlaysFourClipsWithoutASingleTransition() {
+        val clips = clipsOf(0L to 150L, 150L to 300L, 300L to 450L, 450L to 600L)
+        val run = clips.audioRuns().single()
         val transitions = Collections.synchronizedList(mutableListOf<Int>())
-        val reachedLast = CountDownLatch(1)
-        val clips = listOf(clip(0, 150), clip(150, 300), clip(300, 450), clip(450, 600))
-        playMain(0, *clips.toTypedArray()) { index ->
-            transitions += index
-            if (index == clips.lastIndex) reachedLast.countDown()
-        }
-        assertTrue("the last clip never started: $transitions", reachedLast.await(15, TimeUnit.SECONDS))
-        assertEquals((0..clips.lastIndex).toList(), transitions.toList())
+        playMain(0, runItem(run)) { transitions += it }
+
+        val filePositions = awaitEnd(run)
+        assertTrue(
+            "a run must not be cut into one item per clip: $transitions",
+            transitions.all { it == 0 }
+        )
+        assertTrue("the run never reached its end: $filePositions", filePositions != null)
+        assertTrue(
+            "the clock never reached the last clip: $filePositions",
+            (filePositions?.maxOrNull() ?: 0L) >= 450
+        )
+        val resolved = filePositions.orEmpty().map { run.playbackIndexAt(it, clips) }.distinct()
+        assertTrue("the clock skipped a boundary: $resolved", resolved.size >= 3)
     }
 
-    /** Starting mid-list, which is what a `par` seek is: `seekTo(index, clipBegin)`. */
+    /**
+     * Starting mid-run is what a resume and a transcript tap both do: `clipBegin - run.startMs`.
+     *
+     * The run starts at the file's beginning, so both timebases agree here and the test is about the
+     * seek landing on the requested clip rather than on the item's start.
+     */
     @Test
     fun playbackCanStartAtALaterClip() {
-        val reachedFirst = CountDownLatch(1)
-        val clips = listOf(clip(0, 150), clip(150, 300), clip(300, 450))
-        playMain(2, *clips.toTypedArray()) { index ->
-            if (index == 2) reachedFirst.countDown()
-        }
-        assertTrue("playback did not start at the requested clip", reachedFirst.await(10, TimeUnit.SECONDS))
-        assertEquals(2, instrumentation.runOnMainSyncWithResult { player!!.currentMediaItemIndex })
+        val clips = clipsOf(0L to 150L, 150L to 300L, 300L to 450L, 450L to 600L)
+        val run = clips.audioRuns().single()
+        playMain(0, runItem(run), startPositionMs = run.seekPositionMs(clips[2]))
+
+        assertEquals(2, awaitResolvedClip(run, clips, 2))
+        assertEquals(0, instrumentation.runOnMainSyncWithResult { player!!.currentMediaItemIndex })
     }
 
     /**
@@ -133,9 +159,9 @@ class MediaOverlaySequencingInstrumentedTest {
      * A `MediaItem` with no URI — the shape a TTS-shaped `par` would take — fails on a null local
      * configuration in `DefaultMediaSourceFactory`. Because the throw happens while the whole playlist
      * is being handed over, one narration-less clip would cost the entire chapter rather than itself.
-     * That is why `sharedMediaOverlayPlaybackPlan` drops those clips and why the engine builds items
-     * only from clips that have an audio path. This case pins the media3 behaviour the decision rests
-     * on: if a future media3 accepts a URI-less item, the engine's filter can be simplified.
+     * That is why `sharedMediaOverlayPlaybackPlan` drops those clips and why `audioRuns()` cannot
+     * produce a run without a path. This case pins the media3 behaviour the decision rests on: if a
+     * future media3 accepts a URI-less item, that filter can be simplified.
      */
     @Test
     fun media3RefusesAMediaItemWithNoUri() {
@@ -148,19 +174,48 @@ class MediaOverlaySequencingInstrumentedTest {
                 )
                 .build()
             player = built
-            failure = runCatching { built.setMediaItems(listOf(silent, clip(0, 300)), 0, 0L) }
+            failure = runCatching { built.setMediaItems(listOf(silent, runItem(clipsOf(0L to 300L).audioRuns().single())), 0, 0L) }
                 .exceptionOrNull()
         }
         assertTrue(
-            "media3 accepted a URI-less item, so the engine's filter has become unnecessary",
+            "media3 accepted a URI-less item, so the plan's filter has become unnecessary",
             failure != null
         )
     }
 
+    // --- helpers ------------------------------------------------------------------------------
+
+    /** One run, clipped to exactly the span the plan allotted it. */
+    private fun runItem(run: SharedMediaOverlayAudioRun): MediaItem = MediaItem.Builder()
+        .setMediaId("${run.firstPlaybackIndex}-${run.lastPlaybackIndex}")
+        .setUri(MediaOverlayUri.uriFor(run.audioPath))
+        .setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(run.startMs)
+                .apply { run.endMs?.let { setEndPositionMs(it) } }
+                .build()
+        )
+        .build()
+
+    private fun clipsOf(vararg spans: Pair<Long, Long>): List<SharedMediaOverlayClip> =
+        spans.mapIndexed { index, (beginMs, endMs) ->
+            SharedMediaOverlayClip(
+                parId = "p$index",
+                clipIndex = index,
+                textHref = "OEBPS/Text/chapter1.xhtml",
+                elementId = "t$index",
+                audioPath = audioEntry,
+                clipBeginMs = beginMs,
+                clipEndMs = endMs,
+                epubTypes = emptySet(),
+                seqDepth = 1
+            )
+        }
+
     /**
-     * The player's reported duration for the current clip, once it has one.
+     * The player's reported duration for the current run, once it has one.
      *
-     * Polled because a transition can be delivered a beat before the timeline carries the new period's
+     * Polled because a load can be delivered a beat before the timeline carries the new period's
      * duration, and reading that beat early yields `C.TIME_UNSET` rather than a number.
      */
     private fun awaitClipDurationMs(): Long {
@@ -173,21 +228,52 @@ class MediaOverlaySequencingInstrumentedTest {
         return -1L
     }
 
-    private fun clip(beginMs: Long, endMs: Long): MediaItem = MediaItem.Builder()
-        .setMediaId("$beginMs-$endMs")
-        .setUri(MediaOverlayUri.uriFor(audioEntry))
-        .setClippingConfiguration(
-            MediaItem.ClippingConfiguration.Builder()
-                .setStartPositionMs(beginMs)
-                .setEndPositionMs(endMs)
-                .build()
-        )
-        .build()
+    /** The first non-zero position, which is the first moment the clock says anything at all. */
+    private fun awaitPosition(): Long {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline) {
+            val position = instrumentation.runOnMainSyncWithResult { player?.currentPosition ?: -1L }
+            if (position > 0) return position
+            Thread.sleep(20)
+        }
+        return -1L
+    }
+
+    /** Plays [run] to its end, returning the file time it sampled at each 40 ms, or null on timeout. */
+    private fun awaitEnd(run: SharedMediaOverlayAudioRun): List<Long>? {
+        val deadline = System.currentTimeMillis() + 15_000
+        val positions = mutableListOf<Long>()
+        while (System.currentTimeMillis() < deadline) {
+            val sample = instrumentation.runOnMainSyncWithResult { player?.clockSample() } ?: return null
+            positions += run.filePositionMs(sample.positionMs)
+            if (sample.playbackState == Player.STATE_ENDED) return positions
+            Thread.sleep(40)
+        }
+        return null
+    }
+
+    /** The clip the shared rule resolves from the live clock, once it is the one we expect. */
+    private fun awaitResolvedClip(
+        run: SharedMediaOverlayAudioRun,
+        clips: List<SharedMediaOverlayClip>,
+        expected: Int
+    ): Int {
+        val deadline = System.currentTimeMillis() + 10_000
+        var resolved = -1
+        while (System.currentTimeMillis() < deadline) {
+            val position = instrumentation.runOnMainSyncWithResult { player?.currentPosition ?: -1L }
+            if (position >= 0) resolved = run.playbackIndexAt(run.filePositionMs(position), clips)
+            if (resolved == expected) return resolved
+            Thread.sleep(20)
+        }
+        return resolved
+    }
 
     private fun playMain(
         startIndex: Int,
         vararg items: MediaItem,
-        onTransition: (Int) -> Unit
+        startPositionMs: Long = 0L,
+        onTransition: (Int) -> Unit = {}
     ) {
         instrumentation.runOnMainSync {
             val built = ExoPlayer.Builder(context)
@@ -202,13 +288,16 @@ class MediaOverlaySequencingInstrumentedTest {
                     onTransition(built.currentMediaItemIndex)
                 }
             })
-            built.setMediaItems(items.toList(), startIndex, 0L)
+            built.setMediaItems(items.toList(), startIndex, startPositionMs)
             built.prepare()
             built.play()
         }
     }
-
 }
+
+private data class ClockSample(val positionMs: Long, val playbackState: Int)
+
+private fun Player.clockSample(): ClockSample = ClockSample(currentPosition, playbackState)
 
 /** `runOnMainSync` is a `Runnable` API; the player must be read and written on its own looper. */
 private fun <T> android.app.Instrumentation.runOnMainSyncWithResult(block: () -> T): T {

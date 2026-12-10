@@ -1,5 +1,7 @@
 package com.aryan.reader.shared.reader
 
+import com.aryan.reader.paginatedreader.CssStyle
+import com.aryan.reader.paginatedreader.SemanticParagraph
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -87,6 +89,46 @@ class SharedEpubPaginationCacheStorageTest {
         assertEquals("Cached page", loaded.first().text)
         assertEquals(4, loaded.first().startOffset)
         assertEquals(15, loaded.first().endOffset)
+    }
+
+    @Test
+    fun `page cache persists semantic pages with nullable optional fields`() = runBlocking<Unit> {
+        val storage = InMemorySharedEpubPageCacheStorage()
+        val cache = SharedEpubPaginationCache(storage)
+        val paragraph = SemanticParagraph(
+            text = "Cached page",
+            spans = emptyList(),
+            style = CssStyle(),
+            elementId = null,
+            cfi = null
+        )
+        val book = cacheBook().let { book ->
+            book.copy(
+                chapters = book.chapters.map { chapter ->
+                    chapter.copy(semanticBlocks = listOf(paragraph))
+                }
+            )
+        }
+        val settings = ReaderSettings()
+        val viewport = ReaderViewportSpec(widthPx = 900, heightPx = 700)
+        val pages = listOf(
+            ReaderPage(
+                pageIndex = 0,
+                chapterIndex = 0,
+                chapterTitle = "One",
+                text = "Cached page",
+                startOffset = 0,
+                endOffset = 11,
+                semanticBlocks = listOf(paragraph)
+            )
+        )
+
+        cache.save(book, settings, viewport, pages)
+
+        assertNotNull(cache.load(book, settings, viewport))
+        val loaded = cache.load(book, settings, viewport)
+        assertNotNull(loaded)
+        assertEquals(listOf(paragraph), loaded.first().semanticBlocks)
     }
 
     @Test

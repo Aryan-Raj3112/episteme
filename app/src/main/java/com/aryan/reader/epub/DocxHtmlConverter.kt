@@ -1,5 +1,6 @@
 package com.aryan.reader.epub
 
+import com.aryan.reader.shared.docparse.SharedOfficeHtmlLinks
 import com.aryan.reader.shared.office.SharedOfficeOxide
 import org.zwobble.mammoth.DocumentConverter
 import timber.log.Timber
@@ -74,7 +75,8 @@ internal object DocxHtmlConverter {
         if (preferOfficeOxide) {
             val viaOxide = renderViaOfficeOxide(sourceDocxFile, originalBookNameHint, oxide)
             if (!viaOxide.isNullOrBlank() &&
-                !dropsEmbeddedImages(sourceDocxFile, viaOxide, originalBookNameHint)
+                !dropsEmbeddedImages(sourceDocxFile, viaOxide, originalBookNameHint) &&
+                !dropsLinkAnchors(viaOxide, originalBookNameHint)
             ) {
                 return collapseRedundantBreaks(viaOxide)
             }
@@ -179,6 +181,23 @@ internal object DocxHtmlConverter {
             return true
         }
         return false
+    }
+
+    /**
+     * True when the HTML links to fragment targets it never defines. office_oxide
+     * renders a Word TOC's `w:hyperlink w:anchor` as `href="#_Toc..."` but does not
+     * parse `w:bookmarkStart`, so every TOC entry taps into nothing; mammoth emits
+     * the matching `<a id>`. Same lifecycle as the image gate: once upstream emits
+     * bookmark ids, this stops firing without a call-site change.
+     */
+    private fun dropsLinkAnchors(html: String, originalBookNameHint: String): Boolean {
+        val unresolved = SharedOfficeHtmlLinks.unresolvedFragmentTargets(html)
+        if (unresolved.isEmpty()) return false
+        Timber.tag("FileOpenPerf").d(
+            "[DOCX] office_oxide left ${unresolved.size} internal link target(s) undefined " +
+                "(first=${unresolved.first()}); falling back to mammoth | file=$originalBookNameHint",
+        )
+        return true
     }
 
     /**

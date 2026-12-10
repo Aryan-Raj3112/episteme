@@ -1,16 +1,18 @@
 package com.aryan.reader.shared
 
 /**
- * iOS launch scope. Google sign-in, Drive folder mirror, and the
- * destructive cloud-data clear stay hidden; wallet top-ups, Cloud TTS, and
- * CloudKit library sync are visible. Android remains the benchmark and is
- * unaffected: these flags are only read by iOS surfaces.
- *
- * Android remains the benchmark and is unaffected: these flags are only
- * read by iOS surfaces. Do not reuse them to gate Android behavior.
+ * iOS launch scope. Google sign-in and the destructive cloud-data clear stay
+ * hidden; wallet top-ups, Cloud TTS, CloudKit library sync, and CloudKit
+ * folder sync are visible. Android remains the benchmark and is unaffected:
+ * these flags are only read by iOS surfaces. Do not reuse them to gate
+ * Android behavior.
  */
 object IosFeatureGating {
-    /** Google sign-in / link buttons and Google-specific copy. Apple remains. */
+    /**
+     * Both Google buttons in the account screen. Apple remains the only way
+     * to create or enter an iOS account; folder sync moved off Drive, so
+     * nothing on this platform consumes a Google identity any more.
+     */
     const val SHOW_GOOGLE_SIGN_IN = false
 
     /**
@@ -29,11 +31,15 @@ object IosFeatureGating {
     const val REQUIRES_GOOGLE_DRIVE_FOR_SYNC = false
 
     /**
-     * Folder backup/mirror (the Drive cloud-folder protocol). Not yet ported
-     * to CloudKit and it depends on the hidden Google/Drive auth, so it stays
-     * hidden. Flipping this true restores the folder UI + Drive executor.
+     * Folder backup/mirror. The shared folder protocol is unchanged; only
+     * the objects it reads and writes differ per platform (Drive on
+     * Android, a dedicated CloudKit zone on iOS). Because iOS folders ride
+     * the Apple identity that is already signed in, the setup gate is the
+     * Pro entitlement plus the sync toggle, with no second identity to
+     * link. The iCloud account itself is checked by the executor before its
+     * first CloudKit call.
      */
-    const val SHOW_DRIVE_FOLDER_SYNC = false
+    const val SHOW_FOLDER_SYNC = true
 
     /**
      * Destructive "clear cloud + local data" row. Its current implementation

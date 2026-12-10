@@ -1,10 +1,12 @@
 package com.aryan.reader.opds
 
 import com.aryan.reader.shared.opds.SharedOpdsDownloadLocation
+import com.sun.net.httpserver.HttpServer
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -13,6 +15,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 class OpdsRepositoryTest {
@@ -130,6 +134,56 @@ class OpdsRepositoryTest {
         assertTrue(
             OpdsRepository.isCertificateError(java.io.IOException("timeout")).not()
         )
+    }
+
+    @Test
+    fun `acquisition meta refresh follows token with the session cookie`() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val failure = AtomicReference<Throwable?>(null)
+        val seenCookie = AtomicReference<String?>(null)
+        val seenReferer = AtomicReference<String?>(null)
+        val base = "http://127.0.0.1:${server.address.port}"
+
+        server.createContext("/book.epub") { exchange ->
+            try {
+                exchange.responseHeaders.add("Set-Cookie", "download-session=abc; Path=/; HttpOnly")
+                exchange.responseHeaders.add("Content-Type", "application/xhtml+xml; charset=utf-8")
+                val html = """
+                    <!DOCTYPE html><html><head>
+                    <meta content="0; url=/real.epub?download-token=xyz" http-equiv="refresh"/>
+                    </head><body>Your download has started.</body></html>
+                """.trimIndent().encodeToByteArray()
+                exchange.sendResponseHeaders(200, html.size.toLong())
+                exchange.responseBody.use { it.write(html) }
+            } catch (error: Throwable) {
+                failure.compareAndSet(null, error)
+            }
+        }
+        server.createContext("/real.epub") { exchange ->
+            try {
+                seenCookie.set(exchange.requestHeaders.getFirst("Cookie"))
+                seenReferer.set(exchange.requestHeaders.getFirst("Referer"))
+                val epub = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
+                exchange.responseHeaders.add("Content-Type", "application/epub+zip")
+                exchange.sendResponseHeaders(200, epub.size.toLong())
+                exchange.responseBody.use { it.write(epub) }
+            } catch (error: Throwable) {
+                failure.compareAndSet(null, error)
+            }
+        }
+        server.start()
+        try {
+            val repository = repositoryWithFreshPrefs()
+            repository.openAcquisitionResponse("$base/book.epub", null, null).use { response ->
+                assertEquals("application/epub+zip", response.header("Content-Type"))
+                assertArrayEquals(byteArrayOf(0x50, 0x4b, 0x03, 0x04), response.body?.bytes())
+            }
+            assertNull(failure.get()?.message, failure.get())
+            assertEquals("download-session=abc", seenCookie.get())
+            assertEquals("$base/book.epub", seenReferer.get())
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

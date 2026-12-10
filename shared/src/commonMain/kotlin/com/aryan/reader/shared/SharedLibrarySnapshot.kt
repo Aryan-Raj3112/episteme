@@ -76,7 +76,7 @@ data class SharedLibrarySnapshot(
 )
 
 object SharedLibrarySnapshotJson {
-    private const val SCHEMA_VERSION = 31
+    private const val SCHEMA_VERSION = 33
 
     private val json = Json {
         prettyPrint = true
@@ -422,22 +422,72 @@ private fun JsonElement.asSharedPdfCloudSidecarSnapshotOrNull(): SharedPdfCloudS
 private fun JsonElement.asSharedAudiobookOrNull(): SharedAudiobook? {
     val obj = runCatching { jsonObject }.getOrNull() ?: return null
     val bookId = obj.string("bookId") ?: return null
+    val parts = obj.array("parts").mapNotNull { it.asSharedAudiobookPartOrNull() }
+    val chapters = obj.array("chapters").mapNotNull { it.asSharedAudiobookChapterOrNull() }
+    val authors = obj.stringArray("authors")
+    val narrators = obj.stringArray("narrators")
     return SharedAudiobook(
         bookId = bookId,
-        filePath = obj.string("filePath") ?: return null,
-        format = obj.string("format") ?: return null,
+        filePath = obj.string("filePath") ?: parts.firstOrNull()?.filePath ?: return null,
+        format = obj.string("format") ?: parts.firstOrNull()?.format ?: return null,
         title = obj.string("title") ?: return null,
-        author = obj.string("author"),
+        author = obj.string("author") ?: authors.firstOrNull(),
         album = obj.string("album"),
-        narrator = obj.string("narrator"),
+        narrator = obj.string("narrator") ?: narrators.firstOrNull(),
         durationMs = obj.long("durationMs"),
         positionMs = obj.long("positionMs"),
         playbackSpeed = obj.float("playbackSpeed") ?: 1f,
         coverPath = obj.string("coverPath"),
         addedAt = obj.long("addedAt"),
-        lastListenedAt = obj.long("lastListenedAt")
+        lastListenedAt = obj.long("lastListenedAt"),
+        authors = authors,
+        narrators = narrators,
+        seriesName = obj.string("seriesName"),
+        seriesIndex = obj.float("seriesIndex"),
+        importKey = obj.string("importKey"),
+        sourceFolderUri = obj.string("sourceFolderUri"),
+        sourceRelativePath = obj.string("sourceRelativePath"),
+        parts = parts,
+        chapters = chapters,
     )
 }
+
+private fun JsonElement.asSharedAudiobookPartOrNull(): SharedAudiobookPart? {
+    val obj = runCatching { jsonObject }.getOrNull() ?: return null
+    val partId = obj.string("partId") ?: return null
+    val filePath = obj.string("filePath") ?: return null
+    return SharedAudiobookPart(
+        partId = partId,
+        filePath = filePath,
+        fileName = obj.string("fileName") ?: filePath.substringAfterLast('/'),
+        title = obj.string("title") ?: fileNameFallback(filePath),
+        durationMs = obj.long("durationMs"),
+        startOffsetMs = obj.long("startOffsetMs"),
+        trackNumber = obj.int("trackNumber"),
+        discNumber = obj.int("discNumber"),
+        format = obj.string("format") ?: "AUDIOBOOK",
+        fileSize = obj.long("fileSize"),
+        sourceUri = obj.string("sourceUri"),
+    )
+}
+
+private fun JsonElement.asSharedAudiobookChapterOrNull(): SharedAudiobookChapter? {
+    val obj = runCatching { jsonObject }.getOrNull() ?: return null
+    val chapterId = obj.string("chapterId") ?: return null
+    val title = obj.string("title") ?: return null
+    return SharedAudiobookChapter(
+        chapterId = chapterId,
+        title = title,
+        startMs = obj.long("startMs"),
+        endMs = obj.nullableLong("endMs"),
+        partId = obj.string("partId"),
+        source = runCatching {
+            SharedAudiobookChapterSource.valueOf(obj.string("source") ?: "PART")
+        }.getOrDefault(SharedAudiobookChapterSource.PART),
+    )
+}
+
+private fun fileNameFallback(path: String): String = path.substringAfterLast('/').substringBeforeLast('.')
 
 private fun JsonElement.asBookShelfRefOrNull(): BookShelfRef? {
     val obj = runCatching { jsonObject }.getOrNull() ?: return null
@@ -614,18 +664,54 @@ private fun SharedAudiobook.toJsonObject(): JsonObject {
             "filePath" to JsonPrimitive(filePath),
             "format" to JsonPrimitive(format),
             "title" to JsonPrimitive(title),
-            "author" to author.asJson(),
+            "author" to (author ?: authors.firstOrNull()).asJson(),
             "album" to album.asJson(),
-            "narrator" to narrator.asJson(),
+            "narrator" to (narrator ?: narrators.firstOrNull()).asJson(),
             "durationMs" to JsonPrimitive(durationMs),
             "positionMs" to JsonPrimitive(positionMs),
             "playbackSpeed" to JsonPrimitive(playbackSpeed),
             "coverPath" to coverPath.asJson(),
             "addedAt" to JsonPrimitive(addedAt),
-            "lastListenedAt" to JsonPrimitive(lastListenedAt)
+            "lastListenedAt" to JsonPrimitive(lastListenedAt),
+            "authors" to authors.asJsonArray(),
+            "narrators" to narrators.asJsonArray(),
+            "seriesName" to seriesName.asJson(),
+            "seriesIndex" to seriesIndex.asJson(),
+            "importKey" to importKey.asJson(),
+            "sourceFolderUri" to sourceFolderUri.asJson(),
+            "sourceRelativePath" to sourceRelativePath.asJson(),
+            "parts" to JsonArray(parts.map { it.toJsonObject() }),
+            "chapters" to JsonArray(chapters.map { it.toJsonObject() }),
         )
     )
 }
+
+private fun SharedAudiobookPart.toJsonObject(): JsonObject = JsonObject(
+    mapOf(
+        "partId" to JsonPrimitive(partId),
+        "filePath" to JsonPrimitive(filePath),
+        "fileName" to JsonPrimitive(fileName),
+        "title" to JsonPrimitive(title),
+        "durationMs" to JsonPrimitive(durationMs),
+        "startOffsetMs" to JsonPrimitive(startOffsetMs),
+        "trackNumber" to trackNumber.asJson(),
+        "discNumber" to discNumber.asJson(),
+        "format" to JsonPrimitive(format),
+        "fileSize" to JsonPrimitive(fileSize),
+        "sourceUri" to sourceUri.asJson(),
+    )
+)
+
+private fun SharedAudiobookChapter.toJsonObject(): JsonObject = JsonObject(
+    mapOf(
+        "chapterId" to JsonPrimitive(chapterId),
+        "title" to JsonPrimitive(title),
+        "startMs" to JsonPrimitive(startMs),
+        "endMs" to endMs.asJson(),
+        "partId" to partId.asJson(),
+        "source" to JsonPrimitive(source.name),
+    )
+)
 
 private fun BookShelfRef.toJsonObject(): JsonObject {
     return JsonObject(

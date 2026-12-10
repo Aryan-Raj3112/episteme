@@ -83,6 +83,26 @@ class ReaderExtrasModelsTest {
     }
 
     @Test
+    fun `epub auto scroll stays in the current chapter when advance is disabled`() {
+        assertEquals(
+            ReaderAutoScrollBoundaryAction.STOP,
+            readerAutoScrollBoundaryAction(0, 3, autoAdvanceChapters = false),
+        )
+        assertEquals(
+            ReaderAutoScrollBoundaryAction.STOP,
+            readerAutoScrollBoundaryAction(2, 3, autoAdvanceChapters = false),
+        )
+    }
+
+    @Test
+    fun `epub manual auto scroll play may cross a stopped chapter boundary`() {
+        assertTrue(readerAutoScrollManualStartAdvancesChapter(atChapterEnd = true, currentChapterIndex = 0, chapterCount = 3))
+        assertFalse(readerAutoScrollManualStartAdvancesChapter(atChapterEnd = false, currentChapterIndex = 0, chapterCount = 3))
+        assertFalse(readerAutoScrollManualStartAdvancesChapter(atChapterEnd = true, currentChapterIndex = 2, chapterCount = 3))
+        assertFalse(readerAutoScrollManualStartAdvancesChapter(atChapterEnd = true, currentChapterIndex = 0, chapterCount = 0))
+    }
+
+    @Test
     fun `selection lookup ids map to android external actions`() {
         assertEquals(ReaderExternalLookupAction.DICTIONARY, readerExternalLookupActionForSelectionId("dictionary"))
         assertEquals(ReaderExternalLookupAction.TRANSLATE, readerExternalLookupActionForSelectionId("translate"))

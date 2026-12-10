@@ -225,6 +225,21 @@ data class PageSelectionData(
     val customHighlightColors: StableHolder<Map<PdfHighlightColor, Color>>
 )
 
+/**
+ * The viewport that decides whether a page's zoom must be discarded.
+ *
+ * Paginated pages are measured as the aspect-fitted page-turn sheet at fit
+ * zoom and as the full pager slot while zoomed. Their own bounds therefore
+ * change as a consequence of zooming and cannot be used as the reader
+ * viewport: doing so resets the zoom that caused the layout swap. Hosts pass
+ * their stable viewport (the pager slot); page-local bounds remain the fallback
+ * for the vertical reader and previews.
+ */
+internal fun resolvePdfPageZoomResetViewport(
+    stableHostViewport: Pair<Dp, Dp>?,
+    pageViewport: Pair<Dp, Dp>,
+): Pair<Dp, Dp> = stableHostViewport ?: pageViewport
+
 @OptIn(FlowPreview::class)
 @Suppress("unused")
 @Composable
@@ -264,6 +279,13 @@ internal fun PdfPageComposable(
     onTwoFingerSwipe: (direction: Int) -> Unit = {},
     placeholderBitmap: Bitmap? = null,
     isZoomEnabled: Boolean = true,
+    // Host viewport that governs zoom-reset decisions. Pages in the paginated
+    // reader shrink to an aspect-fitted page-turn sheet at fit zoom and grow to
+    // the full slot while zoomed, so their own bounds are a layout detail, not
+    // a reader viewport change. Passing the pager slot keeps that layout swap
+    // from resetting an in-progress zoom. Null falls back to this page's bounds
+    // (vertical reader, previews).
+    zoomResetViewport: Pair<Dp, Dp>? = null,
     // Shared spread zoom camera (2-page paginated mode): the zoom transform
     // lives on the spread Row's graphicsLayer, so the per-page scale/offset
     // state cannot describe the visible region. When set, the high-res tile
@@ -589,18 +611,29 @@ internal fun PdfPageComposable(
     val latestInputScale by rememberUpdatedState(inputScale)
 
     val screenToContentCoordinates: (Offset) -> Offset = { screenOffset ->
-        val screenCenter = Offset(canvasWidthPx.floatValue / 2f, canvasHeightPx.floatValue / 2f)
-        val pCanvas = ((screenOffset - inputOffset - screenCenter) / inputScale) + screenCenter
-        val contentOffset = pCanvas - Offset(centeringOffsetX, centeringOffsetY)
-        contentOffset
+        pdfPageScreenToContentPoint(
+            screen = screenOffset,
+            canvasWidth = canvasWidthPx.floatValue,
+            canvasHeight = canvasHeightPx.floatValue,
+            pageCentering = Offset(centeringOffsetX, centeringOffsetY),
+            cameraScale = inputScale,
+            cameraOffset = inputOffset,
+        )
     }
 
     val contentToScreenCoordinates: (Offset) -> Offset = { contentOffset ->
-        val pCanvas = contentOffset + Offset(centeringOffsetX, centeringOffsetY)
-        val screenCenter = Offset(canvasWidthPx.floatValue / 2f, canvasHeightPx.floatValue / 2f)
-        val screenOffset = (pCanvas - screenCenter) * inputScale + screenCenter + inputOffset
-        screenOffset
+        pdfPageContentToScreenPoint(
+            content = contentOffset,
+            canvasWidth = canvasWidthPx.floatValue,
+            canvasHeight = canvasHeightPx.floatValue,
+            pageCentering = Offset(centeringOffsetX, centeringOffsetY),
+            cameraScale = inputScale,
+            cameraOffset = inputOffset,
+        )
     }
+    // Call the delegate inside the gesture loop. Copying it into a local first
+    // freezes the camera at detector start and makes zoomed pagination ink land
+    // under an old scale/offset.
     val latestScreenToContentCoordinates by rememberUpdatedState(screenToContentCoordinates)
     // Live mirrors for the ink gesture detector. It must not be keyed on these:
     // a restart mid-stroke (the page bitmap settling on a large document, the
@@ -3168,11 +3201,23 @@ internal fun PdfPageComposable(
                     var accumulatedPan = Offset.Zero
                     var swipeAccumulatorX = 0f
                     var velocityAccumulator = Offset.Zero
+                    // Once a stylus/eraser is part of this gesture it must never
+                    // become a two-finger page turn, even if the pen is lifted
+                    // before the gesture ends.
+                    var gestureHadStylus = down.type == PointerType.Stylus ||
+                        down.type == PointerType.Eraser
 
                     do {
                         val event = awaitPointerEvent()
                         val canceled = event.changes.any { it.isConsumed }
                         val pointerCount = event.changes.size
+                        val pressedPointers = event.changes.filter { it.pressed }
+                        if (pressedPointers.any {
+                                it.type == PointerType.Stylus || it.type == PointerType.Eraser
+                            }
+                        ) {
+                            gestureHadStylus = true
+                        }
 
                         if (canceled) {
                             Timber.tag(PDF_ONE_HAND_ZOOM_TRACE_TAG).d(
@@ -3287,6 +3332,16 @@ internal fun PdfPageComposable(
                                     }
                                 }
                             } else {
+                                // Two-finger page turns are intentional, but only
+                                // for two actual touch contacts. An extra
+                                // stylus/palm pointer used to qualify too, and a
+                                // horizontal pen stroke then turned the page
+                                // under the user's pen.
+                                val pageTurnEligible =
+                                    sharedPdfPaginationTwoFingerPageTurnEligible(
+                                        pointerTypes = pressedPointers.map { it.type },
+                                        gestureHadStylus = gestureHadStylus,
+                                    )
                                 if (pointerCount > 1) {
                                     if (mode == 0) {
                                         accumulatedZoom *= zoomChange
@@ -3295,7 +3350,10 @@ internal fun PdfPageComposable(
                                         if (abs(accumulatedZoom - 1f) > 0.05f) {
                                             mode = 2
                                             isPaginationPageGestureActive = true
-                                        } else if (accumulatedPan.getDistance() > touchSlop) {
+                                        } else if (
+                                            pageTurnEligible &&
+                                            accumulatedPan.getDistance() > touchSlop
+                                        ) {
                                             if (abs(accumulatedPan.x) > abs(accumulatedPan.y) * 1.5f) {
                                                 mode = 3
                                                 isPaginationPageGestureActive = true
@@ -3341,15 +3399,22 @@ internal fun PdfPageComposable(
                                             if (it.positionChanged()) it.consume()
                                         }
                                     } else if (mode == 3) {
-                                        swipeAccumulatorX += panChange.x
-                                        if (abs(swipeAccumulatorX) > 70f) {
-                                            val direction = if (swipeAccumulatorX > 0) -1
-                                            else 1
-                                            currentOnTwoFingerSwipe(direction)
+                                        if (!pageTurnEligible) {
+                                            // A stylus arrived mid-gesture, or a
+                                            // pointer lifted/extra one touched:
+                                            // no page turn for this gesture.
                                             mode = 4
-                                        }
-                                        event.changes.forEach {
-                                            if (it.positionChanged()) it.consume()
+                                        } else {
+                                            swipeAccumulatorX += panChange.x
+                                            if (abs(swipeAccumulatorX) > 70f) {
+                                                val direction = if (swipeAccumulatorX > 0) -1
+                                                else 1
+                                                currentOnTwoFingerSwipe(direction)
+                                                mode = 4
+                                            }
+                                            event.changes.forEach {
+                                                if (it.positionChanged()) it.consume()
+                                            }
                                         }
                                     }
                                 }
@@ -3443,7 +3508,6 @@ internal fun PdfPageComposable(
                 // else a stroke can race with is read live (see
                 // latestBitmapWidthPx / latestIsScrolling), because a restart
                 // here would drop the tail of the stroke that was in flight.
-                val latestToContent = latestScreenToContentCoordinates
 
                 val ownsDrawingTool = isEditMode &&
                     selectedTool != InkType.TEXT &&
@@ -3458,7 +3522,12 @@ internal fun PdfPageComposable(
                     val widthPx = latestBitmapWidthPx
                     val heightPx = latestBitmapHeightPx
                     if (widthPx <= 0 || heightPx <= 0) return null
-                    val contentPos = latestToContent(screenOffset)
+                    // Read the up-to-date state per sample, not when this
+                    // pointerInput block starts: after a zoom/pan the page is
+                    // drawn with the new camera while a captured lambda would
+                    // still map through the old one. The detector must not be
+                    // restarted here, or a stroke in flight loses its tail.
+                    val contentPos = latestScreenToContentCoordinates(screenOffset)
                     return PdfPoint(
                         x = (contentPos.x / widthPx).coerceIn(0f, 1f),
                         y = (contentPos.y / heightPx).coerceIn(0f, 1f),
@@ -3777,18 +3846,21 @@ internal fun PdfPageComposable(
             }
         }
 
-        var previousLockedViewportSize by remember { mutableStateOf<Pair<Dp, Dp>?>(null) }
+        var previousZoomResetViewport by remember { mutableStateOf<Pair<Dp, Dp>?>(null) }
+        val currentZoomResetViewport = resolvePdfPageZoomResetViewport(
+            stableHostViewport = zoomResetViewport,
+            pageViewport = this@BoxWithConstraints.maxWidth to this@BoxWithConstraints.maxHeight,
+        )
 
         LaunchedEffect(
-            pageIndex, this@BoxWithConstraints.maxWidth, this@BoxWithConstraints.maxHeight,
-            isScrollLocked, lockedState
+            pageIndex, currentZoomResetViewport, isScrollLocked, lockedState
         ) {
-            val currentViewportSize = this@BoxWithConstraints.maxWidth to this@BoxWithConstraints.maxHeight
-            val previousViewportSize = previousLockedViewportSize
+            val currentViewportSize = currentZoomResetViewport
+            val previousViewportSize = previousZoomResetViewport
             val orientationChanged = previousViewportSize != null &&
                 (previousViewportSize.first > previousViewportSize.second) !=
                 (currentViewportSize.first > currentViewportSize.second)
-            previousLockedViewportSize = currentViewportSize
+            previousZoomResetViewport = currentViewportSize
 
             if (isScrollLocked && !isVerticalScroll) {
                 if (orientationChanged) {

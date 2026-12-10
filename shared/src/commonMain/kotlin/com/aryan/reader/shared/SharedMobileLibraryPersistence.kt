@@ -5,9 +5,16 @@ package com.aryan.reader.shared
  * mobile home and library screens.
  */
 fun SharedLibrarySnapshot.toSharedMobileReaderState(): SharedReaderScreenState {
+    val legacyAudiobooks = books.filter { it.type == FileType.AUDIOBOOK }
+    val allAudiobooks = (audiobooks + legacyAudiobooks.map { it.toLegacySharedAudiobook() })
+        .distinctBy { audiobook ->
+            audiobook.effectiveParts.firstOrNull()?.filePath
+                ?.trim()?.removePrefix("file://")
+                ?: audiobook.bookId
+        }
     val base = SharedReaderScreenState(
         syncedFolders = syncedFolders,
-        audiobooks = audiobooks,
+        audiobooks = allAudiobooks,
         pinnedHomeBookIds = pinnedHomeBookIds,
         pinnedLibraryBookIds = pinnedLibraryBookIds,
         isTabsEnabled = isTabsEnabled,
@@ -50,13 +57,29 @@ fun SharedLibrarySnapshot.toSharedMobileReaderState(): SharedReaderScreenState {
             state = base.toLibraryFeatureState(),
             // Older snapshots stored tags in whatever order they were assigned. The
             // chips and pickers show natural tag order on both platforms.
-            booksFromStore = books.map { it.withNaturallySortedTags() },
+            booksFromStore = books
+                .filterNot { it.type == FileType.AUDIOBOOK }
+                .map { it.withNaturallySortedTags() },
             shelfRecords = shelfRecords,
             shelfRefs = shelfRefs,
             tags = tags,
         )
-    ).let(base::withLibraryFeatureState)
+    ).let(base::withLibraryFeatureState).withoutAudiobookLibraryProjection()
 }
+
+private fun BookItem.toLegacySharedAudiobook(): SharedAudiobook = SharedAudiobook(
+    bookId = id,
+    filePath = path.orEmpty(),
+    format = path.orEmpty().substringAfterLast('.', "").uppercase(),
+    title = title ?: displayName,
+    author = author,
+    album = seriesName,
+    narrator = null,
+    durationMs = 0L,
+    positionMs = 0L,
+    addedAt = timestamp,
+    coverPath = coverImagePath,
+)
 
 /**
  * Carries forward the state a library snapshot does not own.

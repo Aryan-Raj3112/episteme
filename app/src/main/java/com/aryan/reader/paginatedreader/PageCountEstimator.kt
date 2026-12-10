@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.isSpecified
 import com.aryan.reader.epub.EpubChapter
+import com.aryan.reader.shared.reader.plainTextCharacterCount
 
 object PageCountEstimator {
     /**
@@ -47,6 +48,7 @@ object PageCountEstimator {
             viewportHeightPx = constraints.maxHeight,
             fontSizePx = fontSizePx,
             lineHeightPx = lineHeightPx,
+            plainTextLength = chapter.plainTextCharacterCount(),
         )
     }
 }

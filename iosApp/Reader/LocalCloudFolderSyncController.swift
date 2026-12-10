@@ -7,18 +7,15 @@ import ReaderShared
 import FirebaseAuth
 #endif
 
-#if canImport(FirebaseFirestore)
-import FirebaseFirestore
-#endif
-
 /// iOS cloud-folder transfer executor (Android `CloudFolderSyncWorker` parity).
 ///
 /// Android is the absolute benchmark and is NOT changed. Stage order mirrors
 /// `syncRoot` / `pullRoot` / `discoverIncomingRoots` / `deleteRootFromCloud` /
 /// `runGarbageCollection`: gates → SCANNING progress → remote-manifest read
-/// (Firestore head pins the exact Drive object; name + hash verified before
-/// consume) → local scan → shared `buildCloudFolderLocalManifest` → shared
-/// `planCloudFolderSync` → stored-resolution + default-resolution conflict
+/// (the `FolderHead` record pins the exact manifest object; name + hash
+/// verified before consume) → local scan → shared
+/// `buildCloudFolderLocalManifest` → shared `planCloudFolderSync` → stored-
+/// resolution + default-resolution conflict
 /// handling (never stalls) → PUSH-guard handoff → outbox enqueue + drain
 /// (8 attempts, `(1<<a)s` delays, quarantine) → CAS publish
 /// (reserve → upload → commit, release on failure) → materialize (atomic
@@ -28,7 +25,7 @@ import FirebaseFirestore
 /// are unavailable); sidecars still sync as regular files.
 ///
 /// All manifest math (plan/resolve/build/codec/GC) is shared Kotlin; Swift
-/// owns Drive/Firestore/file I/O plus the serial coalescing queue
+/// owns CloudKit/file I/O plus the serial coalescing queue
 /// (REPLACE drops queued duplicates, KEEP drops new ones — mirroring
 /// WorkManager unique-work policy).
 final class LocalCloudFolderSyncController {
@@ -52,6 +49,18 @@ final class LocalCloudFolderSyncController {
         submit(Request(direction: .pull, rootId: nil, replace: replace))
     }
 
+    /// Compose snapshot state must be written from the main thread. The
+    /// executor runs on its own serial queue, so every bridge publish hops
+    /// here; main-thread callers (UI handlers) stay synchronous so a state
+    /// publish is visible before the next UI action.
+    func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
     /// Publish executor state to Compose through the bridge. Called after
     /// every pass and every direct store mutation.
     func publishCurrentState() {
@@ -67,10 +76,23 @@ final class LocalCloudFolderSyncController {
         let conflicts = store.getAllConflictRecords().map {
             CloudFolderSyncCodecKt.encodeCloudFolderConflictRecord(record: $0)
         }
-        bridge.publishCloudFolderSyncState(
-            rootsJson: rootsJson, bindingsJson: bindingsJson,
-            progressJson: progressJson, conflictRecordJsons: conflicts
-        )
+        // Folders whose bytes this device owns. Android reads them straight
+        // from app storage; iOS registers their roots so folder-book sidecars
+        // resolve without asking for a picker bookmark.
+        var localRoots: [String: String] = [:]
+        for (b, root) in bindings {
+            guard let name = folderNameForBinding(root),
+                  let dir = localDirForBinding(root, rootId: b) else { continue }
+            localRoots[name] = dir.path
+        }
+        let localRootsJson = jsonString(localRoots)
+        onMain {
+            bridge.publishCloudFolderSyncState(
+                rootsJson: rootsJson, bindingsJson: bindingsJson,
+                progressJson: progressJson, conflictRecordJsons: conflicts
+            )
+            bridge.publishCloudFolderLocalRoots(json: localRootsJson)
+        }
     }
 
     private func jsonString(_ value: Any) -> String {
@@ -126,11 +148,11 @@ final class LocalCloudFolderSyncController {
         return dict
     }
 
-    let heads = CloudFolderHeadsService()
-    lazy var transport = CloudFolderDriveTransport(accessToken: { [weak self] in
-        guard let self, let account = self.localAccount else { throw CloudFolderTransportError.transient("no account") }
-        return try await account.folderSyncAccessToken()
-    })
+    /// CloudKit object store and manifest-head CAS in one.
+    let transport = CloudFolderCloudKitStore()
+    /// The head surface lives on the same store: the head is a record in the
+    /// folder zone, so zone setup and account checks are shared.
+    var heads: CloudFolderCloudKitStore { transport }
 
     let lock = NSLock()
     var queued: [Request] = []
@@ -203,121 +225,9 @@ final class LocalCloudFolderSyncController {
         submit(Request(direction: direction, rootId: rootId, replace: replace))
     }
 
-    // MARK: - folder-head wake (Android CloudFolderHeadListener parity)
-
-#if canImport(FirebaseFirestore)
-    private var folderHeadListener: ListenerRegistration?
-    private var folderHeadListenerUid: String?
-    private let folderHeadLock = NSLock()
-    private var folderHeadPending: [String: Int64] = [:]
-    private var folderHeadWork: [String: DispatchWorkItem] = [:]
-#endif
-
-    /// Foreground-only Firestore wake on `users/{uid}/cloudFolderHeads`,
-    /// mirroring Android's CloudFolderHeadListenerCoordinator: attach on
-    /// foreground, detach on background, per-root 500ms debounce, pull only
-    /// when the remote revision is still ahead afterwards. ContentView owns
-    /// the foreground signal via scenePhase. Executor gates (account/Pro/
-    /// sync) re-check inside the worker, like Android's in-worker re-gate;
-    /// the BG processing task already runs full discover+pull passes, so this
-    /// listener only needs to cover the live foreground case.
-    func startFolderHeadListener() {
-#if canImport(FirebaseFirestore)
-        guard let uid = currentUid(), !uid.isEmpty else { stopFolderHeadListener(); return }
-        guard bridgeProvider?()?.cloudFolderSyncEligible() == true else { stopFolderHeadListener(); return }
-        if folderHeadListener != nil, folderHeadListenerUid == uid { return }
-        stopFolderHeadListener()
-        folderHeadListenerUid = uid
-        folderHeadListener = Firestore.firestore()
-            .collection("users").document(uid).collection("cloudFolderHeads")
-            .addSnapshotListener { [weak self] snapshot, _ in
-                guard let self, let snapshot else { return }
-                // Snapshot errors resolve on the next event; revision gating
-                // below makes retries safe.
-                let changes = snapshot.documentChanges.map { change in
-                    (id: change.document.documentID, data: change.document.data())
-                }
-                for change in changes {
-                    self.handleFolderHeadChange(uid: uid, rootId: change.id, data: change.data)
-                }
-            }
-#endif
-    }
-
-    func stopFolderHeadListener() {
-#if canImport(FirebaseFirestore)
-        folderHeadLock.lock()
-        let work = Array(folderHeadWork.values)
-        folderHeadWork.removeAll()
-        folderHeadPending.removeAll()
-        folderHeadLock.unlock()
-        work.forEach { $0.cancel() }
-        folderHeadListener?.remove()
-        folderHeadListener = nil
-        folderHeadListenerUid = nil
-#endif
-    }
-
-#if canImport(FirebaseFirestore)
-    private func handleFolderHeadChange(uid: String, rootId: String, data: [String: Any]) {
-        guard !rootId.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        let revision = (data["revision"] as? NSNumber)?.int64Value ?? -1
-        guard revision >= 0 else { return }
-        if let schema = data["schemaVersion"] as? NSNumber, schema.int64Value != 1 { return }
-        let state = ((data["state"] as? String) ?? "").trimmingCharacters(in: .whitespaces).uppercased()
-        // A COMMITTING lease record is a normal CAS phase, not a pull signal;
-        // unknown states are invalid. (Android: transient skip + validity gate.)
-        guard state.isEmpty || state == CloudFolderHeadPullPolicyKt.CLOUD_FOLDER_HEAD_COMMITTED_STATE else { return }
-        guard bridgeProvider?()?.cloudFolderSyncEligible() == true else { return }
-        guard let store = store(for: uid) else { return }
-        let known = max(
-            store.getRoots().first(where: { $0.rootId == rootId })?.manifestRevision ?? -1,
-            store.getBinding(rootId: rootId)?.lastAcknowledgedRevision ?? -1
-        )
-        guard CloudFolderHeadPullPolicyKt.shouldScheduleCloudFolderHeadPull(
-            remoteRevision: revision,
-            knownRevision: known,
-            hasBinding: store.getBinding(rootId: rootId) != nil,
-            isIncluded: includes(rootId)
-        ) else { return }
-        folderHeadLock.lock()
-        folderHeadPending[rootId] = max(folderHeadPending[rootId] ?? -1, revision)
-        folderHeadWork[rootId]?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.folderHeadLock.lock()
-            let target = self.folderHeadPending.removeValue(forKey: rootId)
-            self.folderHeadWork.removeValue(forKey: rootId)
-            self.folderHeadLock.unlock()
-            guard let target else { return }
-            // Re-read durable knowledge after the debounce: this device's own
-            // publish echo can arrive before its manifest write lands, so only
-            // a revision still ahead needs work (Android self-echo recheck).
-            // A state-read failure must not lose the wake: the worker
-            // re-checks account/selection/binding itself.
-            guard let store = self.store(for: uid) else {
-                self.requestSyncRoot(rootId, direction: .pull, replace: false)
-                return
-            }
-            let fresh = max(
-                store.getRoots().first(where: { $0.rootId == rootId })?.manifestRevision ?? -1,
-                store.getBinding(rootId: rootId)?.lastAcknowledgedRevision ?? -1
-            )
-            guard target > fresh else { return }
-            self.requestSyncRoot(rootId, direction: .pull, replace: false)
-        }
-        folderHeadWork[rootId] = work
-        folderHeadLock.unlock()
-        DispatchQueue.global().asyncAfter(
-            deadline: .now() + .milliseconds(Int(CloudFolderHeadPullPolicyKt.CLOUD_FOLDER_HEAD_DEBOUNCE_MILLIS)),
-            execute: work
-        )
-    }
-#endif
-
     // MARK: - context
 
-    private func context() async throws -> (uid: String, store: CloudFolderStore, token: String, deviceId: String) {
+    private func context() async throws -> (uid: String, store: CloudFolderStore, deviceId: String) {
         #if canImport(FirebaseAuth)
         guard let uid = Auth.auth().currentUser?.uid, !uid.isEmpty else {
             throw AbortSync(transient: false)
@@ -328,14 +238,35 @@ final class LocalCloudFolderSyncController {
         guard let store = store(for: uid) else { throw AbortSync(transient: false) }
         guard let account = localAccount else { throw AbortSync(transient: false) }
         let deviceId = account.folderSyncDeviceID()
-        let token: String
+        // CloudKit is the whole transport: no Google grant, no Drive token.
+        // The account check is the iCloud equivalent of Android's
+        // `ensureAccountStillActive` — a signed-out account is durable, not a
+        // network blip, so retrying cannot fix it.
         do {
-            token = try await account.folderSyncAccessToken()
+            try await transport.requireAccount()
+            try await transport.ensureZone()
+        } catch CloudFolderTransportError.iCloudUnavailable {
+            markICloudUnavailable(store: store)
+            throw AbortSync(transient: false)
         } catch {
             throw AbortSync(transient: true)
         }
-        _ = token
-        return (uid, store, token, deviceId)
+        return (uid, store, deviceId)
+    }
+
+    /// CloudKit is the only transport, so a missing iCloud account is a
+    /// durable failure that has to be visible: every bound folder carries the
+    /// reason, instead of the pass dropping silently. Bindings, selection and
+    /// local bytes are left alone, so the next pass resumes as soon as the
+    /// user signs back in (a successful pass clears the message again).
+    private func markICloudUnavailable(store: CloudFolderStore) {
+        for binding in store.getBindings().values {
+            store.markBindingError(
+                rootId: binding.rootId,
+                message: "Sign in to iCloud in Settings to sync this folder."
+            )
+        }
+        publishCurrentState()
     }
 
     func store(for uid: String) -> CloudFolderStore? {
@@ -347,8 +278,8 @@ final class LocalCloudFolderSyncController {
 
     private func selection() -> (mode: String, ids: Set<String>) {
         guard let uid = currentUid(),
-              let defaults = UserDefaults.standard.dictionary(forKey: "reader.ios.cloudFolderSync.v1.selection_v1_\(CloudFolderDriveProtocol.segment(uid))") as? [String: Any] ??
-                (UserDefaults.standard.string(forKey: "reader.ios.cloudFolderSync.v1.selection_v1_\(CloudFolderDriveProtocol.segment(uid))") as String?)
+              let defaults = UserDefaults.standard.dictionary(forKey: "reader.ios.cloudFolderSync.v1.selection_v1_\(CloudFolderObjectNaming.segment(uid))") as? [String: Any] ??
+                (UserDefaults.standard.string(forKey: "reader.ios.cloudFolderSync.v1.selection_v1_\(CloudFolderObjectNaming.segment(uid))") as String?)
                 .flatMap({ $0.data(using: .utf8) })
                 .flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) else {
             return ("EXCLUDED", [])
@@ -378,8 +309,10 @@ final class LocalCloudFolderSyncController {
     // MARK: - run
 
     private func run(_ request: Request) async throws {
-        let (uid, store, _, _) = try await context()
+        // Gate before touching the account: an unarmed executor must not
+        // start a transfer it is not allowed to run.
         guard isEligible() else { return }
+        let (uid, store, _) = try await context()
         store.resetRunningOutbox()
         do {
             if let rootId = request.rootId {
@@ -393,11 +326,19 @@ final class LocalCloudFolderSyncController {
                 try await discoverIncomingRoots(uid: uid, store: store)
                 try await syncSelectedRoots(uid: uid, store: store, direction: request.direction)
             }
+        } catch CloudFolderTransportError.iCloudUnavailable {
+            markICloudUnavailable(store: store)
+            throw AbortSync(transient: false)
         } catch let error as CloudFolderTransportError {
             switch error {
             case .transient: throw AbortSync(transient: true)
-            case .deterministic, .missing: throw AbortSync(transient: false)
+            case .deterministic, .missing, .iCloudUnavailable: throw AbortSync(transient: false)
             }
+        } catch let headError as CloudFolderHeadError {
+            // A lost compare-and-set or a head read mid-publish is a race with
+            // another device, not a dead end: Android retries both (its
+            // deterministic set excludes them), so this pass is retried too.
+            throw AbortSync(transient: headError.isRetryable)
         } catch let abort as AbortSync {
             throw abort
         } catch {
@@ -409,14 +350,16 @@ final class LocalCloudFolderSyncController {
         guard let bridge = bridgeProvider?() else { return false }
         // Swift mirrors Android's account + Pro + sync gates; the snapshot of
         // these flags is read from the bridge at run start (a second line of
-        // defence like Android's in-worker re-gate).
+        // defence like Android's in-worker re-gate). The remaining requirement
+        // is the iCloud account, which can only be checked here, before the
+        // first CloudKit call.
         return bridge.cloudFolderSyncEligible()
     }
 
     // MARK: - discovery
 
     private func discoverIncomingRoots(uid: String, store: CloudFolderStore) async throws {
-        let refs: [String: CloudFolderDriveObject]
+        let refs: [String: CloudFolderObject]
         do {
             refs = try await transport.listManifestRefs()
         } catch {
@@ -427,7 +370,10 @@ final class LocalCloudFolderSyncController {
             if store.getBinding(rootId: rootId) != nil { continue }
             guard let remote = try? await readRemoteManifest(uid: uid, store: store, rootId: rootId, ref: ref) else { continue }
             store.saveManifest(remote.manifest)
-            bridgeProvider?()?.noteDiscoveredCloudFolderRoot(rootId: rootId, revision: remote.manifest.revision)
+            let revision = remote.manifest.revision
+            if let bridge = bridgeProvider?() {
+                onMain { bridge.noteDiscoveredCloudFolderRoot(rootId: rootId, revision: revision) }
+            }
         }
     }
 
@@ -460,7 +406,7 @@ final class LocalCloudFolderSyncController {
 
     struct RemoteManifest {
         var manifest: CloudFolderManifest
-        var driveFileId: String
+        var objectIdId: String
         var headRevision: Int64?
         var headHash: String?
     }
@@ -469,7 +415,7 @@ final class LocalCloudFolderSyncController {
         uid: String,
         store: CloudFolderStore,
         rootId: String,
-        ref: CloudFolderDriveObject? = nil
+        ref: CloudFolderObject? = nil
     ) async throws -> RemoteManifest? {
         let head: CloudFolderHead?
         do {
@@ -477,12 +423,12 @@ final class LocalCloudFolderSyncController {
         } catch {
             throw AbortSync(transient: false)
         }
-        var candidates: [CloudFolderDriveObject]
+        var candidates: [CloudFolderObject]
         if let ref {
             candidates = [ref]
         } else {
             candidates = (try? await transport.findManifestObjects(rootId: rootId)) ?? []
-            if let headId = head?.driveFileId {
+            if let headId = head?.objectIdId {
                 candidates.sort {
                     ($0.fileId == headId ? 0 : 1, $0.modifiedTimeMillis, $0.fileId) <
                     ($1.fileId == headId ? 0 : 1, $1.modifiedTimeMillis, $1.fileId)
@@ -493,50 +439,50 @@ final class LocalCloudFolderSyncController {
         var validated: RemoteManifest?
         for candidate in candidates {
             guard let manifest = try? await downloadAndVerifyManifest(candidate, rootId: rootId) else { continue }
-            validated = RemoteManifest(manifest: manifest, driveFileId: candidate.fileId)
+            validated = RemoteManifest(manifest: manifest, objectIdId: candidate.fileId)
             break
         }
         guard let remote = validated else {
             throw AbortSync(transient: false)
         }
         if let head {
-            guard head.driveFileId == remote.driveFileId,
+            guard head.objectIdId == remote.objectIdId,
                   head.revision == remote.manifest.revision,
                   head.manifestHash == manifestHash(of: remote.manifest) else {
                 throw AbortSync(transient: false)
             }
             return RemoteManifest(
-                manifest: remote.manifest, driveFileId: remote.driveFileId,
+                manifest: remote.manifest, objectIdId: remote.objectIdId,
                 headRevision: head.revision, headHash: head.manifestHash
             )
         } else {
-            // Legacy bootstrap: adopt the Drive object via create-if-absent.
+            // Legacy bootstrap: adopt the existing object via create-if-absent.
             let hash = manifestHash(of: remote.manifest)
             _ = try? await heads.bootstrapHead(
                 uid: uid, rootId: rootId,
-                driveFileId: remote.driveFileId,
+                objectIdId: remote.objectIdId,
                 revision: remote.manifest.revision,
                 hash: hash
             )
             let fresh = try? await heads.getHead(uid: uid, rootId: rootId)
             guard let fresh,
-                  fresh.driveFileId == remote.driveFileId,
+                  fresh.objectIdId == remote.objectIdId,
                   fresh.revision == remote.manifest.revision,
                   fresh.manifestHash == hash else {
                 throw AbortSync(transient: false)
             }
             return RemoteManifest(
-                manifest: remote.manifest, driveFileId: remote.driveFileId,
+                manifest: remote.manifest, objectIdId: remote.objectIdId,
                 headRevision: fresh.revision, headHash: fresh.manifestHash
             )
         }
     }
 
-    private func downloadAndVerifyManifest(_ object: CloudFolderDriveObject, rootId: String) async throws -> CloudFolderManifest {
+    private func downloadAndVerifyManifest(_ object: CloudFolderObject, rootId: String) async throws -> CloudFolderManifest {
         let props = object.properties
-        guard props[CloudFolderDriveProtocol.keySchema] == "1",
-              props[CloudFolderDriveProtocol.keyRootID] == rootId,
-              props[CloudFolderDriveProtocol.keyNodeID] == CloudFolderDriveProtocol.manifestNodeID else {
+        guard props[CloudFolderObjectNaming.keySchema] == "1",
+              props[CloudFolderObjectNaming.keyRootID] == rootId,
+              props[CloudFolderObjectNaming.keyNodeID] == CloudFolderObjectNaming.manifestNodeID else {
             throw AbortSync(transient: false)
         }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(".reader-manifest-\(UUID().uuidString).tmp")
@@ -553,7 +499,7 @@ final class LocalCloudFolderSyncController {
 
     private func manifestHash(of manifest: CloudFolderManifest) -> String {
         let json = CloudFolderSyncCodecKt.encodeCloudFolderManifest(manifest: manifest)
-        return "sha256:\(CloudFolderDriveProtocol.sha256Hex(Data(json.utf8)))"
+        return "sha256:\(CloudFolderObjectNaming.sha256Hex(Data(json.utf8)))"
     }
 
     // MARK: - local scan
@@ -572,7 +518,7 @@ final class LocalCloudFolderSyncController {
             return nil
         }
         return appSupport.appendingPathComponent("CloudFolderOffline", isDirectory: true)
-            .appendingPathComponent(CloudFolderDriveProtocol.segment(rootId), isDirectory: true)
+            .appendingPathComponent(CloudFolderObjectNaming.segment(rootId), isDirectory: true)
     }
 
     func sourceBookmarkURL(folderName: String) -> URL? {
