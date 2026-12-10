@@ -300,6 +300,26 @@ internal const val CLOUD_READING_POSITION_FLUSH_INTERVAL_MILLIS = 2L * 60L * 1_0
 internal fun shouldFlushBookMetadataToCloud(isFolderBook: Boolean, isSyncEnabled: Boolean): Boolean =
     isFolderBook || isSyncEnabled
 
+/**
+ * Captures a remote read failure so the caller's `try`/`catch` still sees it.
+ *
+ * `async` children that fail cancel their `coroutineScope`, and that failure is
+ * then rethrown at the scope boundary - after a `try`/`catch` placed inside the
+ * scope body. A rejected Firestore read (for example PERMISSION_DENIED while a
+ * sign-out races a running sync) therefore escaped as an uncaught
+ * `FirebaseFirestoreException` and crashed the process. Keeping the failure in
+ * a `Result` leaves the throw on the caller's stack, where normal error handling
+ * applies. Cancellation is never captured.
+ */
+internal suspend fun <T> captureRemoteFailure(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
+
 private const val LOCAL_FOLDER_INVENTORY_REFRESH_MILLIS = 5L * 60L * 1_000L
 private const val LOCAL_FOLDER_INVENTORY_RETRY_MILLIS = 30L * 1_000L
 private const val LOCAL_FOLDER_INVENTORY_STALE_MILLIS = 60L * 1_000L
@@ -6283,11 +6303,14 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             val deviceId = getInstallationId()
+            // A failed remote read must be reported to the catch below, not
+            // cancel this scope: an `async` failure inside `coroutineScope` is
+            // rethrown at the scope boundary, after that catch.
             val remoteBooksDeferred = async(Dispatchers.IO) {
-                firestoreRepository.getAllBooks(currentUser.uid)
+                captureRemoteFailure { firestoreRepository.getAllBooks(currentUser.uid) }
             }
             val remoteShelvesDeferred = async(Dispatchers.IO) {
-                firestoreRepository.getAllShelves(currentUser.uid)
+                captureRemoteFailure { firestoreRepository.getAllShelves(currentUser.uid) }
             }
             val localBooks = withContext(Dispatchers.IO) {
                 val allFiles = bookStore.getAllFilesForSync()
@@ -6301,9 +6324,9 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                     .filterNot { it.isManualOnlyReaderFile() }
             }
 
-            val remoteBooks = remoteBooksDeferred.await()
+            val remoteBooks = remoteBooksDeferred.await().getOrThrow()
                 .filterNot { it.isManualOnlyReaderFile() }
-            val rawRemoteShelves = remoteShelvesDeferred.await()
+            val rawRemoteShelves = remoteShelvesDeferred.await().getOrThrow()
             val initialDriveFiles = withContext(Dispatchers.IO) {
                 googleDriveRepository.getFilesOrThrow(accessToken).files.associateBy { it.name }
             }

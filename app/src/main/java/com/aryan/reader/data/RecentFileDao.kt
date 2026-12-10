@@ -97,9 +97,14 @@ interface RecentFileDao {
     @Query("SELECT * FROM recent_files WHERE lastModifiedTimestamp > :sinceTimestamp")
     suspend fun getModifiedSince(sinceTimestamp: Long): List<RecentFileEntity>
 
-    /** Paths the UI may still display; the cover cache pruner must never delete these. */
-    @Query("SELECT coverImagePath FROM recent_files WHERE coverImagePath IS NOT NULL AND coverImagePath != ''")
-    suspend fun getReferencedCoverPaths(): List<String>
+    /**
+     * Which of [candidates] are still displayed; the cover cache pruner must never delete these.
+     *
+     * The pruner passes only the files it is about to consider, so this read stays proportional to
+     * the orphan backlog instead of the whole library (docs/crashlytics-triage.md#270).
+     */
+    @Query("SELECT coverImagePath FROM recent_files WHERE coverImagePath IN (:candidates)")
+    suspend fun getReferencedCoverPaths(candidates: List<String>): List<String>
 
     @Query("SELECT COUNT(*) FROM recent_files")
     suspend fun count(): Int

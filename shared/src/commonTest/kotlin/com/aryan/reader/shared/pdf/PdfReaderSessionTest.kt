@@ -880,6 +880,25 @@ class PdfReaderSessionTest {
     }
 
     @Test
+    fun `pathological page ratio is clamped to the representable page height`() {
+        // A malformed PDF page (ratio ~1/775) at 1080 px wide asks for a height
+        // Compose cannot represent; the layout clamps it and keeps positions consistent.
+        val layout = calculatePdfVerticalPageLayoutPx(
+            pageAspectRatios = listOf(0.001f, 0.707f),
+            viewportWidthPx = 1080,
+            viewportHeightPx = 1920,
+            pageGapPx = 8,
+            maxPageHeightPx = 262_142
+        )
+
+        val clamped = layout.pages.first()
+        assertEquals(262_142, clamped.heightPx)
+        assertEquals(clamped.bottomPx + 8, layout.pages.last().topPx)
+        assertEquals(layout.pages.last().bottomPx, layout.totalHeightPx)
+        assertTrue(layout.pages.last().heightPx < 262_142)
+    }
+
+    @Test
     fun `vertical page layout keeps exact configured page gap`() {
         val layout = calculatePdfVerticalPageLayoutPx(
             pageAspectRatios = listOf(0.707f, 0.721f),

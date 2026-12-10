@@ -1115,7 +1115,12 @@ object CssParser {
                             }
                             else -> parseCssDimensionToTextUnit(trimmedValue, containerWidthPx, density)
                         }
-                        if (lineHeight != TextUnit.Unspecified) {
+                        // CSS only allows non-negative line-heights. Broken books still ship
+                        // `line-height: -5`, and Compose rejects the resulting ParagraphStyle
+                        // ("lineHeight can't be negative") during composition. Treat the
+                        // declaration like any other invalid value: ignore it and keep the
+                        // inherited line height.
+                        if (lineHeight.isSpecified && lineHeight.value >= 0f) {
                             paragraphStyle = paragraphStyle.copy(lineHeight = lineHeight)
                         }
                     }

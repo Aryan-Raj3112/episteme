@@ -10,7 +10,7 @@ import com.aryan.reader.shared.folderDisplayName
 
 /** Android persistence/model conversion around the shared library projector. */
 internal object AndroidLibraryProjectionAdapter {
-    private val projectionBookItemCache = SharedProjectionBookItemCache()
+    internal val projectionBookItemCache = SharedProjectionBookItemCache()
 
     fun prepare(
         input: LibraryProjectionInput,
@@ -47,6 +47,16 @@ internal object AndroidLibraryProjectionAdapter {
 
     fun project(context: AndroidLibraryProjectionContext): LibraryFeatureState =
         SharedLibraryStateProjector(context.folderPathResolver).project(context.sharedInput)
+
+    /**
+     * Releases the process-wide book-item mappings, which pin one [RecentFileItem] per book (and
+     * the strings they reference) for the life of the process. Called from `MyApplication` on
+     * low memory so the next library projection can rebuild with headroom; see
+     * docs/crashlytics-triage.md #224.
+     */
+    fun clearCaches() {
+        projectionBookItemCache.clear()
+    }
 
     fun restoreAndroidState(
         base: ReaderScreenState,

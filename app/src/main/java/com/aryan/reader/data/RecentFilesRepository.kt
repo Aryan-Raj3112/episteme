@@ -68,7 +68,7 @@ import org.json.JSONObject
 import org.json.JSONArray
 import androidx.room.withTransaction
 
-private const val COVER_CACHE_DIR = "cover_cache"
+internal const val COVER_CACHE_DIR = "cover_cache"
 
 /**
  * Embedded covers are kept byte-for-byte when they are already a sane display source. Larger
@@ -100,6 +100,9 @@ internal fun canStoreEmbeddedCoverDirectly(byteCount: Int, width: Int, height: I
 
 /** A just-written cover is briefly unreferenced: the file lands before its row is updated. */
 private const val COVER_CACHE_ORPHAN_GRACE_MILLIS = 60L * 60L * 1000L
+
+/** Bounded `IN (...)` batches: SQLite caps bound parameters, and the backlog is usually tiny. */
+private const val COVER_CACHE_PATH_QUERY_BATCH = 500
 private val EMBEDDED_COVER_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
 
 class RecentFilesRepository(
@@ -1328,14 +1331,28 @@ class RecentFilesRepository(
      */
     override suspend fun pruneCoverCache(): Int = withContext(Dispatchers.IO) {
         val cacheDir = getCoverCacheDirInternal()
-        val referenced = recentFileDao.getReferencedCoverPaths().toHashSet()
         val cutoff = System.currentTimeMillis() - COVER_CACHE_ORPHAN_GRACE_MILLIS
+        // Only files past the grace window are candidates, and the common case is none. Asking the
+        // database for the whole library's path list here meant every startup sweep built a
+        // multi-megabyte List<String> + HashSet on the weakest part of startup memory
+        // (docs/crashlytics-triage.md#270); the backlog is normally empty, so candidates first.
+        val candidates = cacheDir.listFiles()
+            ?.filter { it.isFile && it.lastModified() <= cutoff }
+            .orEmpty()
+        if (candidates.isEmpty()) return@withContext 0
+
         var deleted = 0
-        cacheDir.listFiles()?.forEach { file ->
-            if (!file.isFile || file.absolutePath in referenced || file.lastModified() > cutoff) {
-                return@forEach
+        for (batch in candidates.chunked(COVER_CACHE_PATH_QUERY_BATCH)) {
+            val referenced = recentFileDao
+                .getReferencedCoverPaths(batch.map { it.absolutePath })
+                .toHashSet()
+            batch.forEach { file ->
+                if (file.absolutePath !in referenced &&
+                    runCatching { file.delete() }.getOrDefault(false)
+                ) {
+                    deleted++
+                }
             }
-            if (runCatching { file.delete() }.getOrDefault(false)) deleted++
         }
         if (deleted > 0) Timber.i("Pruned $deleted orphaned cover files")
         deleted

@@ -162,6 +162,15 @@ private const val PDF_FAST_FLING_VELOCITY = 500f
 /** A measure/place pass slower than this is worth a log line. */
 private const val PDF_SLOW_LAYOUT_THRESHOLD_MS = 2f
 
+/**
+ * Largest height a single page item may request. Compose packs both constraint dimensions
+ * into 31 bits and treats any value >= 262143 as unrepresentable, so measuring a page
+ * taller than this throws "Can't represent a ... in Constraints" from the measure pass.
+ * A malformed PDF (e.g. a page whose width/height ratio is ~1/775) can produce such a
+ * height, and one bad page must not crash the whole reader.
+ */
+private const val MAX_PAGE_ITEM_HEIGHT_PX = 262_142
+
 @Stable
 class VerticalPdfReaderState {
     var currentPage by mutableIntStateOf(0)
@@ -579,7 +588,8 @@ internal fun PdfVerticalReader(
                 pageAspectRatios = ratios,
                 viewportWidthPx = constraints.maxWidth,
                 viewportHeightPx = constraints.maxHeight,
-                pageGapPx = dividerHeightPxInt
+                pageGapPx = dividerHeightPxInt,
+                maxPageHeightPx = MAX_PAGE_ITEM_HEIGHT_PX
             )
 
             val pages = verticalLayout.pages.map { page ->

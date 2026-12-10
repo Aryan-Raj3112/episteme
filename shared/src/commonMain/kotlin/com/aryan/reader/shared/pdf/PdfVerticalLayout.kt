@@ -64,11 +64,20 @@ data class PdfVerticalPageLayoutResult(
     val totalHeightPx: Int
 )
 
+/**
+ * Lays pages top to bottom and returns their placements and the total document height.
+ *
+ * [maxPageHeightPx] bounds one page's height. Platforms whose layout constraints cannot
+ * represent every Int size pass their limit (Compose: 262_142), so a malformed or
+ * pathologically tall PDF page is clamped instead of throwing during measure. The clamp is
+ * applied before offsets are accumulated, so [PdfVerticalPagePlacement.topPx] stays consistent.
+ */
 fun calculatePdfVerticalPageLayoutPx(
     pageAspectRatios: List<Float>,
     viewportWidthPx: Int,
     viewportHeightPx: Int,
-    pageGapPx: Int
+    pageGapPx: Int,
+    maxPageHeightPx: Int = Int.MAX_VALUE,
 ): PdfVerticalPageLayoutResult {
     val safeWidthPx = viewportWidthPx.coerceAtLeast(0)
     if (pageAspectRatios.isEmpty() || safeWidthPx == 0) {
@@ -77,12 +86,13 @@ fun calculatePdfVerticalPageLayoutPx(
 
     val safeGapPx = pageGapPx.coerceAtLeast(0)
     val safeHeightPx = viewportHeightPx.coerceAtLeast(0)
+    val safeMaxPageHeightPx = maxPageHeightPx.coerceAtLeast(1)
 
     fun pageHeightPx(ratio: Float): Int {
         val safeRatio = if (ratio <= 0f) 1f else ratio
         return floor(safeWidthPx.toDouble() / safeRatio.toDouble())
             .toInt()
-            .coerceAtLeast(1)
+            .coerceIn(1, safeMaxPageHeightPx)
     }
 
     var currentTopPx = 0
