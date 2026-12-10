@@ -722,7 +722,16 @@ fun SharedMobileEpubReaderScreen(
                             ttsActiveChapter = decision.chapterIndex
                             ttsSessionBookId = book.id
                             cloudTtsHandledCompletion = cloudTtsState.completionCount
-                            controller.start(startedChunks, startedTitle, book.id, continueSession = continued)
+                            controller.start(
+                                chunks = startedChunks,
+                                bookTitle = startedTitle,
+                                bookId = book.id,
+                                continueSession = continued,
+                                // The reader's stored rate/pitch drive both engines (Android's
+                                // START intent carries playback_speed/playback_pitch).
+                                speechRate = localTts.speechRate,
+                                speechPitch = localTts.speechPitch,
+                            )
                             println("[$ReaderTtsStartTag] ui cloudPlanned chapter=${decision.chapterIndex} chunks=${startedChunks.size} continued=$continued +${planMark.elapsedNow().inWholeMilliseconds}ms")
                         }
                         return@launch
@@ -3944,6 +3953,10 @@ fun SharedMobileEpubReaderScreen(
                             credits = aiCredits,
                             walletMicros = walletMicros,
                             walletMigrated = walletMigrated,
+                            // Persist into the reader's own TTS settings so the next session and
+                            // the device engine start at the same speed/pitch (the device engine
+                            // is idle whenever the cloud one plays, so this only stores them).
+                            onSpeechParametersPersist = localTts::setSpeechParameters,
                         )
                     }
                 }

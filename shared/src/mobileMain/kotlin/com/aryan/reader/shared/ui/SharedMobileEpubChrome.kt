@@ -1545,6 +1545,10 @@ internal fun SharedMobileEpubCloudTtsControls(
     walletMicros: Long = 0L,
     walletMigrated: Boolean = false,
     isCloudSpendable: Boolean = true,
+    // The reader's persisted speed/pitch, mirrored back so a cloud session starts and stays on
+    // the same rate the device engine would use (Android reads `loadTtsSpeechRate` at START and
+    // writes the reader prefs on a slider move). Null keeps the overlay a pure engine surface.
+    onSpeechParametersPersist: ((Float, Float) -> Unit)? = null,
 ) {
     val cloudState = tts.state
     val progress = cloudState.progress
@@ -1566,6 +1570,9 @@ internal fun SharedMobileEpubCloudTtsControls(
     val guardNotice = remember(cloudState.errorMessage) {
         parseSpendGuardSentinel(cloudState.errorMessage)
     }
+    var rate by remember(tts.speechRate) { mutableStateOf(tts.speechRate) }
+    var pitch by remember(tts.speechPitch) { mutableStateOf(tts.speechPitch) }
+    val showSpeedPitch = tts.supportsSpeechParameters
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -1848,10 +1855,9 @@ internal fun SharedMobileEpubCloudTtsControls(
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    // No speed/pitch sliders: the cloud engine (AVAudioPlayer
-                    // chunk playback) exposes no rate API, unlike the local
-                    // AVSpeech engine. Android's shared overlay shows them
-                    // because ExoPlayer applies speed to both paths.
+                    // Android benchmark (TtsOverlayControls): the same speed/pitch blocks the
+                    // device engine gets. They only appear for engines that can honour them
+                    // (see SharedMobileEpubCloudTts.supportsSpeechParameters).
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1890,6 +1896,48 @@ internal fun SharedMobileEpubCloudTtsControls(
                                 contentDescription = readerString("tts_cloud_next_part", "Next cloud reading part"),
                                 modifier = Modifier.size(24.dp)
                             )
+                        }
+                        if (showSpeedPitch) {
+                            Spacer(Modifier.width(12.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SharedEpubTtsSliderBlock(
+                                    labelKey = "tts_speed_label",
+                                    labelFallback = "Speed %1\$s×",
+                                    value = rate,
+                                    range = 0.5f..3.0f,
+                                    resetDescription = readerString("content_desc_reset_speed", "Reset speed"),
+                                    onChange = { newRate ->
+                                        rate = newRate
+                                        tts.setSpeechParameters(newRate, pitch)
+                                        onSpeechParametersPersist?.invoke(newRate, pitch)
+                                    },
+                                    onReset = {
+                                        rate = 1.0f
+                                        tts.setSpeechParameters(1.0f, pitch)
+                                        onSpeechParametersPersist?.invoke(1.0f, pitch)
+                                    },
+                                )
+                                SharedEpubTtsSliderBlock(
+                                    labelKey = "tts_pitch_label",
+                                    labelFallback = "Pitch %1\$s×",
+                                    value = pitch,
+                                    range = 0.5f..2.0f,
+                                    resetDescription = readerString("content_desc_reset_pitch", "Reset pitch"),
+                                    onChange = { newPitch ->
+                                        pitch = newPitch
+                                        tts.setSpeechParameters(rate, newPitch)
+                                        onSpeechParametersPersist?.invoke(rate, newPitch)
+                                    },
+                                    onReset = {
+                                        pitch = 1.0f
+                                        tts.setSpeechParameters(rate, 1.0f)
+                                        onSpeechParametersPersist?.invoke(rate, 1.0f)
+                                    },
+                                )
+                            }
                         }
                     }
                 }

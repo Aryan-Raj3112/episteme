@@ -1252,10 +1252,15 @@ internal class IosBookTtsListeningController(
         sessionPitch = safePitch
         persistNow(progressFor(currentChapterIndex, currentChunkIndex.coerceAtLeast(0), completed = false))
         val chunk = currentChunks.getOrNull(currentChunkIndex) ?: return
-        // Only the device engine has rate/pitch: cloud synthesis takes them server-side.
-        // In-memory push (see startEngineAt): Listen's rate must not rewrite
-        // the reader's stored pick.
-        if (!sessionEngineIsCloud) localEngine.applySessionVoice(selectedVoiceIdentifier, safeRate, safePitch)
+        // In-memory push (see startEngineAt): Listen's rate must not rewrite the reader's stored
+        // pick. The device engine needs a restart to breathe the new rate; the cloud player
+        // takes it as a live playback parameter, so the chunk keeps playing (Android benchmark:
+        // SET_PLAYBACK_PARAMS only restarts local speech).
+        if (sessionEngineIsCloud) {
+            cloudTts?.setSpeechParameters(safeRate, safePitch)
+            return
+        }
+        localEngine.applySessionVoice(selectedVoiceIdentifier, safeRate, safePitch)
         if ((state.isPlaying || state.isLoading) && currentChunkIndex >= 0) {
             startEngineAt(currentChunkIndex, playWhenReady = true)
         }
@@ -1410,6 +1415,8 @@ internal class IosBookTtsListeningController(
                 // availability and wallet spend itself.
                 speakerId = cloudVoiceIdentifier,
                 cloudModeAsserted = true,
+                speechRate = sessionSpeechRate,
+                speechPitch = sessionPitch,
             )
             return
         }

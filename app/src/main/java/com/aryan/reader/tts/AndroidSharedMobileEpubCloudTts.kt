@@ -149,8 +149,12 @@ internal class AndroidSharedMobileEpubCloudTts(
         // leaves both default, so both are deliberately ignored here.
         speakerId: String?,
         cloudModeAsserted: Boolean,
+        speechRate: Float,
+        speechPitch: Float,
     ) {
         if (chunks.isEmpty()) return
+        this.speechRate = speechRate
+        this.speechPitch = speechPitch
         sessionBookTitle = bookTitle
         activeChunks = chunks
         scope.launch {
@@ -169,13 +173,30 @@ internal class AndroidSharedMobileEpubCloudTts(
                 // Null means the in-book reader, matching the shared local engine.
                 playbackSource = playbackSource ?: PLAYBACK_SOURCE_READER,
                 totalChapters = totalChapters,
-                authToken = token
+                authToken = token,
+                speechRate = speechRate,
+                pitch = speechPitch,
             )
         }
     }
 
     // Read back from the shared manager, which owns the real session identity. Android benchmark:
     // `TtsState.playbackSource`.
+    // The MediaSession service owns the player (and its PlaybackParameters), so this surface
+    // mirrors the session's values and forwards changes; nothing is persisted here, matching
+    // the reader-owned prefs.
+    override val supportsSpeechParameters: Boolean get() = true
+    override var speechRate: Float = 1f
+        private set
+    override var speechPitch: Float = 1f
+        private set
+
+    override fun setSpeechParameters(rate: Float, pitch: Float) {
+        speechRate = rate
+        speechPitch = pitch
+        controller.setPlaybackParameters(rate, pitch)
+    }
+
     override val playbackSource: String? get() = ttsState.playbackSource
     override val sessionBookId: String? get() = ttsState.bookId
     override val sessionTotalChapters: Int get() = ttsState.totalChapters ?: 0

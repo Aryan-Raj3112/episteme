@@ -1486,7 +1486,14 @@ fun SharedMobilePdfReaderHost(
                 ttsProcessed = planned.processed
                 if (planned.chunks.isNotEmpty()) {
                     pdfCloudTtsBookId = book.id
-                    controller.start(planned.chunks, pdfCardTitle, book.id)
+                    controller.start(
+                        chunks = planned.chunks,
+                        bookTitle = pdfCardTitle,
+                        bookId = book.id,
+                        // Same rate/pitch the device engine reads from the reader settings.
+                        speechRate = pdfTts.speechRate,
+                        speechPitch = pdfTts.speechPitch,
+                    )
                 }
             }
         }
@@ -2326,7 +2333,13 @@ fun SharedMobilePdfReaderHost(
             ttsProcessed = planned.processed
             pdfTts.stop()
             pdfCloudTtsBookId = book.id
-            cloudTts.start(planned.chunks, pdfCardTitle, book.id)
+            cloudTts.start(
+                chunks = planned.chunks,
+                bookTitle = pdfCardTitle,
+                bookId = book.id,
+                speechRate = pdfTts.speechRate,
+                speechPitch = pdfTts.speechPitch,
+            )
         } else {
             pendingTtsStart = null
             pendingTtsCloud = false
@@ -2415,7 +2428,14 @@ fun SharedMobilePdfReaderHost(
                 if (planned.chunks.isNotEmpty()) {
                     pendingTtsStart = null
                     ttsProcessed = planned.processed
-                    controller.start(planned.chunks, pdfCardTitle, book.id, continueSession = true)
+                    controller.start(
+                        chunks = planned.chunks,
+                        bookTitle = pdfCardTitle,
+                        bookId = book.id,
+                        continueSession = true,
+                        speechRate = pdfTts.speechRate,
+                        speechPitch = pdfTts.speechPitch,
+                    )
                 } else {
                     pendingTtsStart = 0
                     pendingTtsCloud = true
@@ -3522,6 +3542,7 @@ fun SharedMobilePdfReaderHost(
                             credits = aiCredits,
                             walletMicros = walletMicros,
                             walletMigrated = walletMigrated,
+                            onSpeechParametersPersist = pdfTts::setSpeechParameters,
                         )
                     }
                 }
