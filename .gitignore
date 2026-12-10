@@ -51,7 +51,8 @@ iosApp/Reader/GoogleService-Info.plist
 DerivedData/
 .swiftpm/
 *.xcresult
-/docs
+/docs/*
+!/docs/ios-android-parity-audit.md
 .freebuff/
 .kotlin/
 app/src/androidTest/assets/
