@@ -4124,6 +4124,17 @@ private fun ReaderIosApp(
             )
         }
     }
+    // Same rule for the device voice. Only the cloud engine was wired here, so starting local
+    // read-aloud while an audiobook (or Listen) was playing left both streams talking at once.
+    // The owner still comes from the surface tag: Listen's local session runs on this same engine
+    // object, and without the tag it would release itself the moment it started speaking.
+    LaunchedEffect(readerTtsEngine.state, readerTtsEngine.playbackSource) {
+        if (readerTtsEngine.state != SharedMobileEpubLocalTtsState.SPEAKING) return@LaunchedEffect
+        listeningArbiter.onTtsSessionActivated(
+            owner = sharedListeningSurfaceForTag(readerTtsEngine.playbackSource),
+            engine = SharedTtsEngine.LOCAL,
+        )
+    }
     val audiobookPlaybackSnapshot = bridge.audiobookPlaybackSnapshot
     // What the reader must keep audible and must not talk over. Publisher narration is left out
     // on purpose: in this route the reader is the narration's own host, and its chrome already
