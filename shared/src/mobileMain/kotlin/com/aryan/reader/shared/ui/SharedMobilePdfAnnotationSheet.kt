@@ -161,7 +161,11 @@ internal fun SharedMobilePdfAnnotationBottomSheet(
                     Row(Modifier.heightIn(min = 64.dp)) {
                         Box(Modifier.width(6.dp).fillMaxHeight().background(displayColor))
                         Text(
-                            text = "\"${annotation.text.ifBlank { "Highlighted section" }}\"",
+                            text = "\"${
+                                annotation.text.ifBlank {
+                                    readerString("msg_highlighted_section_default", "Highlighted section")
+                                }
+                            }\"",
                             style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
@@ -238,7 +242,8 @@ internal fun SharedMobilePdfAnnotationBottomSheet(
                         noteText = it
                         autosave.onTextChanged(it)
                     },
-                    placeholder = { Text("Add a note") },
+                    // Android labels the note field `label_note` ("Note"), not the menu action.
+                    placeholder = { Text(readerString("label_note", "Note")) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)
@@ -341,15 +346,34 @@ private fun SharedMobilePdfCommentsEditor(
         }
         if (replyTargetId != null || editingCommentId != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (editingCommentId != null) "Editing comment" else "Replying to comment", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = onCancel) { Text("Cancel") }
+                Text(
+                    text = if (editingCommentId != null) {
+                        readerString("label_editing_comment", "Editing comment")
+                    } else {
+                        // Android names the commenter being replied to ("Replying to %1$s").
+                        comments.firstOrNull { it.id == replyTargetId }?.author?.takeIf { it.isNotBlank() }
+                            ?.let { readerString("label_replying_to", "Replying to %1\$s", it) }
+                            ?: readerString("action_reply", "Reply")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onCancel) { Text(readerString("action_cancel", "Cancel")) }
             }
         }
-        OutlinedTextField(commentAuthor, onAuthorChange, label = { Text("Author") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+        OutlinedTextField(commentAuthor, onAuthorChange, label = { Text(readerString("author", "Author")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(commentText, onTextChange, placeholder = { Text("Add a comment") }, modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp), maxLines = 4, shape = RoundedCornerShape(12.dp))
+        OutlinedTextField(commentText, onTextChange, placeholder = { Text(readerString("placeholder_add_comment", "Add a comment…")) }, modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp), maxLines = 4, shape = RoundedCornerShape(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onSubmit, enabled = commentText.isNotBlank()) { Text(if (editingCommentId != null) "Save comment" else "Add comment") }
+            TextButton(onClick = onSubmit, enabled = commentText.isNotBlank()) {
+                Text(
+                    if (editingCommentId != null) {
+                        readerString("action_save_comment", "Save Comment")
+                    } else {
+                        readerString("action_add_comment", "Add Comment")
+                    }
+                )
+            }
         }
     }
 }

@@ -36,13 +36,21 @@ internal fun SharedMobilePdfEmbeddedAnnotationLayer(
     selected?.let { annotation ->
         AlertDialog(
             onDismissRequest = { selected = null },
-            title = { Text(annotation.author.ifBlank { "PDF comment" }) },
+            title = {
+                Text(
+                    annotation.author.ifBlank {
+                        readerString("desktop_pdf_comment", "PDF comment")
+                    }
+                )
+            },
             text = {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                     SharedMobilePdfEmbeddedComment(annotation, depth = 0)
                 }
             },
-            confirmButton = { TextButton(onClick = { selected = null }) { Text("Close") } },
+            confirmButton = {
+                TextButton(onClick = { selected = null }) { Text(readerString("action_close", "Close")) }
+            },
         )
     }
 }
@@ -50,14 +58,17 @@ internal fun SharedMobilePdfEmbeddedAnnotationLayer(
 @Composable
 private fun SharedMobilePdfEmbeddedComment(annotation: SharedPdfEmbeddedAnnotation, depth: Int) {
     Column(Modifier.padding(start = (depth * 16).dp)) {
-        if (depth > 0) {
+        // Android (PdfHelper.CommentItem) skips the author line when the PDF left it blank, so a
+        // missing author never turns into invented copy.
+        if (depth > 0 && annotation.author.isNotBlank()) {
             Text(
-                annotation.author.ifBlank { "Unknown author" },
+                annotation.author,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        Text(annotation.contents.ifBlank { "No comment text" }, style = MaterialTheme.typography.bodyMedium)
+        // Android shows an empty body rather than inventing placeholder copy for embedded text.
+        Text(annotation.contents, style = MaterialTheme.typography.bodyMedium)
         annotation.replies.forEach { reply ->
             Spacer(Modifier.height(12.dp))
             SharedMobilePdfEmbeddedComment(reply, depth + 1)

@@ -177,6 +177,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import com.aryan.reader.shared.chainsForTocEntries
+import com.aryan.reader.shared.filterReaderTocEntries
 import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.readerShadowColor
 import com.aryan.reader.shared.SearchResult
@@ -468,6 +470,7 @@ fun SharedMobilePdfReaderScreen(
     onShowBottomToolbarChange: (Boolean) -> Unit = {},
     isPdfExportBusy: Boolean = false,
     isDebugBuild: Boolean = false,
+    onBannerMessage: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     SharedMobilePdfReaderHost(
         book = book,
@@ -564,6 +567,7 @@ fun SharedMobilePdfReaderScreen(
         modifier = modifier,
         hostConfig = SharedPdfReaderHostConfig.fullScreen(book.id),
         isDebugBuild = isDebugBuild,
+        onBannerMessage = onBannerMessage,
     )
 }
 
@@ -684,6 +688,11 @@ fun SharedMobilePdfReaderHost(
      * debug builds expose the "Try Episteme" demo artwork action.
      */
     isDebugBuild: Boolean = false,
+    /**
+     * Transient confirmation/error text, shown by the host's banner (Android parity: the
+     * benchmark's `showBanner` for page edits and reader errors).
+     */
+    onBannerMessage: (String, Boolean) -> Unit = { _, _ -> },
     /**
      * Library inside-files hit to land on. The host opens at the hit's page
      * (via a book copy carrying it in `lastPageIndex`), pre-loads [query] in
@@ -1523,9 +1532,20 @@ fun SharedMobilePdfReaderHost(
         )
     }
 
+    // `readerString` is @Composable, but the page-edit handlers below are plain functions called
+    // from toolbar callbacks. Capture the resolver in composition (as the jump-history bar does) so
+    // they can still post Android's `showBanner` confirmations.
+    val pdfStrings = LocalSharedStringResolver.current
+    val pageDeletedBanner = readerString("msg_page_deleted", "Page deleted")
+
     fun insertBlankPageAtCurrentPosition() {
         val insertAt = readerState.pageIndex.coerceIn(0, (displayPageCount - 1).coerceAtLeast(0))
         val aspectRatio = currentPageRender.aspectRatio.coerceIn(0.1f, 10f)
+        // Android benchmark (PdfViewerScreen: `showBanner("Page added at ${targetIndex + 1}")`).
+        onBannerMessage(
+            pdfStrings.string("msg_page_added_at", "Page added at %1\$d", insertAt + 1),
+            false,
+        )
         dispatch(
             SharedPdfReaderAction.InsertBlankPageAt(
                 displayIndex = insertAt,
@@ -1541,6 +1561,8 @@ fun SharedMobilePdfReaderHost(
     }
 
     fun deleteBlankPageAtCurrentPosition() {
+        // Android benchmark (PdfViewerScreen: `showBanner("Page deleted")`).
+        onBannerMessage(pageDeletedBanner, false)
         dispatch(SharedPdfReaderAction.DeleteBlankPageAt(readerState.pageIndex))
         navigationRequestPage = readerState.pageIndex
         navigationCenterFraction = 0.5f
@@ -6075,8 +6097,8 @@ private fun SharedMobilePdfToolbarCustomizationSheet(
             SharedToolbarDragDropList(
                 flatItems = flatItems,
                 dragDropState = dragDropState,
-                emptyPlaceholderTitle = "Drop tools here",
-                moreMenuTitle = "More Menu",
+                emptyPlaceholderTitle = readerString("toolbar_drop_tools_here", "Drop tools here"),
+                moreMenuTitle = readerString("toolbar_more_menu", "More menu"),
                 toolRow = { item, isDragging ->
                     val tool = item.toolId?.let(PdfReaderTool::fromId)
                     if (tool != null) {
@@ -6534,7 +6556,7 @@ private fun SharedMobilePdfPagesDrawerPage(
                     }
                 }
             ) {
-                Text("Locate")
+                Text(readerString("action_locate", "Locate"))
             }
         }
         HorizontalDivider()
@@ -6656,9 +6678,14 @@ private fun SharedMobilePdfChaptersDrawerPage(
     var query by remember(entries) { mutableStateOf("") }
     val activeIndex = entries.indexOfLast { it.pageIndex <= currentPageIndex }
     val visibleEntries = if (query.isNotBlank()) {
-        entries.mapIndexedNotNull { index, entry ->
-            (index to entry).takeIf { entry.title.contains(query.trim(), ignoreCase = true) }
-        }
+        // Android benchmark (`filterReaderTocEntries`): a hit keeps its ancestor chain so the
+        // match stays readable in context, instead of flattening to bare titles.
+        filterReaderTocEntries(
+            entries = entries,
+            query = query,
+            labelOf = { it.title },
+            depthOf = { it.nestLevel },
+        ).map { it.originalIndex to it.entry }
     } else {
         buildList {
             val visibleAtLevel = BooleanArray(65)
@@ -6682,19 +6709,52 @@ private fun SharedMobilePdfChaptersDrawerPage(
             trailingIcon = if (query.isNotEmpty()) {
                 { IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = readerString("content_desc_clear_query", "Clear search")) } }
             } else null,
-            placeholder = { Text("Search chapters") },
+            placeholder = { Text(readerString("search_chapters_placeholder", "Search chapters")) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton(onClick = { expandedIndices = parentIndices }) { Text("Expand all") }
-            TextButton(onClick = { expandedIndices = emptySet() }) { Text("Collapse all") }
+            TextButton(onClick = { expandedIndices = parentIndices }) {
+                Text(readerString("action_expand_all", "Expand All"))
+            }
+            TextButton(onClick = { expandedIndices = emptySet() }) {
+                Text(readerString("action_collapse_all", "Collapse All"))
+            }
             TextButton(onClick = {
-                val target = visibleEntries.indexOfFirst { it.first == activeIndex }
-                if (target >= 0) scope.launch { listState.animateScrollToItem(target) }
-            }) { Text("Locate") }
+                // Android parity (`onScrollToCurrent`): expand the chain first, otherwise the
+                // entry is not in `visibleEntries` and Locate silently did nothing.
+                expandedIndices = expandedIndices +
+                    chainsForTocEntries(
+                        entries = entries,
+                        indices = listOf(activeIndex).filter { it >= 0 },
+                        depthOf = { it.nestLevel },
+                    )
+                scope.launch {
+                    val target = visibleEntries.indexOfFirst { it.first == activeIndex }
+                    if (target >= 0) listState.animateScrollToItem(target)
+                }
+            }) { Text(readerString("action_locate", "Locate")) }
         }
         HorizontalDivider()
         Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (visibleEntries.isEmpty()) {
+                // Android parity (`no_chapters_matching`): a search with no hits says so instead
+                // of leaving a blank drawer.
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = readerString(
+                            "no_chapters_matching",
+                            "No chapters found for \"%1\$s\".",
+                            query.trim(),
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().padding(end = 10.dp),
@@ -6718,7 +6778,7 @@ private fun SharedMobilePdfChaptersDrawerPage(
                                         if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
                                         contentDescription = readerString(
                                             if (expanded) "content_desc_collapse" else "content_desc_expand",
-                                            if (expanded) "Collapse chapter" else "Expand chapter",
+                                            if (expanded) "Collapse" else "Expand",
                                         )
                                     )
                                 }
@@ -6774,7 +6834,10 @@ private fun SharedMobilePdfBookmarksDrawerPage(
 ) {
     if (state.bookmarks.isEmpty()) {
         Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text("No bookmarks yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                readerString("no_bookmarks_yet", "You haven't added any bookmarks yet."),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         return
     }
@@ -6795,8 +6858,8 @@ private fun SharedMobilePdfBookmarksDrawerPage(
                     Box {
                         IconButton(onClick = { menuBookmark = bookmark }) { Icon(Icons.Default.MoreVert, contentDescription = readerString("content_desc_more_options_bookmark", "Bookmark options"), modifier = Modifier.size(18.dp)) }
                         SharedDropdownMenu(expanded = menuBookmark?.pageIndex == bookmark.pageIndex, onDismissRequest = { menuBookmark = null }) {
-                            DropdownMenuItem(text = { Text("Rename") }, onClick = { renameBookmark = bookmark; menuBookmark = null })
-                            DropdownMenuItem(text = { Text("Delete") }, onClick = { deleteBookmark = bookmark; menuBookmark = null })
+                            DropdownMenuItem(text = { Text(readerString("action_rename", "Rename")) }, onClick = { renameBookmark = bookmark; menuBookmark = null })
+                            DropdownMenuItem(text = { Text(readerString("action_delete", "Delete")) }, onClick = { deleteBookmark = bookmark; menuBookmark = null })
                         }
                     }
                 },
@@ -6808,19 +6871,19 @@ private fun SharedMobilePdfBookmarksDrawerPage(
         var label by remember(bookmark.pageIndex, bookmark.createdAt) { mutableStateOf(bookmark.label) }
         AlertDialog(
             onDismissRequest = { renameBookmark = null },
-            title = { Text("Rename Bookmark") },
-            text = { OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("New name") }, singleLine = true) },
-            confirmButton = { TextButton(onClick = { onRenameBookmark(bookmark.pageIndex, label); renameBookmark = null }) { Text("Rename") } },
-            dismissButton = { TextButton(onClick = { renameBookmark = null }) { Text("Cancel") } }
+            title = { Text(readerString("dialog_rename_bookmark", "Rename Bookmark")) },
+            text = { OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text(readerString("label_new_name", "New Name")) }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { onRenameBookmark(bookmark.pageIndex, label); renameBookmark = null }) { Text(readerString("action_rename", "Rename")) } },
+            dismissButton = { TextButton(onClick = { renameBookmark = null }) { Text(readerString("action_cancel", "Cancel")) } }
         )
     }
     deleteBookmark?.let { bookmark ->
         AlertDialog(
             onDismissRequest = { deleteBookmark = null },
-            title = { Text("Delete Bookmark?") },
-            text = { Text("This bookmark will be removed from the document.") },
-            confirmButton = { TextButton(onClick = { onDeleteBookmark(bookmark.pageIndex); deleteBookmark = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { deleteBookmark = null }) { Text("Cancel") } }
+            title = { Text(readerString("dialog_delete_bookmark", "Delete Bookmark?")) },
+            text = { Text(readerString("dialog_delete_bookmark_message", "This bookmark will be removed from the book.")) },
+            confirmButton = { TextButton(onClick = { onDeleteBookmark(bookmark.pageIndex); deleteBookmark = null }) { Text(readerString("action_delete", "Delete"), color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { deleteBookmark = null }) { Text(readerString("action_cancel", "Cancel")) } }
         )
     }
 }
@@ -6836,7 +6899,10 @@ private fun SharedMobilePdfAnnotationsDrawerPage(
     val highlights = state.annotations.filter { it.kind == PdfAnnotationKind.HIGHLIGHT }
     if (highlights.isEmpty()) {
         Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text("No highlights yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                readerString("no_highlights_yet", "No highlights yet."),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         return
     }
@@ -6863,14 +6929,18 @@ private fun SharedMobilePdfAnnotationsDrawerPage(
                 var menuExpanded by remember(annotation.id) { mutableStateOf(false) }
                 ListItem(
                     headlineContent = {
-                        Text(annotation.text.ifBlank { "Highlighted section" }, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            annotation.text.ifBlank {
+                                readerString("msg_highlighted_section_default", "Highlighted section")
+                            },
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     },
                     supportingContent = {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(12.dp).background(Color(annotation.colorArgb), CircleShape))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Page ${annotation.pageIndex + 1}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(readerString("pdf_page_short", "Page %1\$d", annotation.pageIndex + 1), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (annotation.comments.any { it.contents.isNotBlank() }) {
                                     Spacer(Modifier.width(8.dp)); Text("${annotation.comments.count { it.contents.isNotBlank() }} comments", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -6885,13 +6955,21 @@ private fun SharedMobilePdfAnnotationsDrawerPage(
                     },
                     trailingContent = {
                         Box {
-                            IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, "Highlight options") }
+                            IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, readerString("content_desc_more_options", "More options")) }
                             SharedDropdownMenu(menuExpanded, { menuExpanded = false }) {
                                 DropdownMenuItem(
-                                    text = { Text(if (annotation.note.isNullOrBlank()) "Add note" else "Edit note") },
+                                    text = {
+                                        Text(
+                                            if (annotation.note.isNullOrBlank()) {
+                                                readerString("menu_add_note", "Add Note")
+                                            } else {
+                                                readerString("menu_edit_note", "Edit Note")
+                                            }
+                                        )
+                                    },
                                     onClick = { menuExpanded = false; onEditNote(annotation) }
                                 )
-                                DropdownMenuItem(text = { Text("Delete") }, onClick = { menuExpanded = false; deleteTarget = annotation })
+                                DropdownMenuItem(text = { Text(readerString("action_delete", "Delete")) }, onClick = { menuExpanded = false; deleteTarget = annotation })
                             }
                         }
                     },
@@ -6904,10 +6982,10 @@ private fun SharedMobilePdfAnnotationsDrawerPage(
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete highlight?") },
-            text = { Text("This highlight, its note, and its comments will be removed.") },
-            confirmButton = { TextButton(onClick = { onDeleteHighlight(target); deleteTarget = null }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+            title = { Text(readerString("dialog_delete_highlight", "Delete Highlight?")) },
+            text = { Text(readerString("desktop_delete_highlight_desc", "This removes the highlight and its note.")) },
+            confirmButton = { TextButton(onClick = { onDeleteHighlight(target); deleteTarget = null }) { Text(readerString("action_delete", "Delete")) } },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text(readerString("action_cancel", "Cancel")) } }
         )
     }
 }
