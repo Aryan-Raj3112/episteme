@@ -174,7 +174,11 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     // after the one playing is fetched while it plays, so the hand-off has
     // audio ready instead of a network round-trip of silence.
     private var prefetchJob: Job? = null
-    private val prefetchedAudio = mutableMapOf<Int, ByteArray>()
+    // Keyed by the chunk's cache path rather than by its index in `chunks`: the path is the
+    // chunk's identity (text + voice) within a session, so a skip to any chunk — forward or
+    // back — reuses whatever was already synthesized for that text instead of whatever
+    // happened to be prefetched for a particular position.
+    private val prefetchedAudio = mutableMapOf<String, ByteArray>()
     // Voice the kept prefetches were synthesized with. Skip keeps completed entries (same
     // chunks, same session voice), so reuse is gated on it: a voice change between prefetch
     // and skip must re-synthesize rather than play one chunk in the old voice.
@@ -895,7 +899,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         // match: skip keeps entries across sessions, and a voice change in between must
         // re-synthesize rather than play one stale-voiced chunk.
         if (prefetchedSpeakerId == sessionSpeaker()) {
-            prefetchedAudio.remove(chunk.index)?.let { prefetched ->
+            prefetchedAudio.remove(file)?.let { prefetched ->
                 iosCloudTtsTraceLog("cloud.prefetchUse", "session=$requestedSession index=${chunk.index} bytes=${prefetched.size}")
                 return prefetched
             }
@@ -961,9 +965,9 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
 
     /**
      * Fish Audio synthesis (Android `FishRestTtsClient` parity). One request =
-     * one mp3 chunk, cached under the existing chunk filename (AVAudioPlayer
-     * sniffs content, so the `.wav` name is cosmetic and cache browsers keep
-     * working). Throws [FishRateLimited] so the loop can wait out the window
+     * one mp3 chunk, cached under the existing chunk filename (AVAudioFile and
+     * AVAudioPlayer both sniff content, so the `.wav` name is cosmetic and cache
+     * browsers keep working). Throws [FishRateLimited] so the loop can wait out the window
      * and retry once; all other failures go through [fail].
      */
     private suspend fun fishSynthesize(
@@ -1292,10 +1296,11 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         prefetchJob = null
     }
 
-    private fun prefetchNextChunk(requestedSession: Long) {        if (!useStatelessRestBackend()) return
+    private fun prefetchNextChunk(requestedSession: Long) {
+        if (!useStatelessRestBackend()) return
         val nextIndex = currentChunkIndex + 1
         val nextChunk = chunks.getOrNull(nextIndex) ?: return
-        if (nextIndex in prefetchedAudio) return
+        if (cacheFile(nextChunk) in prefetchedAudio) return
         prefetchJob?.cancel()
         iosCloudTtsTraceLog("cloud.prefetchStart", "session=$requestedSession index=$nextIndex")
         prefetchJob = scope.launch(Dispatchers.Default) {
@@ -1316,7 +1321,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
             withContext(Dispatchers.Main.immediate) {
                 if (requestedSession != sessionId) return@withContext
                 if (audio != null && audio.size > WAV_HEADER_SIZE) {
-                    prefetchedAudio[nextIndex] = audio
+                    prefetchedAudio[cacheFile(nextChunk)] = audio
                     prefetchedSpeakerId = sessionSpeaker()
                     iosCloudTtsTraceLog("cloud.prefetchReady", "index=$nextIndex bytes=${audio.size}")
                 } else {

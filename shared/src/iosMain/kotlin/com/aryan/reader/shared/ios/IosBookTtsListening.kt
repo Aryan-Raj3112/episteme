@@ -1372,9 +1372,13 @@ internal class IosBookTtsListeningController(
         val chunks = currentChunks
         if (chunks.isEmpty()) return
         val safeChunk = chunkIndex.coerceIn(0, chunks.lastIndex)
-        val engineChunks = chunks.map { chunk ->
+        // `index` is the engine's prefetch key, so it must be the chunk's position in this
+        // chapter: stamping every chunk with 0 made a skip-back consume the audio prefetched
+        // for a different chunk (whose cache file does not exist, so playback failed) even
+        // though the right one had already been fetched.
+        val engineChunks = chunks.mapIndexed { index, chunk ->
             com.aryan.reader.shared.ReaderTtsChunk(
-                index = 0,
+                index = index,
                 pageIndex = 0,
                 chapterIndex = currentChapterIndex,
                 chapterTitle = currentChapterTitle().orEmpty(),
