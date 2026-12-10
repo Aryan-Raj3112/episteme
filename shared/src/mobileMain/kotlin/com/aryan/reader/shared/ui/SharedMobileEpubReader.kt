@@ -4399,14 +4399,15 @@ fun SharedMobileEpubReaderScreen(
                         )
                     }
                 }
-                // Android parity (PageScrubbingAnimation): centered readout
-                // while fast-scrubbing.
+                // Android parity (EpubReaderControls.PageScrubbingAnimation): centred readout
+                // while fast-scrubbing, showing the scrubbed page number ("Page 5 of 120") —
+                // the benchmark never showed the spread range here.
                 sliderScrubPage?.let { scrubPage ->
                     SharedMobileEpubScrubBubble(
                         label = readerString(
                             "page_of_format",
                             "Page %1\$s of %2\$d",
-                            ReaderSpreadLayout.pageRangeLabel(scrubPage, pageCount, settings),
+                            (scrubPage + 1).coerceIn(1, pageCount.coerceAtLeast(1)),
                             pageCount
                         ),
                         modifier = Modifier.align(Alignment.Center)

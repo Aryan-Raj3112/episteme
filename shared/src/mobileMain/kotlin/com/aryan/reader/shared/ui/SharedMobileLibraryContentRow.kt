@@ -38,8 +38,8 @@ import com.aryan.reader.shared.search.SharedGlobalSearchHit
  *
  * Snippet taps deep-link into the hit ([onHitClick]); tapping anywhere else
  * resumes the book ([onOpenBook]); long-press selects ([onLongPressBook]).
- * Labels are English v1 through [sharedContentSearchLocationLabel];
- * localization follows the host's string table when it lands.
+ * Count/footer labels resolve through the host's string table (Android's
+ * `library_content_search_*` plurals).
  */
 @Composable
 fun SharedMobileLibraryContentRow(
@@ -50,13 +50,24 @@ fun SharedMobileLibraryContentRow(
     onOpenBook: () -> Unit,
     onLongPressBook: () -> Unit = {},
     onHitClick: (SharedGlobalSearchHit) -> Unit = {},
-    matchCountText: (Int) -> String = { count -> if (count == 1) "1 match" else "$count matches" },
-    moreMatchesText: (Int) -> String = { hidden -> "Show $hidden more" },
-    fewerMatchesText: String = "Show fewer",
     modifier: Modifier = Modifier,
 ) {
     val visibleHits = SharedContentSearchHitVisibility.hitsFor(result, expanded)
     val hiddenMatches = SharedContentSearchHitVisibility.hiddenMatchCount(result, expanded)
+    // Resolved here (not by the caller) because the lookups are @Composable and this row is the
+    // only place that knows the match counts. Keys match Android's unified-library search labels.
+    val matchCountText = readerQuantityString(
+        "library_content_search_match_count",
+        result.matchingChunkCount,
+        "%1\$d match",
+        "%1\$d matches",
+        result.matchingChunkCount,
+    )
+    val hiddenMatchesText = readerString(
+        "library_content_search_more_matches",
+        "%1\$d more matches",
+        hiddenMatches,
+    )
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -110,7 +121,7 @@ fun SharedMobileLibraryContentRow(
                 }
                 if (result.matchingChunkCount > 1) {
                     Text(
-                        text = matchCountText(result.matchingChunkCount),
+                        text = matchCountText,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -132,7 +143,11 @@ fun SharedMobileLibraryContentRow(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = if (expanded) fewerMatchesText else moreMatchesText(hiddenMatches),
+                        text = if (expanded) {
+                            readerString("library_content_search_fewer_matches", "Show fewer")
+                        } else {
+                            hiddenMatchesText
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(start = 6.dp),
                     )

@@ -4087,6 +4087,13 @@ private fun ReaderIosApp(
         ttsListenController.inheritCloudVoiceIdentifier(effectiveReaderAiSettings.ttsSpeakerId)
     }
 
+    // Listen's first session for a book starts at the reader's stored rate/pitch (Android seeds
+    // its per-book row from `loadTtsSpeechRate`/`loadTtsPitch`); Listen's own slider changes then
+    // only touch that session's saved progress.
+    LaunchedEffect(ttsListenController, readerTtsEngine.speechRate, readerTtsEngine.speechPitch) {
+        ttsListenController.setReaderSpeedPitch(readerTtsEngine.speechRate, readerTtsEngine.speechPitch)
+    }
+
     DisposableEffect(ttsListenController) { onDispose(ttsListenController::release) }
 
     // Single arbiter for every "one surface claimed the audio output" decision. Callers below
@@ -6723,6 +6730,11 @@ private fun ReaderIosApp(
             book = positionedPaneBook,
             onBack = onBack,
             onOpenSplit = onOpenSplit,
+            // Android parity (PdfViewerScreen.showBanner): page-edit confirmations and reader
+            // errors surface in the app banner instead of being silent.
+            onBannerMessage = { message, isError ->
+                state = state.reduce(AppAction.BannerShown(BannerMessage(message, isError = isError)))
+            },
             readerAiAvailable = readerAiAvailable,
             readerExtrasState = readerExtrasState.copy(cloudTts = readerCloudTts.state),
             cloudTts = if (IosFeatureGating.SHOW_CLOUD_TTS) readerCloudTts else null,
@@ -9178,7 +9190,8 @@ private fun ReaderIosApp(
                                     "ai_settings_voices_desc",
                                     "Pick the voice used for read aloud. The model above decides which engine speaks.",
                                 ),
-                                keySavedMessage = readerString("ai_settings_key_saved", "key saved."),
+                                // Android appends "Key saved." after the provider label.
+                                keySavedMessage = readerString("ai_settings_key_saved", "Key saved."),
                                 backendStatusSignedIn = bridge.accountState.uid != null,
                                 backendStatusHasToken = !bridge.accountState.authToken.isNullOrBlank(),
                                 backendStatusHasWorkerUrl = IOS_READER_AI_WORKER_URL.isNotBlank(),

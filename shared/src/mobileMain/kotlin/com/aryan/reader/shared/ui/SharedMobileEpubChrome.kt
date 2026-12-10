@@ -838,8 +838,9 @@ internal fun SharedMobileEpubToolbarCustomizationSheet(
             SharedToolbarDragDropList(
                 flatItems = flatItems,
                 dragDropState = dragDropState,
-                emptyPlaceholderTitle = "Drop tools here",
-                moreMenuTitle = "More Menu",
+                emptyPlaceholderTitle = readerString("toolbar_drop_tools_here", "Drop tools here"),
+                // Android's key is "More menu"; keep its casing so both apps read alike.
+                moreMenuTitle = readerString("toolbar_more_menu", "More menu"),
                 toolRow = { item, isDragging ->
                     val tool = item.toolId?.let(ReaderTool::fromId)
                     if (tool != null) {
@@ -3195,9 +3196,17 @@ internal fun SharedMobileEpubBookReplacementControls(
                             )
                             Text(
                                 buildList {
-                                    add(if (rule.isRegex) "Regex" else "Plain text")
-                                    if (rule.wholeWord) add("whole word")
-                                    if (rule.matchCase) add("case-sensitive")
+                                    add(
+                                        if (rule.isRegex) {
+                                            readerString("tts_replacements_chip_regex", "Regex")
+                                        } else {
+                                            readerString("tts_replacements_plain_text", "Plain text")
+                                        }
+                                    )
+                                    if (rule.wholeWord) add(readerString("tts_replacements_chip_whole_word", "Whole word"))
+                                    if (rule.matchCase) {
+                                        add(readerString("tts_replacements_case_sensitive", "Case-sensitive"))
+                                    }
                                 }.joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

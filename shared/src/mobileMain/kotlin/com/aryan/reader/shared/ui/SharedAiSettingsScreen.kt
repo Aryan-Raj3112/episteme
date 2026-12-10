@@ -100,10 +100,12 @@ data class SharedAiSettingsStrings(
     val removeFavoriteDescription: String = "Remove from favorites",
     // Key save/delete outcomes. The host reports what actually happened so a
     // failed write is visible instead of looking like a no-op.
-    val onSaveKeyResult: (AiKeySaveResult) -> Unit = { },    // Section titles. Voice selection is its own section, separate from keys
+    val onSaveKeyResult: (AiKeySaveResult) -> Unit = { },
+    // Section titles. Voice selection is its own section, separate from keys
     // and models (Android keeps them on different screens).
     val voicesSectionTitle: String = "Read aloud voice",
     val voicesSectionDescription: String = "Pick the voice used for read aloud.",
+    /** Trailing half of the save banner; Android's title-cases it (`provider` + "Key saved."). */
     val keySavedMessage: String = "Key saved.",
     // Account reachability, so the backend line can say whether the wallet is
     // actually available. Hosts pass the live values.

@@ -35,7 +35,7 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
 | 5 | TT-2 | One failed chunk kills the whole iOS cloud session; Android retries. | fixed |
 | 6 | LB-2…LB-4 | Linked-folder book lifecycle on iOS: edits refused, Save/Share path-gated, delete path-gated. | open — needs a device pass |
 | 7 | DC-3 | iOS HTML import is unsanitized with JavaScript enabled. | open |
-| 8 | PD-2 | OCR Language row is not Pro-gated on iOS. | open |
+| 8 | PD-2 | OCR Language row is not Pro-gated on iOS. | **false finding** — already gated, and the PDF screen has no call site |
 | 9 | AI-14 | iOS EPUB summaries silently truncate chapters at 24 000 chars. | open |
 | 10 | AI-1 | iOS AI never streams; text appears only when the response completes. | open |
 | 11 | DC-4 | No generated covers for text formats on iOS (blank grid covers). | open |
@@ -86,7 +86,12 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
 - **PD-1 — `gap` — Smart Comic Zoom (bubble zoom) is Android-only.** Only the shared policy
   (`commonMain/.../pdf/PdfBubbleZoomPolicy.kt`) is portable; Android's detector/render
   (`app/.../pdf/PdfBubbleZoom.kt`) needs an ML runtime iOS does not ship (`IosSettingsParity.kt:10-15`).
-- **PD-2 — `behavior` — OCR Language row is not Pro-gated on iOS.** Shared gate:
+- **PD-2 — `false finding`, closed.** The row is already gated:
+  `SharedMobilePdfReaderScreen.kt:5735` hides `OCR_LANGUAGE` behind
+  `toolbarPreferences.isVisible(...)`, and neither `SharedMobilePdfReaderScreen` nor
+  `SharedMobilePdfReaderHost` has a call site in the current tree (no PDF route is wired), so there
+  is no live iOS surface to gate. Re-check if the PDF reader is ever hosted. Original note:
+  Shared gate:
   `ReaderOverflowMenu.kt:86` (`if (isPro && … OCR_LANGUAGE …)`). iOS builds its own available-tool
   set, `SharedMobilePdfReaderScreen.kt:5977+` (`SharedMobilePdfAvailableTools`), which always
   contains `OCR_LANGUAGE` and drives both visibility and customization. Android:
@@ -98,11 +103,13 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
   Android's `defaultPdfHiddenTools()` (`PdfPreferences.kt:100-106`). Remaining gap: the Android-only
   tool-order migration (`PdfPreferences.kt:146-171`) has no iOS twin, so a future tool lands at the
   tail of the iOS bar.
-- **PD-5 — `behavior` — iOS PDF TOC search is a flat substring filter**
+- **PD-5 — `behavior` — fixed.** Now uses shared `filterReaderTocEntries` with ancestors and
+  Android's `no_chapters_matching` empty state. iOS PDF TOC search was a flat substring filter
   (`SharedMobilePdfReaderScreen.kt:6639`) vs shared `filterReaderTocEntries` with ancestors and a
   no-results state (`PdfDrawer.kt:554`).
-- **PD-6 — `behavior` — iOS TOC "Locate" does nothing inside a collapsed ancestor** (Android
-  expands the chain first, `PdfDrawer.kt:708-741`).
+- **PD-6 — `behavior` — fixed.** "Locate" expands every collapsed ancestor via the new shared
+  `chainsForTocEntries` (`ReaderTocSearch.kt`) before scrolling, matching
+  `PdfDrawer.kt:708-741`; covered by `ReaderTocSearchTest`.
 - **PD-7 / AI-9 — `behavior` — No background PDF text index on iOS.** The index is built inside the
   query/Listen call and OCRs inline (`SharedMobilePdfSearch.ios.kt`); Android has Room FTS +
   background indexing + a progress banner (`PdfViewerScreen.kt:4115-4127`). Results are also paged
@@ -112,10 +119,13 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
   (`PdfDrawer.kt:859` pauses them on Android; iOS has no gate).
 - **PD-10 — fixed.** The PDF overflow menu is shared (`ReaderOverflowMenu.kt`), rendered by both.
 - **PD-11 — `iOS-only` — iOS persists per-book zoom + scroll lock; Android forgets both.**
-- **PD-12 — `cosmetic` — iOS PDF drawer/overflow strings are hardcoded English** ("Locate",
-  "Search chapters", "No bookmarks yet", …).
-- **PD-13 — `cosmetic` — Page-edit feedback banners missing on iOS** (`"Page added at N"`,
-  `"Page deleted"`, `"Extra page removed"`: `PdfViewerScreen.kt:1806,1950,2247`).
+- **PD-12 — `cosmetic` — fixed.** The PDF chapters/bookmarks/highlights drawers, annotation
+  sheet and settings panel now resolve through `readerString`/Android keys (`action_locate`,
+  `search_chapters_placeholder`, `no_bookmarks_yet`, `menu_add_note`, `label_replying_to`, …).
+- **PD-13 — `cosmetic` — fixed.** `SharedMobilePdfReaderScreen` gained an `onBannerMessage`
+  hook (wired to `AppAction.BannerShown` in `ReaderIosApp`), posting `msg_page_added_at` /
+  `msg_page_deleted` exactly where `PdfViewerScreen.kt:1806,1950` does. `"Extra page removed"`
+  (`:2247`) is still open: iOS has no equivalent "extra page" recovery path to trigger it.
 - **PD-14/PD-15/PD-18/PD-19 — `cosmetic` — TTS errors in a host banner vs inline, delete-page label
   wording, bookmark rows lack `page_of_pages`, dictionary row label differs.**
 - **PD-16/PD-17 — `cosmetic` (perf) — tool-order migration Android-only; search results paging.**
@@ -152,8 +162,11 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
 - **TT-11 — `cosmetic` — iOS device-voice preview caps at 2×** (`IosBookTtsListening.kt:444`) while
   the slider offers 3×.
 - **TT-12/13 — `cosmetic` — iOS now-playing lacks artwork/duration; no "preparing" notification state.**
-- **TT-14 — `behavior` (robustness) — iOS sends the stored speaker id verbatim; Android validates
-  it against the catalog.** A leftover Fish id makes every Gemini request fail, feeding TT-2.
+- **TT-14 — `behavior` (robustness) — fixed.** `normalizeReaderTtsSpeakerId` (shared) keeps
+  catalog voices, Fish reference ids and `fish-` voices and otherwise falls back to
+  `DEFAULT_CLOUD_TTS_SPEAKER_ID`; `ReaderAiByokSettings.sanitized()`, Android's
+  `normalizeTtsSpeakerId` and iOS's `sessionSpeaker()` all use it, so a leftover Fish id can no
+  longer fail every Gemini request. Covered by `ReaderExtrasModelsTest`.
 - **TT-15 — fixed.** Listen stamps each chunk with its real index, and the engine keys its
   prefetch map by the chunk's cache path (text+voice identity) instead of the list position, so a
   skip in either direction reuses the audio already synthesized for that text. Depth is still 1
@@ -180,7 +193,11 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
   page only for PDF Listen; iOS stores page + character offsets).
 - **AU-10 — `declared` — ogg/opus audiobooks are rejected at import on iOS** (AVFoundation).
 - **AU-11 — `behavior` (Android questionable) — Android Listen speed/pitch rewrites the reader's
-  stored TTS preferences; iOS keeps them separate.**
+  stored TTS preferences; iOS keeps them separate.** Partly aligned: a session that has no saved
+  speed/pitch now seeds from the reader's pick (`IosBookTtsListening.setReaderSpeedPitch`), so the
+  first Listen session matches what the reader expects; later sessions still use their own saved
+  values and nothing is written back to the reader. Deliberately *not* copied: Android's
+  persistence mutates reader prefs, which is the questionable half.
 - **AU-12 — `cosmetic` — iOS lock-screen title/artist ignores library metadata** (filename + tags).
 
 ## Library (LB)
@@ -359,7 +376,7 @@ testable. No status here — this is the list, not a plan.
 | --- | --- | --- | --- | --- |
 | SU-1 | EPUB slider chrome colors/state | `ReaderSliderChromeState.kt:93-152` | `commonMain/.../ui/SharedReaderSliderChrome.kt:28-67` | Near-verbatim (same 3f/4.5f thresholds, 0.44/0.52 alphas); Android-only bookmark/thumbnail colors are UI extras. |
 | SU-2 | PDF ink selection edit bar + style panel | `PdfAnnotationSelectionOverlay.kt:278-333` | `SharedPdfInkSelectionOverlay.kt:289-406` (`SharedPdfInkSelectionEditBar`, `SharedPdfSelectionStylePanel`, offset math at `:314-333`) | Shared already encodes Android's 108/12/8dp constants; palette is `List<Color>` vs `List<Int>` at the call site. |
-| SU-3 | TTS Gemini speaker catalog | `TtsUtils.kt:51-82` (used at `:86`, `TtsService.kt:1432`, `EpubReaderControls.kt:1168`) | `ReaderExtrasModels.kt:235-266` (`ReaderCloudTtsVoices`) | Lists identical except Sulafat description "Warn" vs "Warm". |
+| SU-3 | TTS Gemini speaker catalog | `TtsUtils.kt:51-82` (used at `:86`, `TtsService.kt:1432`, `EpubReaderControls.kt:1168`) | `ReaderExtrasModels.kt:235-266` (`ReaderCloudTtsVoices`) | Fixed: Android now builds its catalog from `ReaderCloudTtsVoices`, so both say "Warm". |
 | SU-4 | Audiobook extension helpers | `data/AudiobookData.kt:146-147` | `AudiobookModels.kt:314-318` (`SharedAudiobookFormats`) | Byte-identical set; two call sites (`:71,130`). |
 | SU-5 | Cloud folder GC planner | `data/CloudFolderSyncGc.kt:24-44` (use `CloudFolderSyncWorker.kt:574`) | `commonMain/.../CloudFolderSyncGcPlan.kt:30-50` (iOS uses it at `LocalCloudFolderSyncFlow.swift:485`) | Shared file is a documented direct port. |
 | SU-6 | Cloud folder local-manifest builder/equivalence | `CloudFolderSyncWorker.kt:4393-4505` | `CloudFolderLocalManifest.kt:18-122` (iOS at `LocalCloudFolderSyncFlow.swift:68,104`) | Direct port; fixes drift risk. |
@@ -409,6 +426,17 @@ Apple Pencil eraser shortcut.
 Shelf delete removes from the shelf (LB-1) · cloud read-aloud speed/pitch with overlay sliders
 (TT-3/TT-4) · cloud prefetch keyed by chunk, not position (TT-15) · device read-aloud arbitrated
 against the audiobook (TT-16) · per-chunk retry budget before a cloud session gives up (TT-2).
+
+Small UI/logic divergences found in a follow-up sweep (Android as benchmark): page-edit banners
+(PD-13) · PDF TOC search + "Locate" ancestor expansion (PD-5/PD-6) · PDF drawer/annotation/settings
+localization (PD-12) · EPUB chrome + library search-row localization · scrub-bubble label now
+Android's `page_of_format` copy · Android's Gemini catalog built from shared `ReaderCloudTtsVoices`
+(SU-3: "Warn" vs "Warm") · speaker-id normalization shared (TT-14) · Listen seeds its first session
+from the reader's speed/pitch (AU-11, partial) · AI-settings save banner reads "Key saved."
+
+Two things deliberately **not** changed: iOS's "24 000"-style number grouping (cosmetic, dozens of
+sites — needs a product call before a sweeping change), and Listen's hardcoded English error strings
+("This chapter has no narration audio"), which Android hardcodes identically.
 
 ## Fixed since 2026-10-18
 
