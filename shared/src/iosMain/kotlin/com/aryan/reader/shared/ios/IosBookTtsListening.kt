@@ -542,8 +542,8 @@ internal class IosBookTtsListeningController(
                     SharedTtsListenStartPolicy.CHAPTER ->
                         (chapterIndex ?: savedChapter).coerceIn(0, content.chapters.lastIndex)
                 }
-                sessionSpeechRate = (saved?.speechRate ?: 1f).coerceIn(0.5f, 3f)
-                sessionPitch = (saved?.pitch ?: 1f).coerceIn(0.5f, 2f)
+                sessionSpeechRate = (saved?.speechRate ?: readerSpeedRate).coerceIn(0.5f, 3f)
+                sessionPitch = (saved?.pitch ?: readerSpeedPitchValue).coerceIn(0.5f, 2f)
                 startOverlaySession(book, content, requestedChapter)
                 return@launch
             }
@@ -591,8 +591,8 @@ internal class IosBookTtsListeningController(
                 0
             }
             wantsPlayback = true
-            sessionSpeechRate = (saved?.speechRate ?: 1f).coerceIn(0.5f, 3f)
-            sessionPitch = (saved?.pitch ?: 1f).coerceIn(0.5f, 2f)
+            sessionSpeechRate = (saved?.speechRate ?: readerSpeedRate).coerceIn(0.5f, 3f)
+            sessionPitch = (saved?.pitch ?: readerSpeedPitchValue).coerceIn(0.5f, 2f)
             preparedError = null
             sessionFinished = false
             sessionEndedByStop = false
@@ -1245,6 +1245,24 @@ internal class IosBookTtsListeningController(
     /** True when this build can serve cloud speech for Listen. */
     val isCloudAvailable: Boolean get() = cloudTts != null
 
+    /**
+     * The reader's stored rate/pitch, used to seed a book's first Listen session.
+     *
+     * Android benchmark: `defaultBookTtsProgress` seeds the per-book row with
+     * `loadTtsSpeechRate`/`loadTtsPitch`, so a listener who set 1.5× in the reader hears 1.5×
+     * the first time they open Listen. iOS had no per-book row, so every book's first session
+     * started at 1× regardless of the reader. Listen's own change still only updates this
+     * session's saved progress (see [setParameters]). [setReaderSpeedPitch] keeps these in step
+     * with the device engine, which owns that store.
+     */
+    private var readerSpeedRate = 1f
+    private var readerSpeedPitchValue = 1f
+
+    fun setReaderSpeedPitch(rate: Float, pitch: Float) {
+        readerSpeedRate = rate
+        readerSpeedPitchValue = pitch
+    }
+
     fun setParameters(rate: Float, pitch: Float) {
         val safeRate = rate.coerceIn(0.5f, 3f)
         val safePitch = pitch.coerceIn(0.5f, 2f)
@@ -1252,10 +1270,10 @@ internal class IosBookTtsListeningController(
         sessionPitch = safePitch
         persistNow(progressFor(currentChapterIndex, currentChunkIndex.coerceAtLeast(0), completed = false))
         val chunk = currentChunks.getOrNull(currentChunkIndex) ?: return
-        // In-memory push (see startEngineAt): Listen's rate must not rewrite the reader's stored
-        // pick. The device engine needs a restart to breathe the new rate; the cloud player
-        // takes it as a live playback parameter, so the chunk keeps playing (Android benchmark:
-        // SET_PLAYBACK_PARAMS only restarts local speech).
+        // In-memory push (see startEngineAt): the change belongs to this Listen session and its
+        // saved progress, not to the reader's stored pick. The device engine needs a restart to
+        // breathe the new rate; the cloud player takes it as a live playback parameter, so the
+        // chunk keeps playing (Android benchmark: SET_PLAYBACK_PARAMS only restarts local speech).
         if (sessionEngineIsCloud) {
             cloudTts?.setSpeechParameters(safeRate, safePitch)
             return
