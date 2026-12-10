@@ -8,14 +8,15 @@ This complements `docs/shared-parity-migration.md` (which is about collapsing An
 implementation into `shared/`). This doc answers a different question: *where do the two apps
 actually behave differently?*
 
-- **Revision:** 2026-12-10, `ccd08dd99` (supersedes the 2026-10-18 pass). Source-level only —
+- **Revision:** 2026-12-11 (supersedes the 2026-12-10 pass at `ccd08dd99`). Source-level only —
   not device-verified, except where noted.
 - File:line references are from the audited revision and will drift. Each item's **Status** is
   the source of truth; append a dated line to [§ Status log](#status-log) when something lands.
 - Severity legend: `gap` (feature missing on one side) · `behavior` (same feature, different
   result) · `cosmetic` (presentation/i18n only) · `declared` (deliberate, documented divergence;
   listed so it is tracked, not accidentally "fixed").
-- `docs/` is git-ignored (`.gitignore:53`), so this file is a working note, not shipped history.
+- `docs/` is otherwise git-ignored; `.gitignore` un-ignores this file so the audit travels with the
+  commits it describes.
 - Root-cause clusters are called out where several findings share one fix.
 
 Cross-references use the area IDs (`EP-1`, `PD-3`, …). The cross-cutting de-duplication list is
@@ -27,11 +28,11 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
 
 | # | ID | What | Status |
 | --- | --- | --- | --- |
-| 1 | LB-1 | Multi-select **Delete inside a shelf permanently deletes the books on iOS**; Android removes them from the shelf only. | open |
-| 2 | TT-3 / TT-4 | iOS cloud read-aloud **ignores speed/pitch** and the overlay offers no slider; the Fish request hardcodes 1×. | open |
-| 3 | TT-15 | iOS cloud read-aloud **prefetch can never hit** — every chunk transition re-synthesizes. | open |
-| 4 | TT-16 | **Device read-aloud doesn't arbitrate with an imported audiobook** on iOS. | open |
-| 5 | TT-2 | One failed chunk kills the whole iOS cloud session; Android retries. | open |
+| 1 | LB-1 | Multi-select **Delete inside a shelf permanently deletes the books on iOS**; Android removes them from the shelf only. | fixed |
+| 2 | TT-3 / TT-4 | iOS cloud read-aloud **ignores speed/pitch** and the overlay offers no slider; the Fish request hardcodes 1×. | fixed |
+| 3 | TT-15 | iOS cloud read-aloud **prefetch can never hit** — every chunk transition re-synthesizes. | fixed |
+| 4 | TT-16 | **Device read-aloud doesn't arbitrate with an imported audiobook** on iOS. | fixed |
+| 5 | TT-2 | One failed chunk kills the whole iOS cloud session; Android retries. | fixed |
 | 6 | LB-2…LB-4 | Linked-folder book lifecycle on iOS: edits refused, Save/Share path-gated, delete path-gated. | open — needs a device pass |
 | 7 | DC-3 | iOS HTML import is unsanitized with JavaScript enabled. | open |
 | 8 | PD-2 | OCR Language row is not Pro-gated on iOS. | open |
@@ -126,17 +127,18 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
   (Listen) install `MPRemoteCommandCenter`; `IosSharedMobileCloudTts.ios.kt` installs none, so
   screen-off gives no control for the reader's cloud read-aloud. Android: MediaSession for every
   engine (`tts/TtsService.kt`).
-- **TT-2 — `behavior` — One chunk synthesis/decode failure kills the iOS cloud session.**
-  `IosSharedMobileCloudTts.ios.kt:860-864,1620-1630`; only HTTP 429 retries once (`:798-816`).
-  Android: `MAX_CHUNK_GENERATION_FAILURES = 2` (`TtsPlaybackManager.kt:110,2500-2560`).
-- **TT-3 — `behavior`/`gap` — iOS cloud speed/pitch is a no-op.** No rate reaches the cloud engine;
-  the cache file and synthesis keys are text+voice only
-  (`IosSharedMobileCloudTts.ios.kt:1736-1745`), playback is 1× (`:1148-1163`), and the Fish
-  request hardcodes `prosody.speed = 1` (`:985-987`). Android applies
-  `PlaybackParameters(speed, pitch)` to both engines (`TtsPlaybackManager.kt:758-765,1526-1535`).
-- **TT-4 — `gap` — iOS cloud overlay has no speed/pitch controls.**
-  `SharedMobileEpubChrome.kt:1850-1855` documents the omission; Android renders them for every
-  engine. *Pairs with TT-3: `AVPlayer.rate` is the rate API that comment says does not exist.*
+- **TT-2 — fixed.** The cloud loop counts failures per chunk (keyed by its cache path) through
+  `shouldGiveUpSharedTtsChunkGeneration`, retries the same chunk while the budget lasts, and only
+  then surfaces the error; a new session starts with a fresh budget. Android's
+  `MAX_CHUNK_GENERATION_FAILURES = 2` is the benchmark. *Not device-verified.*
+- **TT-3 — fixed.** `SharedMobileEpubCloudTts.start`/`setSpeechParameters` carry speed and pitch;
+  the iOS cloud player is an `AVAudioEngine` graph (`AVAudioPlayerNode` → `AVAudioUnitTimePitch`),
+  so rate and pitch are live playback parameters, applied the way Android's `PlaybackParameters`
+  are. Synthesis stays at 1× and the cache key stays text+voice, so no re-synthesis per rate.
+- **TT-4 — fixed.** The shared cloud overlay renders the same `SharedEpubTtsSliderBlock` speed and
+  pitch controls as the device engine, behind `SharedMobileEpubCloudTts.supportsSpeechParameters`
+  (both platforms report `true`). Moves persist into the reader's stored values, which seed the
+  next session — matching Android reading `playback_speed`/`playback_pitch` at START.
 - **TT-5 — `behavior` — Prefetch depth: Android 5 chunks ahead, iOS 1** (and only on the Fish REST
   path). `TtsPlaybackManager.kt:106,2498-2503` vs `IosSharedMobileCloudTts.ios.kt:1236-1240,1258`.
 - **TT-6 — `behavior` — Gemini Live: Android streams PCM progressively; iOS buffers the whole turn**
@@ -152,15 +154,13 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
 - **TT-12/13 — `cosmetic` — iOS now-playing lacks artwork/duration; no "preparing" notification state.**
 - **TT-14 — `behavior` (robustness) — iOS sends the stored speaker id verbatim; Android validates
   it against the catalog.** A leftover Fish id makes every Gemini request fail, feeding TT-2.
-- **TT-15 — `behavior` — iOS cloud prefetch can never hit.** Listen maps every chunk to `index = 0`
-  (`IosBookTtsListening.kt:1370-1372`) while the engine stores prefetched audio under the list
-  position (`IosSharedMobileCloudTts.ios.kt:1258-1260,1282`) and reads it by `chunk.index`
-  (`:872-876`). Every transition re-synthesizes, and same-text chapters share one cache entry.
-  Android keys by the real index (`TtsPlaybackManager.kt:2498-2504`).
-- **TT-16 — `behavior` — Device read-aloud does not arbitrate with an imported audiobook on iOS.**
-  Only the cloud path calls `onTtsSessionActivated` (`ReaderIosApp.kt:4110-4125`); starting device
-  read-aloud under a playing audiobook leaves both audible. The reverse direction is handled
-  (`:8514,8527`).
+- **TT-15 — fixed.** Listen stamps each chunk with its real index, and the engine keys its
+  prefetch map by the chunk's cache path (text+voice identity) instead of the list position, so a
+  skip in either direction reuses the audio already synthesized for that text. Depth is still 1
+  (see TT-5) and still Fish-REST only.
+- **TT-16 — fixed.** The device engine now reports to `SharedListeningArbiter` on `SPEAKING`, with
+  the owner read from its surface tag (so a Listen local session cannot release itself), exactly
+  like the cloud path.
 
 ## Audiobooks / Listen (AU)
 
@@ -190,13 +190,10 @@ in [§ Safe unification candidates](#safe-unification-candidates-android--shared
 > (`ReaderIosApp.kt:7872`), but its shelf-crud wiring is separate from the unified surface, so treat
 > a capability as reachable only when the unified screen gets it.
 
-- **LB-1 — `behavior` — Multi-select Delete inside a shelf permanently deletes the books on iOS.**
-  Unified screen: `SharedMobileLibraryScreens.kt:419` (`delete = … { showDeleteBooks = true }`),
-  `:1160-1200` (folder warning + `actions.deleteBooks(selectedIds)`); host purges files and sets
-  `recordCloudDeletion = true` (`ReaderIosApp.kt:8309-8322`). The screen keeps shelf context in a
-  local `selectedShelfId` (`:300,856`) and never sets `state.viewingShelfId`, so the live
-  remove-from-shelf path (`:1804`, `ReaderIosApp.kt:7972`) is unreachable. Android:
-  `UnifiedLibraryScreen.kt:824-830` swaps to remove-from-shelf inside a shelf. Data loss.
+- **LB-1 — fixed.** The unified screen now reads shelf context from `state.viewingShelfId` (the
+  host copies it in via `onViewingShelfIdChange`, so selection also survives navigation), and
+  Delete inside a shelf opens the remove-from-shelf dialog wired to
+  `SharedLibraryEditor.removeBooksFromShelf`. Covered by `SharedMobileLibraryMutationsTest`.
 - **LB-2/LB-3/LB-4 — `behavior` — Linked-folder book lifecycle on iOS is gated on a plain path.**
   Swift handlers are now bookmark-aware (`ContentView.swift:1134-1167,1232-1268`), but Kotlin still
   refuses in-place EPUB rewrites (`ReaderIosApp.kt:11082-11100`) and share/export requires
@@ -407,6 +404,12 @@ Pen Playground debug-only · PDF default system-UI mode · per-clip media-overla
 (needs an iOS sample of the Android word-drop before converging) · iPhone Duo layout ·
 Apple Pencil eraser shortcut.
 
+## Fixed since 2026-12-10
+
+Shelf delete removes from the shelf (LB-1) · cloud read-aloud speed/pitch with overlay sliders
+(TT-3/TT-4) · cloud prefetch keyed by chunk, not position (TT-15) · device read-aloud arbitrated
+against the audiobook (TT-16) · per-chunk retry budget before a cloud session gives up (TT-2).
+
 ## Fixed since 2026-10-18
 
 DOC/PPTX open gate · cover editor in Book Info · Drive→CloudKit folder sync and cloud-root
@@ -426,3 +429,7 @@ grid · EPUB reflow callbacks wired in the shared chrome · PDF overflow menu sh
 ## Status log
 
 - **2026-12-10** — Audit refreshed at `ccd08dd99`. October items re-verified; fixes recorded above.
+- **2026-12-11** — P0 batch landed: LB-1, TT-3/TT-4, TT-15, TT-16, TT-2. Compiles on iOS (device +
+  simulator) and both Android variants; shared desktop suite green except three pre-existing
+  failures (`PdfOcrGateTest` ×2, `SharedEpubPaginationCacheTest` ×1) that also fail on the
+  untouched tree.
