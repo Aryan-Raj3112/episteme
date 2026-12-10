@@ -43,6 +43,14 @@ class ReaderTocSearchTest {
         assertEquals(listOf(true), result.map { it.matchesQuery })
     }
 
+    @Test
+    fun `reveal chain expands every collapsed ancestor`() {
+        assertEquals(setOf(0, 1, 2), chainsForTocEntries(sampleToc, listOf(2), { it.depth }))
+        assertEquals(setOf(0, 1, 2, 3), chainsForTocEntries(sampleToc, listOf(1, 2, 3), { it.depth }))
+        // An out-of-range index is ignored rather than throwing.
+        assertEquals(emptySet(), chainsForTocEntries(sampleToc, listOf(9), { it.depth }))
+    }
+
     private data class TocItem(
         val title: String,
         val depth: Int
