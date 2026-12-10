@@ -2603,7 +2603,7 @@ private fun PdfViewerScreenContent(
         allAnnotations = loaded
         textBoxes.addAll(loadedBoxes)
         userHighlights.addAll(loadedHighlights)
-        readerPersistence.recordLoadedSidecars(loaded, loadedBoxes, loadedHighlights)
+        readerPersistence.recordLoadedSidecars(loadingBookId, loaded, loadedBoxes, loadedHighlights)
         annotationSession = annotationSession.reduce(
             SharedPdfAnnotationSessionAction.LoadCompleted(
                 bookId = loadingBookId,

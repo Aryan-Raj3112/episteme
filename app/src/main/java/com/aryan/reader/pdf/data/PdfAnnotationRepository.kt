@@ -22,9 +22,7 @@ package com.aryan.reader.pdf.data
 import android.content.Context
 import com.aryan.reader.data.AndroidBookArtifactPaths
 import com.aryan.reader.logCloudAnnotationSyncTrace
-import com.aryan.reader.shared.pdf.SharedPdfAnnotationSidecarCodec
 import com.aryan.reader.shared.pdf.SharedPdfLegacyInkStreamEncoder
-import com.aryan.reader.data.writeJsonAtomically
 import com.aryan.reader.data.writeJsonAtomicallyIfChanged
 import com.aryan.reader.data.withSidecarIoLock
 import kotlinx.coroutines.Dispatchers
@@ -46,17 +44,13 @@ class PdfAnnotationRepository(private val context: Context) {
         return File(dir, name)
     }
 
-    private fun getDeletedFile(bookId: String): File {
-        val dir = File(context.filesDir, "annotations")
-        if (!dir.exists()) dir.mkdirs()
-        // Length-bounded: raw titles can exceed the 255-byte filename limit.
-        val name = AndroidBookArtifactPaths.sidecarName(
-            prefix = "deleted_annotation_",
-            sanitizedId = bookId.replace("/", "_"),
-            stableKey = bookId,
-        )
-        return File(dir, name)
-    }
+    private fun getDeletedFile(bookId: String): File = PdfAnnotationDeletionStore.file(context, bookId)
+
+    /** Non-null artifact path for import/restore paths; [getAnnotationFileForSync] is null when empty. */
+    fun getAnnotationFilePath(bookId: String): File = getFile(bookId)
+
+    /** Non-null tombstone path for import/restore paths, even when no tombstones exist yet. */
+    fun getDeletedAnnotationsFilePath(bookId: String): File = getDeletedFile(bookId)
 
     suspend fun saveAnnotations(bookId: String, annotations: Map<Int, List<PdfAnnotation>>) {
         withContext(Dispatchers.IO) {
@@ -105,6 +99,7 @@ class PdfAnnotationRepository(private val context: Context) {
         return withContext(Dispatchers.IO) {
             try {
                 val file = getFile(bookId)
+                val deletedIds = PdfAnnotationDeletionStore.read(context, bookId).keys
                 // Read under the same lock writers use: without it a reader can
                 // land between the writer's backup rotation and staging install,
                 // see no destination, and return empty state that a later save
@@ -114,8 +109,15 @@ class PdfAnnotationRepository(private val context: Context) {
                         Timber.tag("AnnotationSync").d("Loaded local JSON for $bookId. Size: ${file.length()}")
                         // Streaming decode: annotation sidecars can grow to many MB and
                         // materializing the whole document OOMs under memory pressure.
-                        file.inputStream().use { stream ->
+                        val annotations = file.inputStream().use { stream ->
                             AnnotationSerializer.fromJson(stream)
+                        }
+                        if (deletedIds.isEmpty()) {
+                            annotations
+                        } else {
+                            annotations.mapValues { (_, pageAnnotations) ->
+                                pageAnnotations.filterNot { it.id in deletedIds }
+                            }.filterValues { it.isNotEmpty() }
                         }
                     } else {
                         Timber.tag("AnnotationSync").d("No local annotation file found for $bookId")
@@ -146,22 +148,11 @@ class PdfAnnotationRepository(private val context: Context) {
         val ids = annotationIds.mapNotNull { it.takeIf(String::isNotBlank) }.toSet()
         if (ids.isEmpty()) return
         withContext(Dispatchers.IO) {
+            PdfAnnotationDeletionStore.record(context, bookId, ids, deletedAt)
             val file = getDeletedFile(bookId)
-            file.withSidecarIoLock {
-                val existing = if (file.isFile) {
-                    SharedPdfAnnotationSidecarCodec.annotationDeletionsFromJson(file.readText())
-                } else {
-                    emptyMap()
-                }
-                val next = existing.toMutableMap()
-                ids.forEach { id -> next[id] = maxOf(next[id] ?: 0L, deletedAt) }
-                val json = SharedPdfAnnotationSidecarCodec.annotationDeletionsJson(next)
-                if (file.isFile && file.readText() == json) return@withSidecarIoLock
-                file.writeJsonAtomically(json)
-                logCloudAnnotationSyncTrace {
-                    "android.repository.mark_deleted_ink book=$bookId ids=${ids.sorted()} " +
-                        "bytes=${file.length()} ts=${file.lastModified()}"
-                }
+            logCloudAnnotationSyncTrace {
+                "android.repository.mark_deleted_ink book=$bookId ids=${ids.sorted()} " +
+                    "bytes=${file.length()} ts=${file.lastModified()}"
             }
         }
     }
@@ -172,34 +163,17 @@ class PdfAnnotationRepository(private val context: Context) {
         timestamp: Long? = null
     ) {
         withContext(Dispatchers.IO) {
+            PdfAnnotationDeletionStore.replace(context, bookId, deletions, timestamp)
             val file = getDeletedFile(bookId)
-            file.withSidecarIoLock {
-                if (deletions.isEmpty()) {
-                    if (file.exists()) file.delete()
-                    return@withSidecarIoLock
-                }
-                val json = SharedPdfAnnotationSidecarCodec.annotationDeletionsJson(deletions)
-                if (!file.isFile || file.readText() != json) {
-                    file.writeJsonAtomically(json)
-                }
-                timestamp?.takeIf { it > 0L }?.let(file::setLastModified)
-                logCloudAnnotationSyncTrace {
-                    "android.repository.replace_deleted_ink book=$bookId count=${deletions.size} " +
-                        "bytes=${file.length()} ts=${file.lastModified()}"
-                }
+            logCloudAnnotationSyncTrace {
+                "android.repository.replace_deleted_ink book=$bookId count=${deletions.size} " +
+                    "bytes=${file.length()} ts=${file.lastModified()}"
             }
         }
     }
 
     fun getDeletedAnnotationsFileForSync(bookId: String): File? {
         val file = getDeletedFile(bookId)
-        val deletions = file.withSidecarIoLock {
-            if (file.isFile) {
-                SharedPdfAnnotationSidecarCodec.annotationDeletionsFromJson(file.readText())
-            } else {
-                emptyMap()
-            }
-        }
-        return if (deletions.isNotEmpty()) file else null
+        return if (PdfAnnotationDeletionStore.read(context, bookId).isNotEmpty()) file else null
     }
 }

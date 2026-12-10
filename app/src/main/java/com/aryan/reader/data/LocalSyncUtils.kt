@@ -918,6 +918,9 @@ object LocalSyncUtils {
         if (temp.contains(".sync-conflict")) {
             temp = temp.substringBefore(".sync-conflict")
         }
+        if (temp.contains(".sync-backup")) {
+            temp = temp.substringBefore(".sync-backup")
+        }
         temp = temp.substringBeforeLast(".json")
         if (temp.endsWith(ANNOTATION_SUFFIX)) {
             temp = temp.substring(0, temp.length - ANNOTATION_SUFFIX.length)
@@ -969,7 +972,9 @@ object LocalSyncUtils {
     private fun String.matchesJsonSidecarStem(stem: String): Boolean {
         return this == "$stem.json" ||
             startsWith("$stem.sync-conflict") ||
-            startsWith("$stem.json.sync-conflict")
+            startsWith("$stem.json.sync-conflict") ||
+            startsWith("$stem.sync-backup") ||
+            startsWith("$stem.json.sync-backup")
     }
 
     private fun uniqueFolderSyncTempName(baseName: String): String {
@@ -1008,6 +1013,143 @@ object LocalSyncUtils {
             null
         }
     }
+
+    /**
+     * Resolves Syncthing conflict copies even for books that are not saved again.
+     *
+     * Previously conflict copies were cleaned only as a side effect of writing that book's
+     * sidecar. A book that stayed read-only kept its `.sync-conflict` files forever, and the
+     * stale payload was re-merged on every scan. This sweep merges every readable conflict group
+     * into its canonical sidecar and deletes the losers. It is a no-op when the folder has no
+     * conflict copies, so it is cheap enough to run on each folder sync.
+     */
+    suspend fun reconcileSidecarConflicts(
+        context: Context,
+        sourceFolderUri: Uri
+    ): Int = withContext(Dispatchers.IO) {
+        try {
+            val syncDir = ensureSyncDir(context, sourceFolderUri, createIfMissing = false)
+                ?: return@withContext 0
+            val entries = syncDir.entries
+            var resolved = reconcileAnnotationConflictCopies(context, sourceFolderUri, entries)
+            resolved += reconcileMetadataConflictCopies(context, sourceFolderUri, entries)
+            if (resolved > 0) {
+                Timber.tag(TAG).i("Reconciled $resolved conflict sidecar group(s) in $sourceFolderUri")
+            }
+            resolved
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Failed to reconcile sidecar conflicts in $sourceFolderUri")
+            0
+        }
+    }
+
+    /** Local-file variant of [reconcileSidecarConflicts] for app-managed folders. */
+    suspend fun reconcileSidecarConflictsFromAppStorage(root: File): Int = withContext(Dispatchers.IO) {
+        try {
+            val syncDir = File(root, SYNC_SUBFOLDER_NAME)
+            if (!syncDir.isDirectory) return@withContext 0
+            val files = syncDir.listFiles().orEmpty().filter { it.isFile }
+            var resolved = 0
+
+            val annotationBookIds = files.asSequence()
+                .filter { it.name.isSidecarConflictCopy() && isAnnotationSidecarCandidateName(it.name) }
+                .mapNotNull { file ->
+                    parseAnnotationSidecarFile(file, extractLegacyAnnotationBookId(file.name))?.bookId
+                }
+                .toSet()
+            annotationBookIds.forEach bookLoop@{ bookId ->
+                val candidates = files.filter { isAnnotationCandidateForBook(it.name, bookId) }
+                val parsed = candidates.mapNotNull { file ->
+                    parseAnnotationSidecarFile(file, extractLegacyAnnotationBookId(file.name))
+                }
+                if (parsed.size != candidates.size || parsed.isEmpty()) return@bookLoop
+                val merged = mergeParsedAnnotationSidecars(parsed) ?: return@bookLoop
+                if (saveAnnotationSidecarToAppStorage(root, bookId, merged.data, merged.timestamp)) {
+                    resolved++
+                }
+            }
+
+            val metadataByBook = linkedMapOf<String, FolderBookMetadata>()
+            files.asSequence()
+                .filter { it.name.isSidecarConflictCopy() && isMetadataSidecarCandidateName(it.name) }
+                .forEach { file ->
+                    val metadata = runCatching { FolderBookMetadata.fromJsonString(file.readText()) }
+                        .getOrNull()
+                        ?: return@forEach
+                    val existing = metadataByBook[metadata.bookId]
+                    if (existing == null || metadata.lastModifiedTimestamp > existing.lastModifiedTimestamp) {
+                        metadataByBook[metadata.bookId] = metadata
+                    }
+                }
+            metadataByBook.values.forEach { metadata ->
+                if (saveMetadataToAppStorage(root, metadata)) resolved++
+            }
+            if (resolved > 0) {
+                Timber.tag(TAG).i("Reconciled $resolved conflict sidecar group(s) in app storage $root")
+            }
+            resolved
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Failed to reconcile app-storage sidecar conflicts in $root")
+            0
+        }
+    }
+
+    private suspend fun reconcileAnnotationConflictCopies(
+        context: Context,
+        sourceFolderUri: Uri,
+        entries: List<SyncFileEntry>,
+    ): Int {
+        val conflictBookIds = entries.asSequence()
+            .filter { it.name.isSidecarConflictCopy() && isAnnotationSidecarCandidateName(it.name) }
+            .mapNotNull { entry ->
+                parseAnnotationSidecar(context, entry, extractLegacyAnnotationBookId(entry.name))?.bookId
+            }
+            .toSet()
+        var resolved = 0
+        conflictBookIds.forEach bookLoop@{ bookId ->
+            val candidates = entries.filter { isAnnotationCandidateForBook(it.name, bookId) }
+            val parsed = candidates.mapNotNull { entry ->
+                parseAnnotationSidecar(context, entry, extractLegacyAnnotationBookId(entry.name))
+            }
+            if (parsed.size != candidates.size || parsed.isEmpty()) return@bookLoop
+            val merged = mergeParsedAnnotationSidecars(parsed) ?: return@bookLoop
+            if (saveAnnotationSidecar(context, sourceFolderUri, bookId, merged.data, merged.timestamp)) {
+                resolved++
+            }
+        }
+        return resolved
+    }
+
+    private suspend fun reconcileMetadataConflictCopies(
+        context: Context,
+        sourceFolderUri: Uri,
+        entries: List<SyncFileEntry>,
+    ): Int {
+        val metadataByBook = linkedMapOf<String, FolderBookMetadata>()
+        entries.asSequence()
+            .filter { it.name.isSidecarConflictCopy() && isMetadataSidecarCandidateName(it.name) }
+            .forEach { entry ->
+                val metadata = readDocumentText(context.contentResolver, entry.uri)
+                    ?.let { runCatching { FolderBookMetadata.fromJsonString(it) }.getOrNull() }
+                    ?: return@forEach
+                val existing = metadataByBook[metadata.bookId]
+                if (existing == null || metadata.lastModifiedTimestamp > existing.lastModifiedTimestamp) {
+                    metadataByBook[metadata.bookId] = metadata
+                }
+            }
+        var resolved = 0
+        metadataByBook.values.forEach { metadata ->
+            if (saveMetadataToFolder(context, sourceFolderUri, metadata)) resolved++
+        }
+        return resolved
+    }
+
+    private fun String.isSidecarConflictCopy(): Boolean =
+        contains(".sync-conflict") && !contains(".sync-conflict-episteme-")
 
     suspend fun deleteBookSidecars(
         context: Context,
@@ -1253,6 +1395,11 @@ object LocalSyncUtils {
                 runCatching { FolderBookMetadata.fromJsonString(file.readText()) }.getOrNull()
             }.maxByOrNull { it.lastModifiedTimestamp }
             if (current != null && current.lastModifiedTimestamp > metadata.lastModifiedTimestamp) {
+                // The canonical/newer sidecar wins, but stale conflict copies still need to go.
+                val target = File(syncDir, localFolderSyncMetadataFileName(metadata.bookId))
+                candidates
+                    .filterNot { it.absolutePath == target.absolutePath }
+                    .forEach { it.delete() }
                 return@withContext true
             }
 

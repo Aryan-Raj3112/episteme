@@ -6890,10 +6890,8 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                         "appliedAnnTs=$appliedAnnotationTimestamp rawPreview=${jsonString.take(80).replace('\n', ' ')}"
                 }
 
-                val inkFile = pdfAnnotationRepository.getAnnotationFileForSync(bookId) ?: File(
-                    appContext.filesDir, "annotations/annotation_$bookId.json"
-                )
-                val deletedInkFile = File(appContext.filesDir, "annotations/deleted_annotation_$bookId.json")
+                val inkFile = pdfAnnotationRepository.getAnnotationFilePath(bookId)
+                val deletedInkFile = pdfAnnotationRepository.getDeletedAnnotationsFilePath(bookId)
                 val richTextFile = pdfRichTextRepository.getFileForSync(bookId)
                 val layoutFile = pageLayoutRepository.getLayoutFile(bookId)
                 val textBoxFile = pdfTextBoxRepository.getFileForSync(bookId)

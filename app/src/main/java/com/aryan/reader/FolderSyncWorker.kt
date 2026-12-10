@@ -658,6 +658,14 @@ class FolderSyncWorker(
                     recentFilesRepository.getFilesBySourceFolder(folderUriString)
                 }
             }
+            // Clean stale Syncthing/app conflict copies even for books that are not saved again.
+            // Without this sweep a conflict file can stay in the folder indefinitely, and its
+            // stale payload is merged back on every scan.
+            val conflictGroupsReconciled = if (appStorageRoot != null) {
+                LocalSyncUtils.reconcileSidecarConflictsFromAppStorage(appStorageRoot)
+            } else {
+                LocalSyncUtils.reconcileSidecarConflicts(appContext, folderUri)
+            }
             sidecarsImported += importAnnotationSidecarsForBooks(
                 folderUri = folderUri,
                 folderUriString = folderUriString,
@@ -669,7 +677,7 @@ class FolderSyncWorker(
             cloudFolderLogD(
                 "event=folder_index_sidecars operation=$operation correlation=$correlation root=$safeRoot " +
                     "phase=${if (metadataOnly) "metadata_only" else "post_scan"} " +
-                    "imported=$sidecarsImported",
+                    "imported=$sidecarsImported conflictsReconciled=$conflictGroupsReconciled",
             )
 
             val elapsed = ReaderPerfLog.elapsedMs(folderStart)

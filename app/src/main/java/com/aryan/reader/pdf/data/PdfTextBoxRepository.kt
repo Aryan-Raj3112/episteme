@@ -74,9 +74,11 @@ class PdfTextBoxRepository(private val context: Context) {
             // writer's backup rotation and staging install would otherwise
             // see no destination and return empty state that a later save
             // persists as a wipe.
+            val deletedIds = PdfAnnotationDeletionStore.read(context, bookId).keys
             file.withSidecarIoLock {
                 if (file.exists()) {
-                    TextBoxSerializer.fromJson(file.readText())
+                    val textBoxes = TextBoxSerializer.fromJson(file.readText())
+                    if (deletedIds.isEmpty()) textBoxes else textBoxes.filterNot { it.id in deletedIds }
                 } else {
                     emptyList()
                 }

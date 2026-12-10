@@ -775,13 +775,10 @@ class RecentFilesRepository(
             }
 
             // 1. Ink
-            val inkFile = pdfAnnotationRepository.getAnnotationFileForSync(bookId) ?: File(
-                context.filesDir, "annotations/annotation_$bookId.json"
-            )
-            writeSafe("ink", inkFile)
+            writeSafe("ink", pdfAnnotationRepository.getAnnotationFilePath(bookId))
             writeSafe(
                 SharedPdfAnnotationSidecarCodec.KEY_PDF_ANNOTATION_DELETIONS,
-                File(context.filesDir, "annotations/deleted_annotation_$bookId.json")
+                pdfAnnotationRepository.getDeletedAnnotationsFilePath(bookId),
             )
 
             // 2. Text
@@ -1383,8 +1380,12 @@ class RecentFilesRepository(
         }
 
         renameSafely(
-            pdfAnnotationRepository.getAnnotationFileForSync(oldId) ?: File(context.filesDir, "annotations/annotation_$oldId.json"),
-            pdfAnnotationRepository.getAnnotationFileForSync(newId) ?: File(context.filesDir, "annotations/annotation_$newId.json")
+            pdfAnnotationRepository.getAnnotationFilePath(oldId),
+            pdfAnnotationRepository.getAnnotationFilePath(newId),
+        )
+        renameSafely(
+            pdfAnnotationRepository.getDeletedAnnotationsFilePath(oldId),
+            pdfAnnotationRepository.getDeletedAnnotationsFilePath(newId),
         )
         renameSafely(pdfRichTextRepository.getFileForSync(oldId), pdfRichTextRepository.getFileForSync(newId))
         renameSafely(pageLayoutRepository.getLayoutFile(oldId), pageLayoutRepository.getLayoutFile(newId))

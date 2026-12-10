@@ -261,6 +261,38 @@ class PdfReaderRepositoryTest {
     }
 
     @Test
+    fun `PdfAnnotationRepository does not load tombstoned ink even if the artifact is stale`() = runTest {
+        val context = contextWithFilesDir(tempRoot("annotation-load-deleted"))
+        val repository = PdfAnnotationRepository(context)
+        val annotation = PdfAnnotation(
+            type = AnnotationType.INK,
+            pageIndex = 0,
+            points = listOf(PdfPoint(0.1f, 0.2f, 1L)),
+            color = Color.Black,
+            strokeWidth = 1f,
+            id = "deleted-ink",
+        )
+        repository.saveAnnotations("book", mapOf(0 to listOf(annotation)))
+        repository.markAnnotationsDeleted("book", listOf("deleted-ink"), deletedAt = 1L)
+
+        assertTrue(repository.loadAnnotations("book").isEmpty())
+    }
+
+    @Test
+    fun `annotation tombstone paths stay length bounded and match import paths`() = runTest {
+        val context = contextWithFilesDir(tempRoot("annotation-long-id"))
+        val repository = PdfAnnotationRepository(context)
+        val bookId = "folder/" + "very-long-title-".repeat(30) + ".pdf"
+
+        repository.markAnnotationsDeleted(bookId, listOf("gone"), deletedAt = 42L)
+
+        val file = requireNotNull(repository.getDeletedAnnotationsFileForSync(bookId))
+        assertEquals(repository.getDeletedAnnotationsFilePath(bookId), file)
+        assertTrue(file.name.length <= 200)
+        assertTrue(file.readText().contains("gone"))
+    }
+
+    @Test
     fun `PdfHighlightRepository saves loads deletes empty highlights and clears all`() = runTest {
         val context = contextWithFilesDir(tempRoot("highlights"))
         val repository = PdfHighlightRepository(context)
