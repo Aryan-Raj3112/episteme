@@ -8327,6 +8327,20 @@ private fun ReaderIosApp(
                                         }
                                     },
                                     onCreateShelf = { name -> state = state.createIosShelf(name, emptySet()) },
+                                    onAddBooksToShelves = { bookIds, shelfIds ->
+                                        SharedLibraryEditor.addBooksToShelvesInState(
+                                            state = state,
+                                            bookIds = bookIds,
+                                            shelfIds = shelfIds,
+                                        )?.let { state = it }
+                                    },
+                                    // Inside a shelf, selection delete removes the books from that
+                                    // shelf (Android's `removeContextualItemsFromShelf`) instead of
+                                    // purging them; the shelf stays open.
+                                    onRemoveBooksFromShelf = { shelfId, bookIds ->
+                                        SharedLibraryEditor.removeBooksFromShelf(state, shelfId, bookIds)
+                                            ?.let { state = it }
+                                    },
                                     onImportBooks = onImportBooks,
                                     onAddAudiobookFile = onImportAudiobookFile,
                                     onAddAudiobookMultiple = onImportAudiobookMultiple,
@@ -8363,6 +8377,14 @@ private fun ReaderIosApp(
                                     onOpenSettings = { utilityScreen = IosUtilityScreen.SETTINGS },
                                     onOpenAppTheme = { showAppThemePanel = true },
                                     onOpenFonts = { utilityScreen = IosUtilityScreen.FONTS },
+                                    onViewingShelfIdChange = { shelfId ->
+                                        state = state.copy(
+                                            viewingShelfId = shelfId,
+                                            isAddingBooksToShelf = false,
+                                            addBooksSource = AddBooksSource.UNSHELVED,
+                                            booksSelectedForAdding = emptySet(),
+                                        )
+                                    },
                                     onOpenAiSettings = { utilityScreen = IosUtilityScreen.AI_SETTINGS },
                                     onOpenAccountDrawer = { scope.launch { accountDrawerState.open() } },
                                     accountAvatar = {

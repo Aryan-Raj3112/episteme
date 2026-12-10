@@ -198,6 +198,13 @@ fun SharedMobileUnifiedLibraryScreen(
     onOpenSettings: () -> Unit,
     onOpenAppTheme: () -> Unit,
     onOpenFonts: () -> Unit,
+    /**
+     * The open shelf changed, or `null` for "back to the shelves grid". Hosts persist this in
+     * [SharedReaderScreenState.viewingShelfId] so the shelf survives navigation and relaunch.
+     */
+    onViewingShelfIdChange: (String?) -> Unit = {},
+    onAddBooksToShelves: (Set<String>, Set<String>) -> Unit = { _, _ -> },
+    onRemoveBooksFromShelf: (String, Set<String>) -> Unit = { _, _ -> },
     onOpenAiSettings: () -> Unit = {},
     onOpenAccountDrawer: () -> Unit = {},
     onSortOrderChange: (SortOrder) -> Unit = {},
@@ -297,13 +304,16 @@ fun SharedMobileUnifiedLibraryScreen(
     var section by remember(initialSection) {
         mutableStateOf(MobileUnifiedLibrarySection.fromPersisted(initialSection))
     }
-    var selectedShelfId by remember { mutableStateOf<String?>(null) }
+    // The open shelf lives in the shared state (Android benchmark): selection delete, the shelf's
+    // own actions and restore-after-relaunch all read the same [SharedReaderScreenState.viewingShelfId].
+    val selectedShelfId = state.viewingShelfId
     var selectedTagId by remember { mutableStateOf<String?>(null) }
     var showCreateShelf by remember { mutableStateOf(false) }
     var showCreateShelfFromSelection by remember { mutableStateOf(false) }
     var showAddToShelf by remember { mutableStateOf(false) }
     var tagDialogBookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showDeleteBooks by remember { mutableStateOf(false) }
+    var showRemoveBooksFromShelf by remember { mutableStateOf(false) }
     var playerBook by remember { mutableStateOf<SharedAudiobook?>(null) }
     var showPlayerSheet by remember { mutableStateOf(false) }
     var ttsPlayerItem by remember { mutableStateOf<SharedTtsListenItem?>(null) }
@@ -416,7 +426,15 @@ fun SharedMobileUnifiedLibraryScreen(
             exportAnnotations = if (selectionCapabilities.exportAnnotations) {
                 selectedBook?.let { book -> ({ actions.exportAnnotations(book) }) }
             } else null,
-            delete = if (selectionCapabilities.delete) ({ showDeleteBooks = true }) else null,
+            // Inside a shelf, "delete" means remove from that shelf; on the library surface it
+            // stays a destructive permanent delete. Same rule and icon as Android.
+            delete = if (selectionCapabilities.delete) {
+                if (selectedShelfId != null) {
+                    { showRemoveBooksFromShelf = true }
+                } else {
+                    { showDeleteBooks = true }
+                }
+            } else null,
             clear = actions::clearSelection,
         )
     }
@@ -462,7 +480,7 @@ fun SharedMobileUnifiedLibraryScreen(
                         onClick = {
                             closeDrawerAnd {
                                 section = destination.section
-                                selectedShelfId = null
+                                onViewingShelfIdChange(null)
                                 selectedTagId = null
                                 onSectionChange(section.persistedValue)
                             }
@@ -506,7 +524,7 @@ fun SharedMobileUnifiedLibraryScreen(
                     topInset = railTopInset,
                     onDestinationSelected = { destination ->
                         section = destination.section
-                        selectedShelfId = null
+                        onViewingShelfIdChange(null)
                         selectedTagId = null
                         onSectionChange(section.persistedValue)
                     },
@@ -598,9 +616,11 @@ fun SharedMobileUnifiedLibraryScreen(
                         if (section == MobileUnifiedLibrarySection.TAGS && selectedTagId != null) {
                             selectedTagId = null
                         } else {
-                            selectedShelfId = selectedShelfId
-                                ?.let { id -> state.shelves.firstOrNull { it.id == id } }
-                                ?.parentShelfId
+                            onViewingShelfIdChange(
+                                selectedShelfId
+                                    ?.let { id -> state.shelves.firstOrNull { it.id == id } }
+                                    ?.parentShelfId,
+                            )
                         }
                     },
                     onAccount = onOpenAccountDrawer,
@@ -632,7 +652,7 @@ fun SharedMobileUnifiedLibraryScreen(
                             appearance = drawerModel.appearance,
                             onDestinationSelected = { destination ->
                                 section = destination.section
-                                selectedShelfId = null
+                                onViewingShelfIdChange(null)
                                 selectedTagId = null
                                 onSectionChange(section.persistedValue)
                             },
@@ -853,7 +873,7 @@ fun SharedMobileUnifiedLibraryScreen(
                             shelfName = { it.name },
                             shelfBookCountLabel = { shelf -> shelf.subtitleLabel() },
                             bookKey = { it.id },
-                            onShelfSelected = { selectedShelfId = it.id },
+                            onShelfSelected = { onViewingShelfIdChange(it.id) },
                             bookCard = { book ->
                                 SharedMobileBookCard(
                                     book = book,
@@ -886,7 +906,7 @@ fun SharedMobileUnifiedLibraryScreen(
                             density = homeDensity,
                             modifier = Modifier.fillMaxSize(),
                             childShelves = selectedChildShelves,
-                            onChildShelfSelected = { selectedShelfId = it.id },
+                            onChildShelfSelected = { onViewingShelfIdChange(it.id) },
                             foldersSectionLabel = readerString("section_folders", "Folders"),
                             filesSectionLabel = readerString("section_files", "Files"),
                             emptyShelfLabel = readerString("shelf_empty", "This shelf is empty"),
@@ -895,7 +915,7 @@ fun SharedMobileUnifiedLibraryScreen(
                                     SharedMobileShelfBreadcrumb(
                                         entries = shelvesBreadcrumb,
                                         onNavigate = { entry ->
-                                            selectedShelfId = entry.id
+                                            onViewingShelfIdChange(entry.id)
                                         },
                                         homeContentDescription = readerString("tab_shelves", "Shelves"),
                                         modifier = Modifier.padding(horizontal = 20.dp).padding(top = 12.dp),
@@ -1156,6 +1176,36 @@ fun SharedMobileUnifiedLibraryScreen(
                 },
             )
         }
+    }
+    if (showRemoveBooksFromShelf) {
+        val shelf = selectedShelfId?.let { id -> state.shelves.firstOrNull { it.id == id } }
+        val removeCount = selectedIds.size
+        // Only books actually on this shelf leave it, so the copy counts those.
+        val memberCount = selectedIds.count { id -> shelf?.books?.any { it.id == id } == true }
+        SharedMobileDeleteConfirmationDialog(
+            title = readerQuantityString(
+                "dialog_remove_from_shelf",
+                removeCount,
+                "Remove book from shelf?",
+                "Remove books from shelf?",
+                removeCount,
+            ),
+            body = readerQuantityString(
+                "dialog_remove_from_shelf_desc",
+                removeCount,
+                "Remove %1\$d book from \"%2\$s\"? The book will remain in the library.",
+                "Remove %1\$d books from \"%2\$s\"? The books will remain in the library.",
+                memberCount.takeIf { it > 0 } ?: removeCount,
+                shelf?.name.orEmpty(),
+            ),
+            confirmLabel = readerString("action_remove", "Remove"),
+            onDismiss = { showRemoveBooksFromShelf = false },
+            onConfirm = {
+                val shelfId = shelf?.id
+                if (shelfId != null) onRemoveBooksFromShelf(shelfId, selectedIds)
+                showRemoveBooksFromShelf = false
+            },
+        )
     }
     if (showDeleteBooks) {
         val actions = contextualActions

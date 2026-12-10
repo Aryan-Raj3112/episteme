@@ -444,6 +444,41 @@ class SharedMobileLibraryMutationsTest {
     }
 
     @Test
+    fun `removing books from a shelf keeps them in the library`() {
+        val kept = BookItem("kept", "/managed/kept.epub", FileType.EPUB, "kept.epub", timestamp = 1L)
+        val removed = BookItem("removed", "/managed/removed.epub", FileType.EPUB, "removed.epub", timestamp = 2L)
+        val shelf = Shelf(
+            id = "reading",
+            name = "Reading",
+            type = ShelfType.MANUAL,
+            books = listOf(kept, removed),
+            directBooks = listOf(kept, removed),
+            directBookAddedAt = mapOf(kept.id to 1L, removed.id to 2L),
+        )
+        val other = Shelf("other", "Other", ShelfType.MANUAL, books = listOf(removed))
+        val state = SharedReaderScreenState(
+            shelves = listOf(shelf, other),
+            rawLibraryBooks = listOf(kept, removed),
+            libraryBooks = listOf(kept, removed),
+            selectedBookIds = setOf(kept.id, removed.id),
+            viewingShelfId = shelf.id,
+        )
+
+        val next = requireNotNull(SharedLibraryEditor.removeBooksFromShelf(state, shelf.id, setOf(kept.id, removed.id)))
+
+        // The shelf loses its members, but the books survive everywhere else.
+        assertEquals(emptyList(), next.shelves.first { it.id == shelf.id }.books)
+        assertEquals(emptyList(), next.shelves.first { it.id == shelf.id }.directBooks)
+        assertEquals(listOf(removed.id), next.shelves.first { it.id == other.id }.books.map { it.id })
+        assertEquals(listOf(kept.id, removed.id), next.rawLibraryBooks.map { it.id })
+        assertEquals(emptySet(), next.selectedBookIds)
+        assertEquals(shelf.id, next.viewingShelfId)
+
+        val noMembers = SharedLibraryEditor.removeBooksFromShelf(state, "missing", setOf(kept.id))
+        assertNull(noMembers)
+    }
+
+    @Test
     fun `mobile library navigation restores only an existing shelf`() {
         val shelf = Shelf("reading", "Reading", ShelfType.MANUAL, books = emptyList())
         val state = SharedReaderScreenState(shelves = listOf(shelf))
