@@ -688,6 +688,44 @@ private data class ParsedEpubNavigation(
     val chapterMetadata: Map<String, MobileEpubNcxChapterMetadata> = emptyMap()
 )
 
+fun epub3TocNodes(
+    manifest: Collection<MobileEpubManifestItem>,
+    archiveText: (String) -> String?
+): List<MobileEpubNcxNavigationNode> {
+    val whitespace = Regex("""\s+""")
+    val navPath = manifest.firstOrNull { "nav" in it.properties.split(whitespace) }?.absPath
+        ?: return emptyList()
+    val document = archiveText(navPath)?.removePrefix("\uFEFF")?.let(::parseSharedXmlDocument)
+        ?: return emptyList()
+    val toc = document.descendants("nav").firstOrNull {
+        "toc" in it.attribute("epub:type").orEmpty().split(whitespace)
+    } ?: return emptyList()
+
+    fun listNodes(parent: SharedXmlDocumentNode): List<MobileEpubNcxNavigationNode> {
+        val list = parent.children.firstOrNull { it.localName == "ol" } ?: return emptyList()
+        return list.children.filter { it.localName == "li" }.mapNotNull { item ->
+            val children = listNodes(item)
+            val heading = item.children.firstOrNull { it.localName == "a" || it.localName == "span" }
+            val href = heading?.attribute("href")?.decodeEpubEntities()?.trim().orEmpty()
+            val path = href.substringBefore('#').substringBefore('?')
+            // A grouping label without a link opens its first listed section.
+            val target = when {
+                href.isEmpty() -> children.firstOrNull()?.absolutePath
+                path.isEmpty() -> navPath
+                else -> safeEpubPathOrNull(resolveMobileEpubReference(navPath, decodeMobileEpubUrl(path)))
+            } ?: return@mapNotNull null
+            MobileEpubNcxNavigationNode(
+                label = heading?.textContent()?.decodeEpubEntities()?.trim()?.replace(whitespace, " "),
+                absolutePath = target,
+                fragmentId = if (href.isEmpty()) children.firstOrNull()?.fragmentId else
+                    href.substringAfter('#', "").takeIf(String::isNotEmpty)?.let(::decodeMobileEpubUrl),
+                children = children
+            )
+        }
+    }
+    return listNodes(toc)
+}
+
 private fun parseEpubNavigation(
     archiveText: (String) -> String?,
     spineNode: SharedXmlDocumentNode,
@@ -697,10 +735,11 @@ private fun parseEpubNavigation(
         spineTocId = spineNode.attribute("toc"),
         manifest = manifest.values.toList()
     )
-    val ncxPath = ncxId?.let(manifest::get)?.absPath
-        ?: return ParsedEpubNavigation()
-    val ncxText = archiveText(ncxPath) ?: return ParsedEpubNavigation()
-    val ncx = parseSharedXmlDocument(ncxText) ?: error("EPUB NCX document is malformed: $ncxPath")
+    val ncxPath = ncxId?.let(manifest::get)?.absPath.orEmpty()
+    val navNodes = epub3TocNodes(manifest.values, archiveText)
+    val ncx = ncxPath.takeIf(String::isNotEmpty)?.let(archiveText)?.let {
+        parseSharedXmlDocument(it) ?: if (navNodes.isEmpty()) error("EPUB NCX document is malformed: $ncxPath") else null
+    }
 
     fun nodes(parent: SharedXmlDocumentNode): List<MobileEpubNcxNavigationNode> =
         parent.children.filter { it.name == "navPoint" }.map { point ->
@@ -715,12 +754,12 @@ private fun parseEpubNavigation(
             )
         }
 
-    val navigationNodes = ncx.descendantsNamed("navMap").firstOrNull()?.let(::nodes).orEmpty()
+    val navigationNodes = navNodes.ifEmpty { ncx?.descendantsNamed("navMap")?.firstOrNull()?.let(::nodes).orEmpty() }
     val tableOfContents = flattenMobileEpubNcxNavigation(navigationNodes).map { entry ->
         SharedEpubTocEntry(entry.label, entry.absolutePath, entry.fragmentId, entry.depth)
     }
 
-    val pageNodes = ncx.descendantsNamed("pageList").firstOrNull()?.children.orEmpty()
+    val pageNodes = ncx?.descendantsNamed("pageList")?.firstOrNull()?.children.orEmpty()
         .filter { it.name == "pageTarget" }
         .map { target ->
             val rawSrc = target.firstChildNamed("content")?.attribute("src")
