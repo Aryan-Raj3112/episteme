@@ -52,8 +52,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,7 +113,7 @@ fun AiHubBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTabIndex by remember { mutableIntStateOf(0) }
     val ttsController = rememberTtsController()
-    val ttsState by ttsController.ttsState.collectAsState()
+    val ttsState by ttsController.ttsState.collectAsStateWithLifecycle()
 
     LaunchedEffect(currentChapterIndex) {
         onClearSummary()
@@ -489,8 +489,7 @@ fun ManageCacheTab(bookTitle: String, summaryCacheManager: SummaryCacheManager, 
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
             LazyColumn(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
-                items(cachedItems.size) { index ->
-                    val item = cachedItems[index]
+                items(cachedItems, key = { it.chapterIndex }) { item ->
                     var expanded by androidx.compose.runtime.remember { mutableStateOf(false) }
 
                     Column(modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }) {

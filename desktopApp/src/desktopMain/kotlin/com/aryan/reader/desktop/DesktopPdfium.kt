@@ -73,7 +73,7 @@ data class DesktopPdfDocument(
     var embeddedAnnotations: List<SharedPdfEmbeddedAnnotation> by mutableStateOf(initialEmbeddedAnnotations)
         private set
 
-    private val textPageCache = LinkedHashMap<Int, DesktopPdfTextPageData>()
+    private val textPageCache = boundedTextPageCache()
     private val searchIndex = SharedPdfSearchIndex(pageCount)
 
     fun replaceEmbeddedAnnotations(annotations: List<SharedPdfEmbeddedAnnotation>) {
@@ -175,6 +175,19 @@ data class DesktopPdfTextPageData(
     val text: String = "",
     val chars: List<DesktopPdfTextChar> = emptyList()
 )
+
+/**
+ * Per-document text-page cache. Access-ordered and capped so a long PDF does not keep every page's
+ * character geometry for the whole session; the search index keeps its own text, so evicting here
+ * only costs a re-extract on the next selection or hit-test.
+ */
+internal const val DesktopPdfTextPageCacheMaxEntries = 64
+
+internal fun boundedTextPageCache(): MutableMap<Int, DesktopPdfTextPageData> =
+    object : LinkedHashMap<Int, DesktopPdfTextPageData>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, DesktopPdfTextPageData>?): Boolean =
+            size > DesktopPdfTextPageCacheMaxEntries
+    }
 
 internal class DesktopPdfPasswordException(fileName: String) : IllegalStateException(
     "A password is required or the supplied password is incorrect for $fileName."

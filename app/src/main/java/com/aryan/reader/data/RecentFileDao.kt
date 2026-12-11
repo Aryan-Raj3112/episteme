@@ -36,6 +36,11 @@ data class SearchIndexBookRow(
     val fileContentModifiedTimestamp: Long,
 )
 
+data class BookIdAndName(
+    val bookId: String,
+    val displayName: String,
+)
+
 /** Startup repair only needs paths and flags, not descriptions/bookmarks/cover JSON. */
 data class LibraryRepairRow(
     val bookId: String,
@@ -80,6 +85,13 @@ interface RecentFileDao {
      */
     @Query("SELECT bookId FROM recent_files")
     suspend fun getAllBookIds(): List<String>
+
+    /**
+     * Id and display name only, for callers that filter by file name. Skips the
+     * JSON blob columns that [getAllFiles] drags through for every row.
+     */
+    @Query("SELECT bookId, displayName FROM recent_files")
+    suspend fun getAllBookNames(): List<BookIdAndName>
 
     @Query("UPDATE recent_files SET isReflowPreferred = :isPreferred WHERE bookId = :bookId")
     suspend fun updateReflowPreference(bookId: String, isPreferred: Boolean)

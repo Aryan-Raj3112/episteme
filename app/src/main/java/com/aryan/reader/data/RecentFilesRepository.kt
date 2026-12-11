@@ -164,6 +164,10 @@ class RecentFilesRepository(
         recentFileDao.getAllBookIds().toSet()
     }
 
+    override suspend fun getAllBookNamesForFilter(): List<BookIdAndName> = withContext(Dispatchers.IO) {
+        recentFileDao.getAllBookNames()
+    }
+
     override suspend fun clearAllLocalData() = withContext(Dispatchers.IO) {
         // Keep the database cleanup together so a successful remote clear
         // cannot leave orphaned library metadata behind.

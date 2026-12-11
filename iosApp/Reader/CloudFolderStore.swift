@@ -222,10 +222,23 @@ final class CloudFolderStore {
         return rows
     }
 
-    private func writeOutbox(_ rows: [String: OutboxRow]) {
+    /// Caller must already hold `queue`.
+    private func writeOutboxUnlocked(_ rows: [String: OutboxRow]) {
         let url = directory.appendingPathComponent("outbox.json")
         guard let data = try? JSONEncoder().encode(rows) else { return }
-        queue.sync { writeAtomically(data, to: url) }
+        writeAtomically(data, to: url)
+    }
+
+    /// Atomic read-modify-write of the outbox file. Every outbox mutation goes through here so the
+    /// read and the write happen under one lock acquisition. A read outside the lock followed by a
+    /// locked write can drop another lane's row, and the old per-call pattern re-read and re-wrote
+    /// the full file for each row a pass completed.
+    private func mutateOutbox(_ mutate: (inout [String: OutboxRow]) -> Void) {
+        queue.sync {
+            var rows = readOutbox()
+            mutate(&rows)
+            writeOutboxUnlocked(rows)
+        }
     }
 
     func enqueueOperation(
@@ -235,89 +248,85 @@ final class CloudFolderStore {
         sourcePath: String?,
         now: Date = Date()
     ) {
-        var rows = readOutbox()
         let id = CloudFolderSyncSwiftBridgeKt.cloudFolderOutboxOperationId(
             operation: operation,
             accountId: accountId,
             rootId: rootId
         )
-        rows[id] = OutboxRow(
-            operationId: id,
-            rootId: rootId,
-            nodeId: operation.nodeId,
-            kind: CloudFolderSyncSwiftBridgeKt.cloudFolderOperationKindName(operation: operation),
-            direction: CloudFolderSyncSwiftBridgeKt.cloudFolderOperationDirectionName(operation: operation),
-            relativePath: operation.relativePath,
-            previousRelativePath: operation.previousRelativePath,
-            contentHash: operation.contentHash,
-            sizeBytes: operation.sizeBytes,
-            revision: operation.revision,
-            sourceNodeId: operation.sourceNodeId,
-            sourcePath: sourcePath,
-            state: "PENDING",
-            attempts: rows[id]?.attempts ?? 0,
-            nextAttemptAt: now.timeIntervalSince1970,
-            lastError: nil
-        )
-        writeOutbox(rows)
+        mutateOutbox { rows in
+            rows[id] = OutboxRow(
+                operationId: id,
+                rootId: rootId,
+                nodeId: operation.nodeId,
+                kind: CloudFolderSyncSwiftBridgeKt.cloudFolderOperationKindName(operation: operation),
+                direction: CloudFolderSyncSwiftBridgeKt.cloudFolderOperationDirectionName(operation: operation),
+                relativePath: operation.relativePath,
+                previousRelativePath: operation.previousRelativePath,
+                contentHash: operation.contentHash,
+                sizeBytes: operation.sizeBytes,
+                revision: operation.revision,
+                sourceNodeId: operation.sourceNodeId,
+                sourcePath: sourcePath,
+                state: "PENDING",
+                attempts: rows[id]?.attempts ?? 0,
+                nextAttemptAt: now.timeIntervalSince1970,
+                lastError: nil
+            )
+        }
     }
 
     /// Claim due rows (PENDING + nextAttemptAt elapsed), marking RUNNING.
     func claimDueOutbox(rootId: String, now: Date = Date(), limit: Int = 500) -> [OutboxRow] {
-        var rows = readOutbox()
-        let nowSeconds = now.timeIntervalSince1970
         var claimed: [OutboxRow] = []
-        for (id, row) in rows.sorted(by: { $0.key < $1.key }) {
-            if claimed.count >= limit { break }
-            guard row.rootId == rootId, row.state == "PENDING", row.nextAttemptAt <= nowSeconds else { continue }
-            var updated = row
-            updated.state = "RUNNING"
-            updated.attempts += 1
-            rows[id] = updated
-            claimed.append(updated)
+        mutateOutbox { rows in
+            let nowSeconds = now.timeIntervalSince1970
+            for (id, row) in rows.sorted(by: { $0.key < $1.key }) {
+                if claimed.count >= limit { break }
+                guard row.rootId == rootId, row.state == "PENDING", row.nextAttemptAt <= nowSeconds else { continue }
+                var updated = row
+                updated.state = "RUNNING"
+                updated.attempts += 1
+                rows[id] = updated
+                claimed.append(updated)
+            }
         }
-        if !claimed.isEmpty { writeOutbox(rows) }
         return claimed
     }
 
     func completeOutbox(operationId: String) {
-        var rows = readOutbox()
-        rows.removeValue(forKey: operationId)
-        writeOutbox(rows)
+        mutateOutbox { $0.removeValue(forKey: operationId) }
     }
 
     func failOutbox(operationId: String, error: String, retryAt: Date) {
-        var rows = readOutbox()
-        guard var row = rows[operationId] else { return }
-        row.state = "PENDING"
-        row.nextAttemptAt = retryAt.timeIntervalSince1970
-        row.lastError = String(error.prefix(500))
-        rows[operationId] = row
-        writeOutbox(rows)
+        mutateOutbox { rows in
+            guard var row = rows[operationId] else { return }
+            row.state = "PENDING"
+            row.nextAttemptAt = retryAt.timeIntervalSince1970
+            row.lastError = String(error.prefix(500))
+            rows[operationId] = row
+        }
     }
 
     func quarantineOutbox(operationId: String, error: String) {
-        var rows = readOutbox()
-        guard var row = rows[operationId] else { return }
-        row.state = "QUARANTINED"
-        row.nextAttemptAt = .greatestFiniteMagnitude
-        row.lastError = String(error.prefix(500))
-        rows[operationId] = row
-        writeOutbox(rows)
+        mutateOutbox { rows in
+            guard var row = rows[operationId] else { return }
+            row.state = "QUARANTINED"
+            row.nextAttemptAt = .greatestFiniteMagnitude
+            row.lastError = String(error.prefix(500))
+            rows[operationId] = row
+        }
     }
 
     /// Every executor run starts by re-queueing interrupted rows, mirroring
     /// Android's `resetRunningOutbox` per run.
     func resetRunningOutbox() {
-        var rows = readOutbox()
-        var changed = false
-        for (id, row) in rows where row.state == "RUNNING" {
-            var updated = row
-            updated.state = "PENDING"
-            rows[id] = updated
-            changed = true
+        mutateOutbox { rows in
+            for (id, row) in rows where row.state == "RUNNING" {
+                var updated = row
+                updated.state = "PENDING"
+                rows[id] = updated
+            }
         }
-        if changed { writeOutbox(rows) }
     }
 
     // MARK: - conflicts
@@ -417,9 +426,7 @@ final class CloudFolderStore {
     // MARK: - transfer state
 
     func clearTransferState(rootId: String) {
-        var outbox = readOutbox()
-        outbox = outbox.filter { $0.value.rootId != rootId }
-        writeOutbox(outbox)
+        mutateOutbox { $0 = $0.filter { $0.value.rootId != rootId } }
         clearConflicts(rootId: rootId)
         clearPendingMaterialization(rootId: rootId)
         clearProgress(rootId: rootId)

@@ -20,6 +20,8 @@ interface AndroidBookStore {
      * [getAllFilesForSync] builds.
      */
     suspend fun getAllBookIdsForMaintenance(): Set<String>
+    /** Id and display name per row, for filters that match on the file name only. */
+    suspend fun getAllBookNamesForFilter(): List<BookIdAndName>
     suspend fun addRecentFile(item: RecentFileItem)
     suspend fun addRecentFiles(items: List<RecentFileItem>)
     suspend fun updateUserEditableMetadata(

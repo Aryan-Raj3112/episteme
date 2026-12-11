@@ -144,29 +144,20 @@ struct ContentView: View {
                 let fontFiles = importKind == .fonts
                     ? urls.filter { self.supportedFontExtensions.contains($0.pathExtension.lowercased()) }
                     : urls
-                let importedFiles = fontFiles.compactMap { url in
-                    copyImportedFileToAppSupport(
-                        url,
-                        directoryName: importKind == .fonts ? "Fonts" : (importKind == .cover ? "Covers" : "Imports")
-                    )
-                }
-                if importKind == .fonts {
-                    bridge.recordImportedFonts(
-                        fileNames: importedFiles.map(\.name),
-                        filePaths: importedFiles.map(\.path),
-                        wasCancelled: false
-                    )
-                } else if importKind == .cover {
-                    bridge.recordImportedCover(filePath: importedFiles.first?.path)
-                } else {
-                    bridge.recordImportedFiles(
-                        fileNames: importedFiles.map(\.name),
-                        filePaths: importedFiles.map(\.path),
-                        contentIds: importedFiles.map(\.contentId),
-                        failedCount: Int32(urls.count - importedFiles.count),
-                        wasCancelled: false,
-                        autoOpen: importKind != .audiobookFile && importKind != .audiobookMultiple,
-                        enqueueHandoff: true,
+                let copyDirectoryName = importKind == .fonts ? "Fonts" : (importKind == .cover ? "Covers" : "Imports")
+                // Copying and hashing a book reads the whole file, so it runs off the main actor. The
+                // results come back as Sendable values and are reported to the bridge on main.
+                Task {
+                    let importedFiles = await Task.detached(priority: .userInitiated) {
+                        fontFiles.compactMap { url in
+                            copyImportedFileToAppSupport(url, directoryName: copyDirectoryName)
+                        }
+                    }.value
+                    recordImportedFiles(
+                        importKind: importKind,
+                        importedFiles: importedFiles,
+                        requestedCount: urls.count,
+                        bridge: bridge
                     )
                 }
             case .failure(let error):
@@ -238,13 +229,17 @@ struct ContentView: View {
                 bridge.clearLocalCloudData()
             }
             let legacyPaths = bridge.importedFilePathsMissingContentId()
-            let legacyContentIds = legacyPaths.map {
-                sha256FileId(URL(fileURLWithPath: $0)) ?? ""
+            // Backfill hashes every legacy file, so the hashing runs off the main actor and only the
+            // finished ids are handed back to the bridge on main.
+            Task {
+                let legacyContentIds = await Task.detached(priority: .utility) {
+                    legacyPaths.map { sha256FileId(URL(fileURLWithPath: $0)) ?? "" }
+                }.value
+                bridge.backfillImportedContentIds(
+                    filePaths: legacyPaths,
+                    contentIds: legacyContentIds
+                )
             }
-            bridge.backfillImportedContentIds(
-                filePaths: legacyPaths,
-                contentIds: legacyContentIds
-            )
             bridge.setFolderFileDeletionHandler { folderName, managedPaths in
                 deleteImportedFolderFiles(folderName: folderName, managedPaths: managedPaths)
             }
@@ -548,28 +543,60 @@ struct ContentView: View {
         Set(bridge.supportedFontExtensions())
     }
 
+    private func recordImportedFiles(
+        importKind: ImportKind,
+        importedFiles: [ImportedReaderFile],
+        requestedCount: Int,
+        bridge: ReaderIosBridge
+    ) {
+        if importKind == .fonts {
+            bridge.recordImportedFonts(
+                fileNames: importedFiles.map(\.name),
+                filePaths: importedFiles.map(\.path),
+                wasCancelled: false
+            )
+        } else if importKind == .cover {
+            bridge.recordImportedCover(filePath: importedFiles.first?.path)
+        } else {
+            bridge.recordImportedFiles(
+                fileNames: importedFiles.map(\.name),
+                filePaths: importedFiles.map(\.path),
+                contentIds: importedFiles.map(\.contentId),
+                failedCount: Int32(requestedCount - importedFiles.count),
+                wasCancelled: false,
+                autoOpen: importKind != .audiobookFile && importKind != .audiobookMultiple,
+                enqueueHandoff: true,
+            )
+        }
+    }
+
     private func handleExternalURL(_ url: URL) {
         openExternalURL(url, addToLibrary: bridge.shouldAddExternalFileToLibrary())
     }
 
     private func openExternalURL(_ url: URL, addToLibrary: Bool) {
         let requestId = UUID().uuidString
-        let imported = addToLibrary
-            ? copyImportedFileToAppSupport(url, directoryName: "Imports")
-            : copyExternalFileToTemporaryStorage(url, requestId: requestId)
-        guard let imported else {
-            // Android reports this through a toast (error_external_open_failed);
-            // surface the same banner in Compose instead of failing silently.
-            bridge.reportExternalOpenFailure(fileName: url.lastPathComponent)
-            return
+        // Hashing the copy reads the whole file, so the copy runs off the main actor.
+        Task {
+            let imported = await Task.detached(priority: .userInitiated) {
+                addToLibrary
+                    ? copyImportedFileToAppSupport(url, directoryName: "Imports")
+                    : copyExternalFileToTemporaryStorage(url, requestId: requestId)
+            }.value
+            guard let imported else {
+                // Android reports this through a toast (error_external_open_failed);
+                // surface the same banner in Compose instead of failing silently.
+                bridge.reportExternalOpenFailure(fileName: url.lastPathComponent)
+                return
+            }
+            bridge.openExternalFile(
+                fileName: imported.name,
+                filePath: imported.path,
+                contentId: imported.contentId,
+                addToLibrary: addToLibrary,
+                requestId: requestId,
+            )
         }
-        bridge.openExternalFile(
-            fileName: imported.name,
-            filePath: imported.path,
-            contentId: imported.contentId,
-            addToLibrary: addToLibrary,
-            requestId: requestId,
-        )
     }
 }
 
@@ -1902,7 +1929,7 @@ nonisolated private func sha256FileId(_ url: URL) -> String? {
     }
 }
 
-private func copyImportedFileToAppSupport(_ sourceURL: URL, directoryName: String) -> ImportedReaderFile? {
+nonisolated private func copyImportedFileToAppSupport(_ sourceURL: URL, directoryName: String) -> ImportedReaderFile? {
     let didStartAccessing = sourceURL.startAccessingSecurityScopedResource()
     defer {
         if didStartAccessing {
@@ -1947,7 +1974,7 @@ private func copyImportedFileToAppSupport(_ sourceURL: URL, directoryName: Strin
     }
 }
 
-private func copyExternalFileToTemporaryStorage(_ sourceURL: URL, requestId: String) -> ImportedReaderFile? {
+nonisolated private func copyExternalFileToTemporaryStorage(_ sourceURL: URL, requestId: String) -> ImportedReaderFile? {
     let fileManager = FileManager.default
     var requestDirectory: URL?
     var keepRequestDirectory = false
@@ -2000,7 +2027,7 @@ private func copyExternalFileToTemporaryStorage(_ sourceURL: URL, requestId: Str
     }
 }
 
-private func uniqueImportedFileName(_ fileName: String) -> String {
+nonisolated private func uniqueImportedFileName(_ fileName: String) -> String {
     let source = URL(fileURLWithPath: fileName)
     let baseName = source.deletingPathExtension().lastPathComponent
     let fileExtension = source.pathExtension

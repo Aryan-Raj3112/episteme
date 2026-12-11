@@ -80,6 +80,8 @@ object CssParser {
     private val ID_SELECTOR_REGEX by lazy(LazyThreadSafetyMode.PUBLICATION) { Regex("""#[^\s,]+""") }
     private val CLASS_ATTRIBUTE_SELECTOR_REGEX by lazy(LazyThreadSafetyMode.PUBLICATION) { Regex("""\.[^\s,]+|\[[^]]+]|:(?!:)[^\s,]+""") }
     private val TYPE_PSEUDO_ELEMENT_SELECTOR_REGEX by lazy(LazyThreadSafetyMode.PUBLICATION) { Regex("""(?<![.#\[])\b[a-zA-Z-]+|::[a-zA-Z-]+""") }
+    private val MIN_WIDTH_QUERY_REGEX by lazy(LazyThreadSafetyMode.PUBLICATION) { Regex("""min-width\s*:\s*([^)]+)""") }
+    private val MAX_WIDTH_QUERY_REGEX by lazy(LazyThreadSafetyMode.PUBLICATION) { Regex("""max-width\s*:\s*([^)]+)""") }
     private val TRANSIENT_PSEUDO_CLASSES = setOf("link", "visited", "hover", "active", "focus")
     private val UNSUPPORTED_PSEUDO_ELEMENTS = setOf("first-line", "marker", "selection")
     private data class FontSource(val url: String, val format: String?)
@@ -471,11 +473,11 @@ object CssParser {
             if (wantsDark && !isDarkTheme) return false
             if (wantsLight && isDarkTheme) return false
         }
-        Regex("""min-width\s*:\s*([^)]+)""").findAll(query).forEach { match ->
+        MIN_WIDTH_QUERY_REGEX.findAll(query).forEach { match ->
             val minWidth = parseCssDimension(match.groupValues[1], 16f, 1f, constraints.maxWidth)
             if (minWidth.isSpecified && minWidth.value > constraints.maxWidth) return false
         }
-        Regex("""max-width\s*:\s*([^)]+)""").findAll(query).forEach { match ->
+        MAX_WIDTH_QUERY_REGEX.findAll(query).forEach { match ->
             val maxWidth = parseCssDimension(match.groupValues[1], 16f, 1f, constraints.maxWidth)
             if (maxWidth.isSpecified && maxWidth.value < constraints.maxWidth) return false
         }

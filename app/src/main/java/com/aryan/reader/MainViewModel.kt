@@ -9704,8 +9704,8 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             val shelf = db.shelfDao().getShelfById(shelfId) ?: return@launch
             if (shelf.isSmart) return@launch
             val crossRefs = db.shelfDao().getCrossRefsForShelf(shelfId)
-            val manualOnlyBookIds = bookStore.getAllFilesForSync()
-                .filter { it.isManualOnlyReaderFile() }
+            val manualOnlyBookIds = bookStore.getAllBookNamesForFilter()
+                .filter { isManualOnlyReaderFileName(it.displayName) }
                 .mapTo(mutableSetOf()) { it.bookId }
             val bookIds = crossRefs.map { it.bookId }
                 .filterNot { it in manualOnlyBookIds }
