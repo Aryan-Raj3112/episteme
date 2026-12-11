@@ -56,6 +56,18 @@ val READER_GEMINI_TTS_MODEL_IDS = listOf(
  */
 fun isCloudTtsModelEnabled(ttsModel: String): Boolean =
     ttsModel in READER_GEMINI_TTS_MODEL_IDS || ttsModel in READER_FISH_TTS_MODEL_IDS
+
+/**
+ * Settings-aware variant: a hand-entered Gemini TTS model is a cloud model too.
+ * Without this a custom TTS id would read as "device speech" and silently turn
+ * cloud read-aloud off.
+ */
+fun ReaderAiByokSettings.isCloudTtsModelEnabled(ttsModel: String = this.ttsModel): Boolean {
+    if (isCloudTtsModelEnabled(ttsModel)) return true
+    val parsed = parseReaderAiModelId(ttsModel) ?: return false
+    if (parsed.first != "gemini") return false
+    return customTtsModels["gemini"].orEmpty().any { it.id == parsed.second }
+}
 const val DEFAULT_CLOUD_TTS_SPEAKER_ID = "Aoede"
 const val READER_TTS_CHUNK_MAX_LENGTH = 250
 private const val ReaderTtsStartTraceLogTag = "EpistemeDesktopTtsStartTrace"
@@ -113,22 +125,80 @@ data class ReaderAiByokSettings(
     // Provider-specific: Gemini prebuilt voice name, or Fish alias/reference_id.
     val ttsSpeakerId: String = DEFAULT_CLOUD_TTS_SPEAKER_ID,
     val serverBackedReaderAiFeatures: Boolean = false,
-    val serverBackedCloudTts: Boolean = false
+    val serverBackedCloudTts: Boolean = false,
+    // Text-only BYOK providers the user added (OpenAI, OpenRouter, ...).
+    val customProviders: List<ReaderAiCustomProvider> = emptyList(),
+    // Hand-entered text models per provider (id + display name).
+    val customModels: Map<String, List<ReaderAiCustomModel>> = emptyMap(),
+    // Hand-entered TTS models for gemini / fish only.
+    val customTtsModels: Map<String, List<ReaderAiCustomModel>> = emptyMap()
 ) {
+    /**
+     * Normalizes stored values without discarding the user's selection.
+     *
+     * Text models used to be filtered against the hardcoded
+     * [ReaderAiModelOptions] list, so a provider renaming or retiring a model
+     * silently erased the saved choice and switched the feature off. Stored ids
+     * are now kept as long as they parse; an id the provider no longer serves
+     * fails visibly at request time with a "pick another model" message
+     * instead of disappearing.
+     *
+     * TTS keeps its allow-list because it is limited to Gemini and Fish, but a
+     * hand-entered TTS model is kept too.
+     */
     fun sanitized(): ReaderAiByokSettings {
-        val knownTextModelIds = ReaderAiModelOptions.mapTo(mutableSetOf()) { it.id }
         val knownTtsModelIds = ReaderTtsByokOptions.mapTo(mutableSetOf()) { it.id } +
             setOf(GEMINI_CLOUD_TTS_MODEL_ID)
+        fun keepTtsModel(id: String): String {
+            val trimmed = id.trim()
+            if (trimmed.isBlank()) return ""
+            if (trimmed in knownTtsModelIds) return trimmed
+            val parsed = parseReaderAiModelId(trimmed) ?: return ""
+            val isCustomGemini = parsed.first == "gemini" &&
+                customTtsModels["gemini"].orEmpty().any { entry -> entry.id == parsed.second }
+            return trimmed.takeIf { isCustomGemini }.orEmpty()
+        }
+        fun keepTextModel(id: String): String {
+            val trimmed = id.trim()
+            if (trimmed.isBlank()) return ""
+            return trimmed.takeIf { parseReaderAiModelId(it) != null }.orEmpty()
+        }
+        val cleanedProviders = customProviders.mapNotNull { provider ->
+            val id = provider.id.trim()
+            val label = provider.label.trim()
+            val baseUrl = normalizeReaderAiBaseUrl(provider.baseUrl) ?: return@mapNotNull null
+            if (id.isBlank() || label.isBlank()) return@mapNotNull null
+            provider.copy(
+                id = id,
+                label = label,
+                baseUrl = baseUrl,
+                apiKey = provider.apiKey.trim(),
+                maxTokensField = provider.maxTokensField.trim()
+                    .takeIf { it == READER_AI_MAX_COMPLETION_TOKENS_FIELD }
+                    ?: READER_AI_MAX_TOKENS_FIELD,
+            )
+        }
+        fun cleanCustomModels(source: Map<String, List<ReaderAiCustomModel>>): Map<String, List<ReaderAiCustomModel>> =
+            source.mapNotNull { (provider, entries) ->
+                val cleaned = entries.mapNotNull { entry ->
+                    val id = entry.id.trim().removePrefix("models/")
+                    id.takeIf { it.isNotBlank() }?.let { ReaderAiCustomModel(it, entry.name.trim()) }
+                }.distinctBy { it.id }
+                if (cleaned.isEmpty()) null else provider.trim() to cleaned
+            }.toMap()
         return copy(
             geminiKey = geminiKey.trim(),
             groqKey = groqKey.trim(),
             fishKey = fishKey.trim(),
-            modelForAll = modelForAll.takeIf { it in knownTextModelIds }.orEmpty(),
-            defineModel = defineModel.takeIf { it in knownTextModelIds }.orEmpty(),
-            summarizeModel = summarizeModel.takeIf { it in knownTextModelIds }.orEmpty(),
-            recapModel = recapModel.takeIf { it in knownTextModelIds }.orEmpty(),
-            ttsModel = ttsModel.takeIf { it in knownTtsModelIds }.orEmpty(),
-            ttsSpeakerId = normalizeReaderTtsSpeakerId(ttsSpeakerId)
+            modelForAll = keepTextModel(modelForAll),
+            defineModel = keepTextModel(defineModel),
+            summarizeModel = keepTextModel(summarizeModel),
+            recapModel = keepTextModel(recapModel),
+            ttsModel = keepTtsModel(ttsModel),
+            ttsSpeakerId = normalizeReaderTtsSpeakerId(ttsSpeakerId),
+            customProviders = cleanedProviders,
+            customModels = cleanCustomModels(customModels),
+            customTtsModels = cleanCustomModels(customTtsModels)
         )
     }
 
@@ -145,6 +215,10 @@ data class ReaderAiByokSettings(
     }
 
     fun apiKeyFor(provider: String): String {
+        // A user-added provider owns its key. The legacy fields remain as a
+        // fallback so upgrades and TTS-only keys keep working.
+        val custom = customProviders.firstOrNull { it.id == provider }?.apiKey.orEmpty().trim()
+        if (custom.isNotBlank()) return custom
         return when (provider) {
             "gemini" -> geminiKey
             "groq" -> groqKey
@@ -156,13 +230,21 @@ data class ReaderAiByokSettings(
     // Provider selected for BYOK TTS ("gemini", "fish", or "" when unset).
     val ttsProvider: String get() = ttsModel.substringBefore(':', "").takeIf { ttsModel.contains(':') }.orEmpty()
 
-    val hasAnyAiKey: Boolean get() = geminiKey.isNotBlank() || groqKey.isNotBlank() || fishKey.isNotBlank()
+    val hasAnyAiKey: Boolean
+        get() = geminiKey.isNotBlank() || groqKey.isNotBlank() || fishKey.isNotBlank() ||
+            customProviders.any { it.apiKey.isNotBlank() }
     val areReaderAiFeaturesAvailable: Boolean get() = !hideReaderAiFeatures && (serverBackedReaderAiFeatures || hasAnyAiKey)
     // LEGACY: pre-Fish live-model check. Kept for older clients (notably iOS,
     // which still gates on it); Android uses isAnyByokTtsAvailable.
-    val isByokCloudTtsAvailable: Boolean get() = geminiKey.isNotBlank() && ttsModel == GEMINI_CLOUD_TTS_MODEL_ID
-    val isGeminiRestByokTtsAvailable: Boolean get() =
-        geminiKey.isNotBlank() && (ttsModel == GEMINI_TTS_MODEL_LITE_ID || ttsModel == GEMINI_TTS_MODEL_PREVIEW_ID)
+    val isByokCloudTtsAvailable: Boolean get() =
+        apiKeyFor("gemini").isNotBlank() && ttsModel == GEMINI_CLOUD_TTS_MODEL_ID
+    val isGeminiRestByokTtsAvailable: Boolean get() {
+        if (apiKeyFor("gemini").isBlank()) return false
+        if (ttsModel == GEMINI_TTS_MODEL_LITE_ID || ttsModel == GEMINI_TTS_MODEL_PREVIEW_ID) return true
+        val parsed = parseReaderAiModelId(ttsModel) ?: return false
+        return parsed.first == "gemini" &&
+            customTtsModels["gemini"].orEmpty().any { it.id == parsed.second }
+    }
     val isFishByokTtsAvailable: Boolean get() = fishKey.isNotBlank() && ttsModel in READER_FISH_TTS_MODEL_IDS
     val isAnyByokTtsAvailable: Boolean get() = isByokCloudTtsAvailable || isGeminiRestByokTtsAvailable || isFishByokTtsAvailable
     val isCloudTtsAvailable: Boolean get() = serverBackedCloudTts || isAnyByokTtsAvailable
@@ -488,7 +570,7 @@ fun isFishVoiceListCacheFresh(fetchedAtMs: Long, nowMs: Long): Boolean {
  */
 fun ReaderAiByokSettings.hasByokModel(feature: ReaderAiFeature): Boolean {
     val sanitized = sanitized()
-    val model = readerAiModelById(sanitized.modelIdFor(feature)) ?: return false
+    val model = sanitized.modelOptionForId(sanitized.modelIdFor(feature)) ?: return false
     return sanitized.apiKeyFor(model.provider).isNotBlank()
 }
 
@@ -1586,6 +1668,9 @@ data class ReaderExtrasState(
 
 data class ReaderByokTextRequest(
     val model: ReaderAiModelOption,
+    /** Wire shape + base URL for this model's provider. */
+    val provider: ReaderAiProvider,
+    val feature: ReaderAiFeature,
     val apiKey: String,
     val systemInstruction: String,
     val userPrompt: String,
@@ -1609,7 +1694,9 @@ object ReaderByokTextRequests {
     ): ReaderByokTextRequestResult {
         val sanitized = settings.sanitized()
         if (sanitized.hideReaderAiFeatures) return ReaderByokTextRequestResult.Hidden
-        val model = readerAiModelById(sanitized.modelIdFor(feature))
+        val model = sanitized.modelOptionForId(sanitized.modelIdFor(feature))
+            ?: return ReaderByokTextRequestResult.MissingModel(feature.displayName)
+        val provider = sanitized.providerById(model.provider)
             ?: return ReaderByokTextRequestResult.MissingModel(feature.displayName)
         val apiKey = sanitized.apiKeyFor(model.provider)
         if (apiKey.isBlank()) return ReaderByokTextRequestResult.MissingKey(model.provider)
@@ -1617,6 +1704,8 @@ object ReaderByokTextRequests {
         return ReaderByokTextRequestResult.Ready(
             ReaderByokTextRequest(
                 model = model,
+                provider = provider,
+                feature = feature,
                 apiKey = apiKey,
                 systemInstruction = prompt.systemInstruction,
                 userPrompt = prompt.userPrompt,

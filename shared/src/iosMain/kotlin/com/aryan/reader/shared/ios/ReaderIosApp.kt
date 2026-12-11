@@ -3925,7 +3925,7 @@ private fun ReaderIosApp(
         val currentModel = effectiveReaderAiSettings.ttsModel
         val updated = readerAiSettings.copy(
             ttsModel = if (enabled) {
-                if (isCloudTtsModelEnabled(currentModel)) currentModel
+                if (effectiveReaderAiSettings.isCloudTtsModelEnabled(currentModel)) currentModel
                 else com.aryan.reader.shared.GEMINI_CLOUD_TTS_MODEL_ID
             } else "",
         ).sanitized()
@@ -4067,7 +4067,7 @@ private fun ReaderIosApp(
                     .objectForKey(IOS_LISTEN_TTS_ENGINE_MODE_KEY) != null,
                 storedOverride = NSUserDefaults.standardUserDefaults
                     .stringForKey(IOS_LISTEN_TTS_ENGINE_MODE_KEY),
-                readerCloudModeEnabled = isCloudTtsModelEnabled(effectiveReaderAiSettings.ttsModel),
+                readerCloudModeEnabled = effectiveReaderAiSettings.isCloudTtsModelEnabled(),
                 cloudAvailable = IosFeatureGating.SHOW_CLOUD_TTS,
             ) == ReaderTtsEngineOverride.CLOUD,
             onCloudModeChanged = { cloudEnabled ->
@@ -6738,7 +6738,7 @@ private fun ReaderIosApp(
             readerAiAvailable = readerAiAvailable,
             readerExtrasState = readerExtrasState.copy(cloudTts = readerCloudTts.state),
             cloudTts = if (IosFeatureGating.SHOW_CLOUD_TTS) readerCloudTts else null,
-            cloudTtsModeEnabled = isCloudTtsModelEnabled(effectiveReaderAiSettings.ttsModel),
+            cloudTtsModeEnabled = effectiveReaderAiSettings.isCloudTtsModelEnabled(),
             onCloudTtsModeChange = ::updateCloudTtsMode,
             cloudTtsVoiceId = effectiveReaderAiSettings.ttsSpeakerId,
             onCloudTtsVoiceChange = ::updateCloudTtsVoice,
@@ -7450,7 +7450,7 @@ private fun ReaderIosApp(
                             readerAiAvailable = readerAiAvailable,
                             readerExtrasState = readerExtrasState.copy(cloudTts = readerCloudTts.state),
             cloudTts = if (IosFeatureGating.SHOW_CLOUD_TTS) readerCloudTts else null,
-            cloudTtsModeEnabled = isCloudTtsModelEnabled(effectiveReaderAiSettings.ttsModel),
+            cloudTtsModeEnabled = effectiveReaderAiSettings.isCloudTtsModelEnabled(),
             onCloudTtsModeChange = ::updateCloudTtsMode,
             cloudTtsVoiceId = effectiveReaderAiSettings.ttsSpeakerId,
             onCloudTtsVoiceChange = ::updateCloudTtsVoice,
@@ -9212,6 +9212,9 @@ private fun ReaderIosApp(
                             onSettingsChange = { updated ->
                                 readerAiSettings = updated.sanitized()
                                 readerAiSettingsStore.save(readerAiSettings)
+                            },
+                            loadModels = { provider, apiKey ->
+                                readerAiAdapter.fetchModels(provider, apiKey)
                             },
                             cloudCacheSummary = readerCloudTts.state.cacheSummary,
                             onClearCloudTtsCache = readerCloudTts::clearCache,

@@ -1569,7 +1569,7 @@ class TtsService : MediaSessionService() {
                                         }
                                         useByokGemini -> {
                                             val result = geminiRestClient.synthesize(
-                                                byok.geminiKey, byok.ttsModel.substringAfter(':'),
+                                                byok.apiKeyFor("gemini"), byok.ttsModel.substringAfter(':'),
                                                 effectiveVoice, text
                                             )
                                             if (result.error != null) throw TtsCloudException(result.error)

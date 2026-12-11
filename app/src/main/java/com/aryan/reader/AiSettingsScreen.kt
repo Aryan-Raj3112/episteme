@@ -14,6 +14,8 @@ import com.aryan.reader.shared.ReaderFishVoice
 import com.aryan.reader.shared.ui.SharedAiSettingsScreen
 import com.aryan.reader.shared.ui.SharedAiSettingsStrings
 import com.aryan.reader.shared.ui.toggleSharedMobileTtsVoiceFavorite
+import com.aryan.reader.shared.ReaderAiProvider
+import com.aryan.reader.shared.textProviders
 import com.aryan.reader.tts.loadCloudVoiceLanguage
 import com.aryan.reader.tts.saveCloudVoiceLanguage
 import com.aryan.reader.tts.loadTtsFavoriteVoices
@@ -42,9 +44,10 @@ fun AiSettingsScreen(onBackClick: () -> Unit) {
 
     // Live TTS model list (ListModels filtered to TTS) when a Gemini key is
     // saved; manual fallback otherwise. Prices only if the API provides them.
-    LaunchedEffect(settings.geminiKey) {
-        geminiTtsOptions = if (settings.geminiKey.isNotBlank()) {
-            fetchGeminiTtsModels(settings.geminiKey)
+    val geminiKey = settings.apiKeyFor("gemini")
+    LaunchedEffect(geminiKey) {
+        geminiTtsOptions = if (geminiKey.isNotBlank()) {
+            fetchGeminiTtsModels(geminiKey)
         } else {
             aiByokTtsModelFallback
         }
@@ -64,11 +67,9 @@ fun AiSettingsScreen(onBackClick: () -> Unit) {
 
     SharedAiSettingsScreen(
         settings = settings,
-        maskedKeys = mapOf(
-            "gemini" to maskedAiByokKey(context, "gemini"),
-            "groq" to maskedAiByokKey(context, "groq"),
-            "fish" to maskedAiByokKey(context, "fish"),
-        ),
+        maskedKeys = settings.textProviders().associate { provider ->
+            provider.id to maskedAiByokKey(context, provider.id)
+        } + ("fish" to maskedAiByokKey(context, "fish")),
         strings = SharedAiSettingsStrings(
             title = stringResource(R.string.ai_settings_title),
             backDescription = stringResource(R.string.action_back),
@@ -163,6 +164,9 @@ fun AiSettingsScreen(onBackClick: () -> Unit) {
         onFishLanguageSelectionChange = { selection ->
             fishLanguageFilter = selection
             saveCloudVoiceLanguage(context, selection)
+        },
+        loadModels = { provider: ReaderAiProvider, apiKey: String ->
+            fetchReaderAiModels(provider, apiKey)
         },
         modifier = Modifier.statusBarsPadding(),
     )

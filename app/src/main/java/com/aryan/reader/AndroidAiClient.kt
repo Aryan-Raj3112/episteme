@@ -3,6 +3,14 @@
 package com.aryan.reader
 
 import com.aryan.reader.shared.ReaderAiFeature as AiFeature
+import com.aryan.reader.shared.ReaderAiProviderDialect
+import com.aryan.reader.shared.ReaderByokTextRequest
+import com.aryan.reader.shared.classifyReaderAiFailure
+import com.aryan.reader.shared.modelOptionForId
+import com.aryan.reader.shared.providerById
+import com.aryan.reader.shared.providerLabel
+import com.aryan.reader.shared.readerAiFailureText
+import com.aryan.reader.shared.toHttpSpec
 
 import android.content.Context
 import androidx.compose.foundation.background
@@ -364,74 +372,63 @@ suspend fun callByokTextAi(
     onError: (String) -> Unit
 ): Boolean = withContext(Dispatchers.IO) {
     val settings = loadAiByokSettings(context)
-    val model = aiModelById(settings.modelIdFor(feature))
+    val model = settings.modelOptionForId(settings.modelIdFor(feature))
     if (model == null) {
+        onError(context.getString(R.string.ai_error_choose_model, feature.displayName(context)))
+        return@withContext false
+    }
+    val provider = settings.providerById(model.provider)
+    if (provider == null) {
         onError(context.getString(R.string.ai_error_choose_model, feature.displayName(context)))
         return@withContext false
     }
     val apiKey = settings.apiKeyFor(model.provider)
     if (apiKey.isBlank()) {
-        onError(context.getString(R.string.ai_error_add_provider_key, aiProviderDisplayName(context, model.provider)))
+        onError(context.getString(R.string.ai_error_add_provider_key, provider.label))
         return@withContext false
     }
 
     var connection: HttpURLConnection? = null
     try {
-        val url = if (model.provider == "groq") {
-            URL("https://api.groq.com/openai/v1/chat/completions")
-        } else {
-            URL("https://generativelanguage.googleapis.com/v1beta/models/${model.name}:streamGenerateContent?key=$apiKey")
-        }
-        connection = url.openConnection() as HttpURLConnection
+        val spec = ReaderByokTextRequest(
+            model = model,
+            provider = provider,
+            feature = feature,
+            apiKey = apiKey,
+            systemInstruction = systemInstruction,
+            userPrompt = userPrompt,
+            temperature = temperature,
+            maxTokens = maxTokens,
+        ).toHttpSpec()
+        connection = URL(spec.url).openConnection() as HttpURLConnection
         connection.requestMethod = "POST"
         connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         connection.setRequestProperty("Accept", "application/json")
-        if (model.provider == "groq") {
-            connection.setRequestProperty("Authorization", "Bearer $apiKey")
-        }
+        spec.headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
         connection.connectTimeout = 15000
         connection.readTimeout = 120000
         connection.doOutput = true
         connection.doInput = true
-
-        val payload = if (model.provider == "groq") {
-            buildGroqPayload(model.name, systemInstruction, userPrompt, temperature, maxTokens)
-        } else {
-            JSONObject().apply {
-                put("contents", JSONArray().put(JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().apply { put("text", userPrompt) }))
-                }))
-                put("systemInstruction", JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().apply { put("text", systemInstruction) }))
-                })
-                put("generationConfig", JSONObject().apply {
-                    put("temperature", temperature)
-                    put("topP", 0.95)
-                    put("topK", 40)
-                    put("maxOutputTokens", maxTokens)
-                    put("response_mime_type", "text/plain")
-                    if (feature == AiFeature.DEFINE && model.name.startsWith("gemini")) {
-                        put("thinkingConfig", JSONObject().apply {
-                            put("thinkingBudget", 0)
-                        })
-                    }
-                })
-            }
-        }
-        connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        connection.outputStream.use { it.write(spec.body.toByteArray(Charsets.UTF_8)) }
 
         val responseCode = connection.responseCode
         if (responseCode == HttpURLConnection.HTTP_OK) {
-            val hasData = if (model.provider == "groq") {
-                streamGroqAiResponse(connection, onUpdate, onError)
-            } else {
+            val hasData = if (provider.dialect == ReaderAiProviderDialect.GEMINI) {
                 streamGeminiAiResponse(connection, onUpdate, onError, context.getString(R.string.ai_error_blocked_safety))
+            } else {
+                streamGroqAiResponse(connection, onUpdate, onError)
             }
             if (!hasData) onError(context.getString(R.string.ai_error_provider_empty_response))
             hasData
         } else {
             val errorBody = try { connection.errorStream?.bufferedReader()?.use { it.readText() } } catch (_: Exception) { null }
-            onError(context.getString(R.string.ai_error_provider_error, responseCode, errorBody.orEmpty().take(300)))
+            onError(
+                readerAiFailureText(
+                    classifyReaderAiFailure(responseCode, errorBody.orEmpty()),
+                    provider.label,
+                    model.name,
+                )
+            )
             false
         }
     } catch (e: Exception) {
@@ -455,7 +452,7 @@ suspend fun callByokGeminiInlineAi(
     onError: (String) -> Unit
 ): Boolean = withContext(Dispatchers.IO) {
     val settings = loadAiByokSettings(context)
-    val model = aiModelById(settings.modelIdFor(feature))
+    val model = settings.modelOptionForId(settings.modelIdFor(feature))
     if (model == null) {
         onError(context.getString(R.string.ai_error_choose_model, feature.displayName(context)))
         return@withContext false
@@ -464,7 +461,7 @@ suspend fun callByokGeminiInlineAi(
         onError(context.getString(R.string.ai_error_gemini_required_for_image_summary))
         return@withContext false
     }
-    val apiKey = settings.geminiKey.trim()
+    val apiKey = settings.apiKeyFor("gemini").trim()
     if (apiKey.isBlank()) {
         onError(context.getString(R.string.ai_error_add_provider_key, context.getString(R.string.provider_gemini)))
         return@withContext false

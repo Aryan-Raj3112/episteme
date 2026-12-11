@@ -7,6 +7,21 @@ import com.aryan.reader.shared.AiDefinitionResult
 import com.aryan.reader.shared.AiKeySaveError
 import com.aryan.reader.shared.AiKeySaveResult
 import com.aryan.reader.shared.ReaderAiByokSettings
+import com.aryan.reader.shared.ReaderAiModelListFailure
+import com.aryan.reader.shared.ReaderAiModelListing
+import com.aryan.reader.shared.ReaderAiProvider
+import com.aryan.reader.shared.ReaderAiProviderDialect
+import com.aryan.reader.shared.decodeReaderAiCustomModels
+import com.aryan.reader.shared.decodeReaderAiCustomProviders
+import com.aryan.reader.shared.encodeReaderAiCustomModels
+import com.aryan.reader.shared.encodeReaderAiCustomProviders
+import com.aryan.reader.shared.classifyReaderAiFailure
+import com.aryan.reader.shared.parseReaderAiModelList
+import com.aryan.reader.shared.readerAiFailureText
+import com.aryan.reader.shared.readerAiModelListFailure
+import com.aryan.reader.shared.readerAiModelListHeaders
+import com.aryan.reader.shared.readerAiModelListUrl
+import com.aryan.reader.shared.toHttpSpec
 import com.aryan.reader.shared.ReaderAiFeature
 import com.aryan.reader.shared.ReaderByokTextRequest
 import com.aryan.reader.shared.ReaderByokTextRequestResult
@@ -18,6 +33,7 @@ import com.aryan.reader.shared.mapSpendGuardStreamError
 import com.aryan.reader.shared.hasSpendableBalance
 import com.aryan.reader.shared.isFishVoiceListCacheFresh
 import com.aryan.reader.shared.maskedReaderAiKey
+import com.aryan.reader.shared.textProviders
 import com.aryan.reader.shared.normalizeAiKeyEntry
 import com.aryan.reader.shared.normalizedAiKeyEntry
 import kotlin.time.Clock
@@ -170,6 +186,11 @@ internal class IosReaderAiSettingsStore(
             ttsModel = defaults.stringForKey(KEY_TTS_MODEL).orEmpty(),
             hideReaderAiFeatures = defaults.boolForKey(KEY_HIDE_READER_AI),
             ttsSpeakerId = defaults.stringForKey(KEY_TTS_SPEAKER).orEmpty(),
+            customProviders = decodeReaderAiCustomProviders(
+                IosReaderAiKeychain.read(IosReaderAiKeychain.CUSTOM_PROVIDERS_ACCOUNT),
+            ),
+            customModels = decodeReaderAiCustomModels(defaults.stringForKey(KEY_CUSTOM_MODELS)),
+            customTtsModels = decodeReaderAiCustomModels(defaults.stringForKey(KEY_CUSTOM_TTS_MODELS)),
         ).sanitized()
     }
 
@@ -196,6 +217,15 @@ internal class IosReaderAiSettingsStore(
         defaults.setObject(sanitized.ttsModel, forKey = KEY_TTS_MODEL)
         defaults.setBool(sanitized.hideReaderAiFeatures, forKey = KEY_HIDE_READER_AI)
         defaults.setObject(sanitized.ttsSpeakerId, forKey = KEY_TTS_SPEAKER)
+        defaults.setObject(encodeReaderAiCustomModels(sanitized.customModels), forKey = KEY_CUSTOM_MODELS)
+        defaults.setObject(encodeReaderAiCustomModels(sanitized.customTtsModels), forKey = KEY_CUSTOM_TTS_MODELS)
+        // Provider definitions carry their key, so the whole blob lives in the
+        // Keychain rather than UserDefaults.
+        val providerError = IosReaderAiKeychain.write(
+            IosReaderAiKeychain.CUSTOM_PROVIDERS_ACCOUNT,
+            encodeReaderAiCustomProviders(sanitized.customProviders),
+        )
+        if (providerError != null) iosAiSettingsLog("settings.save custom providers $providerError")
     }
 
     fun saveKey(provider: String, key: String): AiKeySaveResult {
@@ -204,6 +234,25 @@ internal class IosReaderAiSettingsStore(
             else -> Unit
         }
         val normalized = normalizedAiKeyEntry(key) ?: return AiKeySaveResult.Invalid(AiKeySaveError.BLANK)
+        if (provider in customProviderIds()) {
+            val current = load()
+            val updated = current.copy(
+                customProviders = current.customProviders.map {
+                    if (it.id == provider) it.copy(apiKey = normalized) else it
+                }
+            )
+            val error = IosReaderAiKeychain.write(
+                IosReaderAiKeychain.CUSTOM_PROVIDERS_ACCOUNT,
+                encodeReaderAiCustomProviders(updated.customProviders),
+            )
+            if (error != null) return AiKeySaveResult.Failed(AiKeySaveError.KEYCHAIN_UNAVAILABLE)
+            val stored = load().apiKeyFor(provider)
+            return if (stored == normalized) {
+                AiKeySaveResult.Saved
+            } else {
+                AiKeySaveResult.Failed(AiKeySaveError.VERIFY_FAILED)
+            }
+        }
         val account = provider.accountName()
         // Write, then read back. A write-only check passes on the partial
         // failures that actually happen (entitlement/ACL problems), and the
@@ -229,16 +278,30 @@ internal class IosReaderAiSettingsStore(
     }
 
     fun deleteKey(provider: String) {
+        if (provider in customProviderIds()) {
+            val current = load()
+            val updated = current.copy(
+                customProviders = current.customProviders.map {
+                    if (it.id == provider) it.copy(apiKey = "") else it
+                }
+            )
+            IosReaderAiKeychain.write(
+                IosReaderAiKeychain.CUSTOM_PROVIDERS_ACCOUNT,
+                encodeReaderAiCustomProviders(updated.customProviders),
+            )
+            return
+        }
         IosReaderAiKeychain.delete(provider.accountName())
     }
 
     fun maskedKeys(): Map<String, String> {
-        return mapOf(
-            "gemini" to maskedReaderAiKey(IosReaderAiKeychain.read(IosReaderAiKeychain.GEMINI_ACCOUNT)),
-            "groq" to maskedReaderAiKey(IosReaderAiKeychain.read(IosReaderAiKeychain.GROQ_ACCOUNT)),
-            "fish" to maskedReaderAiKey(IosReaderAiKeychain.read(IosReaderAiKeychain.FISH_ACCOUNT)),
-        )
+        val settings = load()
+        return settings.textProviders().associate { provider ->
+            provider.id to maskedReaderAiKey(settings.apiKeyFor(provider.id))
+        } + ("fish" to maskedReaderAiKey(settings.fishKey))
     }
+
+    private fun customProviderIds(): Set<String> = load().customProviders.map { it.id }.toSet()
 
     private fun String.accountName(): String = when (lowercase()) {
         "gemini" -> IosReaderAiKeychain.GEMINI_ACCOUNT
@@ -256,6 +319,8 @@ internal class IosReaderAiSettingsStore(
         const val KEY_TTS_MODEL = "reader.ai.tts_model.v1"
         const val KEY_TTS_SPEAKER = "reader.ai.tts_speaker.v1"
         const val KEY_HIDE_READER_AI = "reader.ai.hide_features.v1"
+        const val KEY_CUSTOM_MODELS = "reader.ai.custom_models.v1"
+        const val KEY_CUSTOM_TTS_MODELS = "reader.ai.custom_tts_models.v1"
     }
 }
 
@@ -330,6 +395,7 @@ internal object IosReaderAiKeychain {
     const val GEMINI_ACCOUNT = "gemini"
     const val GROQ_ACCOUNT = "groq"
     const val FISH_ACCOUNT = "fish"
+    const val CUSTOM_PROVIDERS_ACCOUNT = "custom_providers.v1"
     private const val SERVICE = "com.aryan.reader.ai.byok.v1"
 
     /**
@@ -718,30 +784,50 @@ internal class IosReaderAiAdapter(
         return parseWorkerStream(response.body, onUpdate, onUsageReceived)
     }
 
+    /**
+     * Lists a provider's models with the user's key. Never throws: a missing
+     * or unsupported listing endpoint is reported so the picker can fall back
+     * to hand-entered ids.
+     */
+    suspend fun fetchModels(provider: ReaderAiProvider, apiKey: String): ReaderAiModelListing {
+        val url = readerAiModelListUrl(provider, apiKey)
+            ?: return ReaderAiModelListing(provider.id, failure = ReaderAiModelListFailure.NotSupported)
+        val response = runCatching {
+            IosReaderAiHttpClient.get(url, readerAiModelListHeaders(provider, apiKey))
+        }.getOrElse {
+            return ReaderAiModelListing(provider.id, failure = ReaderAiModelListFailure.Network)
+        }
+        if (response.statusCode !in 200..299) {
+            return ReaderAiModelListing(provider.id, failure = readerAiModelListFailure(response.statusCode))
+        }
+        val ids = parseReaderAiModelList(provider, response.body)
+        return ReaderAiModelListing(
+            provider.id,
+            modelIds = ids,
+            failure = if (ids.isEmpty()) ReaderAiModelListFailure.Empty else null,
+        )
+    }
+
     private suspend fun callByok(
         request: ReaderByokTextRequest,
         onUpdate: (String) -> Unit,
     ): IosReaderAiTextResult {
-        val (url, headers, body) = if (request.model.provider == "groq") {
-            Triple(
-                "https://api.groq.com/openai/v1/chat/completions",
-                mapOf("Authorization" to "Bearer ${request.apiKey}"),
-                buildGroqPayload(request),
-            )
-        } else {
-            Triple(
-                "https://generativelanguage.googleapis.com/v1beta/models/${request.model.name}:streamGenerateContent?key=${iosUrlEncode(request.apiKey)}",
-                emptyMap(),
-                buildGeminiPayload(request),
+        val spec = request.toHttpSpec()
+        val response = runCatching { IosReaderAiHttpClient.post(spec.url, spec.body, spec.headers) }
+            .getOrElse { error -> return IosReaderAiTextResult(error = error.message ?: "AI request failed.") }
+        if (response.statusCode !in 200..299) {
+            return IosReaderAiTextResult(
+                error = readerAiFailureText(
+                    classifyReaderAiFailure(response.statusCode, response.body),
+                    request.provider.label,
+                    request.model.name,
+                )
             )
         }
-        val response = runCatching { IosReaderAiHttpClient.post(url, body, headers) }
-            .getOrElse { error -> return IosReaderAiTextResult(error = error.message ?: "AI request failed.") }
-        if (response.statusCode !in 200..299) return IosReaderAiTextResult(error = "AI provider error: HTTP ${response.statusCode}")
-        return if (request.model.provider == "groq") {
-            parseGroqStream(response.body, onUpdate)
-        } else {
+        return if (request.provider.dialect == ReaderAiProviderDialect.GEMINI) {
             parseGeminiStream(response.body, onUpdate)
+        } else {
+            parseGroqStream(response.body, onUpdate)
         }
     }
 

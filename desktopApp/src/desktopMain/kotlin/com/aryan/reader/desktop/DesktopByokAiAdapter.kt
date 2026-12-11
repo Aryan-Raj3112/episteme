@@ -7,6 +7,9 @@ import com.aryan.reader.shared.ReaderAiFeature
 import com.aryan.reader.shared.ReaderByokTextRequest
 import com.aryan.reader.shared.ReaderByokTextRequestResult
 import com.aryan.reader.shared.ReaderByokTextRequests
+import com.aryan.reader.shared.classifyReaderAiFailure
+import com.aryan.reader.shared.readerAiFailureText
+import com.aryan.reader.shared.toHttpSpec
 import com.aryan.reader.shared.RecapResult
 import com.aryan.reader.shared.SummarizationResult
 import kotlinx.coroutines.Dispatchers
@@ -91,38 +94,37 @@ class DesktopByokAiAdapter(
     private fun ReaderByokTextRequest.execute(onUpdate: (String) -> Unit): String {
         var connection: HttpURLConnection? = null
         try {
-            val url = if (model.provider == "groq") {
-                URL("https://api.groq.com/openai/v1/chat/completions")
-            } else {
-                URL("https://generativelanguage.googleapis.com/v1beta/models/${model.name}:streamGenerateContent?key=$apiKey")
-            }
-            connection = (url.openConnection() as HttpURLConnection).apply {
+            val spec = toHttpSpec()
+            connection = (URL(spec.url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
-                if (model.provider == "groq") {
-                    setRequestProperty("Authorization", "Bearer $apiKey")
-                }
+                spec.headers.forEach { (name, value) -> setRequestProperty(name, value) }
                 connectTimeout = 15_000
                 readTimeout = 120_000
                 doOutput = true
                 doInput = true
             }
-            val payload = if (model.provider == "groq") buildGroqPayload(this) else buildGeminiPayload(this)
             connection.outputStream.use { output ->
-                output.write(payload.toByteArray(Charsets.UTF_8))
+                output.write(spec.body.toByteArray(Charsets.UTF_8))
             }
             val responseCode = connection.responseCode
             if (responseCode != HttpURLConnection.HTTP_OK) {
                 val errorBody = runCatching {
                     connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                 }.getOrNull()
-                throw IllegalStateException("AI provider error: $responseCode. ${errorBody.orEmpty().take(300)}")
+                throw IllegalStateException(
+                    readerAiFailureText(
+                        classifyReaderAiFailure(responseCode, errorBody.orEmpty()),
+                        provider.label,
+                        model.name,
+                    )
+                )
             }
-            val text = if (model.provider == "groq") {
-                streamGroqResponse(connection, onUpdate)
-            } else {
+            val text = if (provider.dialect == com.aryan.reader.shared.ReaderAiProviderDialect.GEMINI) {
                 streamGeminiResponse(connection, onUpdate)
+            } else {
+                streamGroqResponse(connection, onUpdate)
             }.trim()
             if (text.isBlank()) throw IllegalStateException("The AI provider returned an empty response.")
             return text

@@ -5,6 +5,7 @@
 
 package com.aryan.reader.shared.ui
 
+import com.aryan.reader.shared.isCloudTtsModelEnabled
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -1123,7 +1124,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         val model = settings.ttsModel.substringAfter(':').ifBlank { GEMINI_TTS_MODEL_LITE }
         iosCloudTtsTraceLog("cloud.geminiFetch", "session=$requestedSession model=$model textLen=${chunk.spokenText.length}")
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent" +
-            "?key=${urlEncode(settings.geminiKey)}"
+            "?key=${urlEncode(settings.apiKeyFor("gemini"))}"
         val body = buildJsonObject {
             put("contents", buildJsonArray {
                 add(buildJsonObject {
@@ -1141,7 +1142,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         }.toString()
         val response = try {
             withTimeout(CLOUD_TTS_TIMEOUT_MILLIS) {
-                IosReaderAiHttpClient.post(url, body, mapOf("x-goog-api-key" to settings.geminiKey))
+                IosReaderAiHttpClient.post(url, body, mapOf("x-goog-api-key" to settings.apiKeyFor("gemini")))
             }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
@@ -1568,7 +1569,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     }
 
     private suspend fun ensureConnected() {
-        val directKey = settings.geminiKey.takeIf { byokAvailable() }
+        val directKey = settings.apiKeyFor("gemini").takeIf { byokAvailable() }
         val url = if (directKey != null) {
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${urlEncode(directKey)}"
         } else {
@@ -1795,7 +1796,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         settings.ttsModel.substringAfter(':', "").ifBlank { FISH_TTS_MODEL_DEFAULT }
 
     private fun cloudTtsModeEnabled(): Boolean =
-        com.aryan.reader.shared.isCloudTtsModelEnabled(settings.ttsModel)
+        settings.isCloudTtsModelEnabled()
 
     private fun hasActiveSession(): Boolean = chunks.isNotEmpty() && (state.isLoading || state.isPlaying || state.isPaused)
 
