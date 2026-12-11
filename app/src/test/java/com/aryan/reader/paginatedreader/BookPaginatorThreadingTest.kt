@@ -59,7 +59,7 @@ class BookPaginatorThreadingTest {
         assertTrue(
             "the chunking pass must run inside the pinned block",
             ttsBody.indexOf("withContext(Dispatchers.IO)") <
-                ttsBody.indexOf("splitTextIntoChunksWithSourceOffsets(blockText)")
+                ttsBody.indexOf("paginatedTtsChunks(chapterBlocks, pages, startingFromPageInChapter)")
         )
     }
 
