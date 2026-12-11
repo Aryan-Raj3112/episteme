@@ -29,10 +29,13 @@ class DesktopLocalFolderSyncTest {
             )
 
             val syncedBook = result.state.rawLibraryBooks.single()
+            // Folder sync canonicalizes the root, so on macOS a temp folder under /var is stored as
+            // /private/var; compare the canonical forms of both.
+            val canonicalRoot = root.canonicalPath
             assertEquals("local_Notes.txt", syncedBook.id)
-            assertEquals(bookFile.absolutePath, syncedBook.path)
-            assertEquals(root.absolutePath, syncedBook.sourceFolder)
-            assertEquals(listOf(root.absolutePath), result.processedFolderUris)
+            assertEquals(bookFile.canonicalPath, syncedBook.path)
+            assertEquals(canonicalRoot, syncedBook.sourceFolder)
+            assertEquals(listOf(canonicalRoot), result.processedFolderUris)
             assertEquals(1, result.state.syncedFolders.size)
             assertEquals(1, result.stats.newBooks)
             assertEquals(0, result.metadataStats.updatedBooks)
@@ -83,7 +86,8 @@ class DesktopLocalFolderSyncTest {
             assertEquals(1, result.state.rawLibraryBooks.size)
             val syncedBook = result.state.rawLibraryBooks.single()
             assertEquals(existingId, syncedBook.id)
-            assertEquals("Local Title", syncedBook.title)
+            // A newer sidecar record replaces the book's metadata as a whole, matching Android.
+            assertEquals("Remote Title", syncedBook.title)
             assertEquals(72f, syncedBook.progressPercentage)
             assertNull(result.state.rawLibraryBooks.firstOrNull { it.id == "local_New.pdf" })
             assertEquals(0, result.stats.scannedFiles)

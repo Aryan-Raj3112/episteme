@@ -12,7 +12,9 @@ class DesktopAurPackagingMetadataTest {
         assertTrue(buildScript.contains("\"libarchive\""))
         assertTrue(buildScript.contains("license=('AGPL-3.0-only')"))
         assertTrue(buildScript.contains("license = AGPL-3.0-only"))
-        assertTrue(buildScript.contains("/usr/share/licenses/${'$'}pkgname/LICENSE"))
+        // The PKGBUILD is built inside a Kotlin raw string, so the shell's $pkgname appears in the
+        // script's text escaped as ${'$'}pkgname.
+        assertTrue(buildScript.contains("/usr/share/licenses/\${'\$'}pkgname/LICENSE"))
         assertTrue(buildScript.contains("application/epub+zip"))
         assertTrue(buildScript.contains("application/vnd.comicbook+zip"))
         assertTrue(buildScript.contains("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))

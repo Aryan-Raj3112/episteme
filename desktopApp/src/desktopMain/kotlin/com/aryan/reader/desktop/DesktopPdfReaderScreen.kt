@@ -1245,10 +1245,14 @@ internal fun PdfReaderScreen(
     fun cachePaginatedRender(page: Int, renderScale: Float, render: DesktopPdfPageRender) {
         paginatedRenderCache[page] = DesktopPdfCachedPageRender(render, renderScale)
         val activePageIndex = currentPdfPageIndex
-        val keepRange =
-            (activePageIndex - DesktopPdfPaginationRenderCacheRadius)..(activePageIndex + DesktopPdfPaginationRenderCacheRadius)
-        val evictedPages = paginatedRenderCache.keys
-            .filter { it !in keepRange }
+        val evictedPages = desktopPdfRenderCachePagesToEvict(
+            cachedPagePixels = paginatedRenderCache.mapValues { (_, cached) ->
+                cached.render.width.toLong() * cached.render.height.toLong()
+            },
+            activePageIndex = activePageIndex,
+            radius = DesktopPdfPaginationRenderCacheRadius,
+            pixelBudget = DesktopPdfPaginationRenderCachePixelBudget
+        )
         evictedPages.forEach { paginatedRenderCache.remove(it) }
         logPdfZoomPerf {
             "cache_put page=${page + 1} scale=${renderScale.formatLogFloat()} " +

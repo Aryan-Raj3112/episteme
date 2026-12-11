@@ -9,8 +9,10 @@ import com.aryan.reader.shared.PdfDisplayMode
 import com.aryan.reader.shared.ReaderPlatform
 import com.aryan.reader.shared.SharedFileCapabilities
 import com.aryan.reader.shared.SharedLibrarySnapshot
+import com.aryan.reader.shared.pdf.PDF_MAX_ZOOM_SCALE
 import com.aryan.reader.shared.pdf.PdfInkTool
 import com.aryan.reader.shared.pdf.PdfZoomSpec
+import com.aryan.reader.shared.reader.DefaultPdfReaderSettings
 import com.aryan.reader.shared.reader.ReaderPageSpreadMode
 import com.aryan.reader.shared.reader.ReaderReadingMode
 import com.aryan.reader.shared.reader.ReaderSettings
@@ -92,6 +94,34 @@ class DesktopReaderDefaultsTest {
     }
 
     @Test
+    fun `desktop library defaults migrate untouched pdf book settings`() {
+        val untouchedText = bookItem("untouched-text").copy(readerSettings = ReaderSettings())
+        val untouchedPdf = bookItem("untouched-pdf").copy(
+            path = "C:/Books/untouched-pdf.pdf",
+            type = FileType.PDF,
+            readerSettings = DefaultPdfReaderSettings
+        )
+        val editedPdf = bookItem("edited-pdf").copy(
+            path = "C:/Books/edited-pdf.pdf",
+            type = FileType.PDF,
+            readerSettings = DefaultPdfReaderSettings.copy(fontSize = 19)
+        )
+        val inheritedBook = bookItem("inherited")
+
+        val migrated = SharedLibrarySnapshot(
+            books = listOf(untouchedText, untouchedPdf, editedPdf, inheritedBook)
+        ).withDesktopDefaults()
+
+        val migratedText = migrated.books.first { it.id == "untouched-text" }.readerSettings
+        assertEquals(DesktopDefaultTextReaderSettings, migratedText)
+        val migratedPdf = migrated.books.first { it.id == "untouched-pdf" }.readerSettings
+        assertEquals(DesktopDefaultPdfReaderSettings, migratedPdf)
+        assertEquals(editedPdf.readerSettings, migrated.books.first { it.id == "edited-pdf" }.readerSettings)
+        // A book with no stored settings keeps following the migrated global defaults.
+        assertEquals(null, migrated.books.first { it.id == "inherited" }.readerSettings)
+    }
+
+    @Test
     fun `desktop reader settings engines are separated by shared reader surface`() {
         assertEquals(DesktopReaderSettingsEngine.TEXT, FileType.EPUB.desktopReaderSettingsEngine())
         assertEquals(DesktopReaderSettingsEngine.TEXT, FileType.MOBI.desktopReaderSettingsEngine())
@@ -170,25 +200,35 @@ class DesktopReaderDefaultsTest {
     }
 
     @Test
-    fun `desktop pdf zoom allows deeper page magnification`() {
-        val sharedDefaultMax = PdfZoomSpec().max
-        val letterPageScale = DesktopPdfZoomSpec.safeRenderScale(
-            pageWidth = 612f,
-            pageHeight = 792f,
-            requestedScale = 6f
+    fun `desktop pdf zoom reaches the shared ceiling and renders letter pages deeper`() {
+        // Desktop follows the shared zoom ceiling (Android's pinch limit) and only raises the
+        // render-pixel budget: on a letter page, the same requested zoom renders sharper here.
+        val letterPageWidth = 612f
+        val letterPageHeight = 792f
+        val requestedScale = 12f
+        val sharedScale = PdfZoomSpec().safeRenderScale(
+            pageWidth = letterPageWidth,
+            pageHeight = letterPageHeight,
+            requestedScale = requestedScale
+        )
+        val desktopScale = DesktopPdfZoomSpec.safeRenderScale(
+            pageWidth = letterPageWidth,
+            pageHeight = letterPageHeight,
+            requestedScale = requestedScale
         )
 
-        assertEquals(8f, DesktopPdfZoomSpec.max)
-        assertTrue(letterPageScale > sharedDefaultMax)
+        assertEquals(PDF_MAX_ZOOM_SCALE, DesktopPdfZoomSpec.max)
+        assertTrue(DesktopPdfZoomSpec.clamp(40f) > 8f)
+        assertTrue(desktopScale > sharedScale)
     }
 
     @Test
     fun `desktop pdf touchpad zoom factors zoom in and out`() {
-        val zoomSpec = PdfZoomSpec(min = 0.5f, max = 8f, default = 1f)
+        val zoomSpec = PdfZoomSpec(min = 0.5f, max = 2f, default = 1f)
 
         assertTrue(desktopPdfScrollZoomFactor(-1f) > 1.1f)
         assertTrue(desktopPdfScrollZoomFactor(1f) < 0.9f)
-        assertEquals(8f, desktopPdfZoomTarget(currentZoom = 7.8f, zoomSpec = zoomSpec, factor = 2f))
+        assertEquals(2f, desktopPdfZoomTarget(currentZoom = 1.8f, zoomSpec = zoomSpec, factor = 2f))
         assertEquals(0.5f, desktopPdfZoomTarget(currentZoom = 0.6f, zoomSpec = zoomSpec, factor = 0.1f))
     }
 
@@ -317,8 +357,8 @@ class DesktopReaderDefaultsTest {
         ) ?: error("Expected fitted spread prediction")
         assertEquals(0, fittedSpread.maxHorizontalScroll)
         assertEquals(0, fittedSpread.maxVerticalScroll)
-        assertEquals(282f, fittedSpread.pageRootOffsets[199]?.x ?: -1f, 0.5f)
-        assertEquals(972f, fittedSpread.pageRootOffsets[200]?.x ?: -1f, 0.5f)
+        assertEquals(281.75f, fittedSpread.pageRootOffsets[199]?.x ?: -1f, 0.5f)
+        assertEquals(971.25f, fittedSpread.pageRootOffsets[200]?.x ?: -1f, 0.5f)
         assertEquals(30f, fittedSpread.pageRootOffsets[200]?.y ?: -1f, 0.0001f)
 
         val scrollableSpread = desktopPdfSpreadLayoutPrediction(

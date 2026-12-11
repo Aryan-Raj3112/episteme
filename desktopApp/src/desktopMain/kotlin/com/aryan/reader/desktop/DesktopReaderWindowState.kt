@@ -6,8 +6,10 @@ import androidx.compose.ui.window.WindowPlacement
 import com.aryan.reader.shared.BookItem
 import com.aryan.reader.shared.ReaderCloudTtsState
 import com.aryan.reader.shared.ReaderExtrasState
+import com.aryan.reader.shared.ReaderTabKind
 import com.aryan.reader.shared.RecapResult
 import com.aryan.reader.shared.SummarizationResult
+import com.aryan.reader.shared.readerTabKind
 import com.aryan.reader.shared.reader.ReaderReadingMode
 import com.aryan.reader.shared.reader.ReaderSessionState
 import kotlinx.coroutines.Job
@@ -62,6 +64,18 @@ internal data class DesktopReaderWindowState(
 
     val formatLabel: String
         get() = opening.formatLabel
+
+    /** The tab set this window's book belongs to; falls back to the library book, then the default. */
+    fun readerTabKind(libraryBooks: List<BookItem>): ReaderTabKind =
+        (content.bookOrNull() ?: libraryBooks.firstOrNull { it.id == bookId })?.readerTabKind()
+            ?: ReaderTabKind.DEFAULT
+}
+
+private fun DesktopReaderWindowContent.bookOrNull(): BookItem? = when (this) {
+    DesktopReaderWindowContent.Opening -> null
+    is DesktopReaderWindowContent.PasswordRequired -> book
+    is DesktopReaderWindowContent.Pdf -> book
+    is DesktopReaderWindowContent.Text -> book
 }
 
 internal sealed interface DesktopReaderWindowContent {

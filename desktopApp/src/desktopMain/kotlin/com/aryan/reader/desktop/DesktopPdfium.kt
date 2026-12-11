@@ -9,6 +9,7 @@ import com.aryan.reader.shared.FileType
 import com.aryan.reader.shared.PdfTocEntry
 import com.aryan.reader.shared.opds.OpdsCatalog
 import com.aryan.reader.shared.opds.OpdsStreamReference
+import com.aryan.reader.shared.pdf.PDF_MAX_ZOOM_SCALE
 import com.aryan.reader.shared.pdf.PdfPageBounds
 import com.aryan.reader.shared.pdf.PdfPagePoint
 import com.aryan.reader.shared.pdf.PdfZoomSpec
@@ -143,7 +144,7 @@ data class DesktopPdfMetadata(
 )
 
 internal val DesktopPdfZoomSpec = PdfZoomSpec(
-    max = 8.0f,
+    max = PDF_MAX_ZOOM_SCALE,
     maxRenderPixels = 64_000_000
 )
 

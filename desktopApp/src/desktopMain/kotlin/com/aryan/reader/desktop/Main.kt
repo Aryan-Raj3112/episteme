@@ -45,6 +45,8 @@ import com.aryan.reader.shared.ReaderAiByokSettings
 import com.aryan.reader.shared.ReaderAiFeature
 import com.aryan.reader.shared.ReaderAiResultState
 import com.aryan.reader.shared.ReaderCloudTtsState
+import com.aryan.reader.shared.ReaderTabKind
+import com.aryan.reader.shared.readerTabKind
 import com.aryan.reader.shared.ReaderContextExtractor
 import com.aryan.reader.shared.RecapResult
 import com.aryan.reader.shared.ReaderExternalLookupAction
@@ -1343,7 +1345,7 @@ internal fun EpistemeDesktopApp(
             "close_window_removed windowId=${closing.id.logPreview(80)} bookId=${closing.bookId.logPreview(80)} " +
                 "remainingWindows=${readerWindows.size}"
         )
-        updateState(state.reduce(AppAction.BookTabClosed(closing.bookId)))
+        updateState(state.reduce(AppAction.BookTabClosed(closing.readerTabKind(state.rawLibraryBooks), closing.bookId)))
         if (shouldStopTts) {
             scope.launch { desktopTtsAdapter.stop() }
         }
@@ -1370,7 +1372,7 @@ internal fun EpistemeDesktopApp(
         if (closingBookIds.isNotEmpty()) {
             var nextState = state
             closingBookIds.forEach { bookId ->
-                nextState = nextState.reduce(AppAction.BookTabClosed(bookId))
+                nextState = nextState.reduce(AppAction.BookTabClosed(nextState.readerTabKindForBookId(bookId), bookId))
             }
             updateState(nextState)
         }
@@ -1395,7 +1397,9 @@ internal fun EpistemeDesktopApp(
         if (desktopFeatureNoticeState?.placement?.readerWindowId != null) {
             dismissDesktopFeatureNotice()
         }
-        updateState(state.reduce(AppAction.AllTabsClosed))
+        updateState(ReaderTabKind.entries.fold(state) { acc, kind ->
+            acc.reduce(AppAction.BookTabsClosed(kind))
+        })
         if (shouldStopTts) {
             scope.launch { desktopTtsAdapter.stop() }
         }
@@ -3336,7 +3340,7 @@ internal fun EpistemeDesktopApp(
     fun recordBookOpened(bookId: String) {
         val now = System.currentTimeMillis()
         val next = SharedLibraryEditor.markBookOpened(state, bookId, now)
-        val openedState = next.reduce(AppAction.BookTabOpened(bookId))
+        val openedState = next.reduce(AppAction.BookTabOpened(next.readerTabKindForBookId(bookId), bookId))
         updateState(openedState, persistDebounceMillis = DesktopLibraryOpenPersistDebounceMillis)
         openedState.rawLibraryBooks.firstOrNull { it.id == bookId }?.let { book ->
             syncBookSidecars(book, debounceMillis = DesktopLibraryOpenPersistDebounceMillis)
@@ -3892,7 +3896,7 @@ internal fun EpistemeDesktopApp(
     fun closeReaderTab(book: BookItem) {
         readerWindows.firstOrNull { it.bookId == book.id }?.let { window ->
             closeReaderWindow(window.id)
-        } ?: updateState(state.reduce(AppAction.BookTabClosed(book.id)))
+        } ?: updateState(state.reduce(AppAction.BookTabClosed(state.readerTabKindForBookId(book.id), book.id)))
     }
 
     fun closeAllReaderTabs() {
@@ -4346,6 +4350,9 @@ internal fun EpistemeDesktopApp(
                                     SharedSettingsAction.TEXT_READER_DEFAULTS,
                                     SharedSettingsAction.READER_TOOLBAR,
                                     SharedSettingsAction.TTS_REPLACEMENTS,
+                                    // Desktop has no startup-behaviour dialog yet; the row is shown
+                                    // because the shared model includes it by default.
+                                    SharedSettingsAction.STARTUP_BEHAVIOR,
                                     SharedSettingsAction.LOCAL_OVERRIDE_NOTE -> Unit
                                     SharedSettingsAction.LANGUAGE -> showDesktopLanguageDialog = true
                                     SharedSettingsAction.CLOUD_SYNC -> setDesktopCloudSyncEnabled(!state.isSyncEnabled)
@@ -5487,6 +5494,10 @@ private fun desktopFeatureNoticeForError(errorMessage: String?): DesktopFeatureN
         else -> null
     }
 }
+
+/** The tab set a book opens into; a book with no tab kind falls back to the default set. */
+private fun SharedReaderScreenState.readerTabKindForBookId(bookId: String): ReaderTabKind =
+    rawLibraryBooks.firstOrNull { it.id == bookId }?.readerTabKind() ?: ReaderTabKind.DEFAULT
 
 private fun ReaderImageReference.desktopImageBytes(): ByteArray {
     val trimmedSource = source.trim()
