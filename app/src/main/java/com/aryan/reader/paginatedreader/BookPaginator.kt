@@ -108,6 +108,43 @@ data class TtsChunk(
     val spokenText: String = text
 )
 
+internal fun paginatedTtsChunks(
+    chapterBlocks: List<ContentBlock>,
+    pages: List<Page>,
+    startingPage: Int = 0
+): List<TtsChunk> {
+    // Only an explicit start on a later page can truncate a source chunk.
+    val firstVisible = if (startingPage > 0) {
+        pages.asSequence().drop(startingPage)
+            .flatMap { flattenTextContentBlocksForNavigation(it.content) }
+            .firstOrNull { it.cfi != null && it.content.isNotBlank() } ?: return emptyList()
+    } else null
+
+    var seeking = firstVisible != null
+    return buildList {
+        for (block in flattenTextContentBlocksForNavigation(chapterBlocks)) {
+            val cfi = block.cfi ?: continue
+            val text = block.content.text
+            var from = 0
+            if (seeking && firstVisible != null) {
+                from = firstVisible.startCharOffsetInSource - block.startCharOffsetInSource
+                if (block.blockIndex != firstVisible.blockIndex || cfi != firstVisible.cfi || from !in text.indices) continue
+                seeking = false
+            }
+            val spans = splitTextIntoChunksWithSourceOffsets(text)
+            for ((index, span) in spans.withIndex()) {
+                val end = spans.getOrNull(index + 1)?.startOffsetInSource ?: text.length
+                var start = maxOf(from, span.startOffsetInSource)
+                while (start < end && text[start].isWhitespace()) start++
+                if (start >= end) continue
+                // Keep exact source spacing for highlight ranges and manual page starts.
+                val chunkText = text.substring(start, end).trimEnd()
+                add(TtsChunk(chunkText, cfi, block.startCharOffsetInSource + start))
+            }
+        }
+    }
+}
+
 private data class PaginationRequest(val chapterIndex: Int, val priority: Int) : Comparable<PaginationRequest> {
     override fun compareTo(other: PaginationRequest): Int {
         val priorityCompare = this.priority.compareTo(other.priority)
@@ -886,41 +923,8 @@ class BookPaginator(
                 return@withContext null
             }
 
-            val blocks = pages.drop(startingFromPageInChapter).flatMap { it.content }
-
-            if (blocks.isEmpty()) {
-                Timber.w("PAGINATOR: Chapter $chapterIndex from page $startingFromPageInChapter has no blocks.")
-                return@withContext null
-            }
-
-            val allTtsChunks = mutableListOf<TtsChunk>()
-
-            val textBlocks = getAllTextBlocks(blocks)
-
-            textBlocks.forEach { block ->
-                if (block.cfi != null) {
-                    val blockText = block.content.text
-                    if (blockText.isNotBlank()) {
-                        // Offsets come from the splitter rather than a search for each chunk's first
-                        // word: a search drifts by the whitespace the split removed, and every stored
-                        // offset then points earlier than the text it names.
-                        val chunkSpans = splitTextIntoChunksWithSourceOffsets(blockText)
-
-                        chunkSpans.forEach { span ->
-                            val chunk = TtsChunk(
-                                text = span.text,
-                                sourceCfi = block.cfi!!,
-                                startOffsetInSource = block.startCharOffsetInSource + span.startOffsetInSource
-                            )
-                            allTtsChunks.add(chunk)
-                        }
-                    } else {
-                        Timber.d("PAGINATOR: Skipping blank text block. CFI: ${block.cfi}, startOffset: ${block.startCharOffsetInSource}")
-                    }
-                } else {
-                    Timber.w("PAGINATOR: Skipping text block with null CFI. Text: '${block.content.text.take(70).replace("\n", " ")}...'")
-                }
-            }
+            val chapterBlocks = getCachedBlocksForChapter(chapters[chapterIndex], chapterIndex)
+            val allTtsChunks = paginatedTtsChunks(chapterBlocks, pages, startingFromPageInChapter)
             Timber.i("PAGINATOR: Generated ${allTtsChunks.size} TTS chunks for chapter $chapterIndex starting from page $startingFromPageInChapter.")
             allTtsChunks
         }
