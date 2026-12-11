@@ -69,6 +69,7 @@ import com.aryan.reader.shared.isKnownReaderAiProviderBaseUrl
 import com.aryan.reader.shared.ReaderAiProviderPreset
 import com.aryan.reader.shared.toCustomProvider
 import com.aryan.reader.shared.ReaderAiProvider
+import com.aryan.reader.shared.ReaderAiProviderDialect
 import com.aryan.reader.shared.ReaderCloudTtsVoices
 import com.aryan.reader.shared.ReaderFishVoice
 import com.aryan.reader.shared.ReaderTtsCacheSummary
@@ -186,6 +187,8 @@ data class SharedAiSettingsStrings(
     val customModelBadge: String = "Added by you",
     val searchModelsLabel: String = "Search models",
     val customProviderBadge: String = "Custom",
+    val readAloudOnlyBadge: String = "Read aloud only",
+    val readAloudOnlyHint: String = "Read-aloud voice provider — not used for text AI.",
     val addTtsModelAction: String = "Add TTS model",
     val addVoiceAction: String = "Add voice ID",
     val voiceNameLabel: String = "Voice name (optional)",
@@ -377,7 +380,8 @@ fun SharedAiSettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (providers.isEmpty()) {
+            val fishKey = currentSettings.apiKeyFor(READER_FISH_PROVIDER_ID)
+            if (providers.isEmpty() && fishKey.isBlank()) {
                 Text(
                     strings.noProvidersYet,
                     style = MaterialTheme.typography.bodySmall,
@@ -400,6 +404,35 @@ fun SharedAiSettingsScreen(
                                 label = provider.label,
                                 baseUrl = provider.baseUrl,
                             )
+                    },
+                )
+            }
+            // Fish is read-aloud only, so it never appears in textProviders().
+            // Once its key is saved, show it here too: users look for it in the
+            // provider list and a missing row reads as "key not saved".
+            if (fishKey.isNotBlank()) {
+                SharedProviderRow(
+                    provider = ReaderAiProvider(
+                        id = READER_FISH_PROVIDER_ID,
+                        label = strings.providerLabels[READER_FISH_PROVIDER_ID] ?: "Fish Audio",
+                        baseUrl = "https://api.fish.audio",
+                        dialect = ReaderAiProviderDialect.OPENAI_CHAT,
+                        builtIn = true,
+                    ),
+                    maskedKey = maskedKeys[READER_FISH_PROVIDER_ID]
+                        ?: com.aryan.reader.shared.maskedReaderAiKey(fishKey),
+                    modelCount = 0,
+                    loading = false,
+                    failure = null,
+                    strings = strings,
+                    badge = strings.readAloudOnlyBadge,
+                    supportingText = strings.readAloudOnlyHint,
+                    onRemove = {
+                        providerToRemove = ReaderAiCustomProvider(
+                            id = READER_FISH_PROVIDER_ID,
+                            label = strings.providerLabels[READER_FISH_PROVIDER_ID] ?: "Fish Audio",
+                            baseUrl = "https://api.fish.audio",
+                        )
                     },
                 )
             }
@@ -1092,6 +1125,8 @@ private fun SharedProviderRow(
     failure: ReaderAiModelListFailure?,
     strings: SharedAiSettingsStrings,
     onRemove: () -> Unit,
+    badge: String? = null,
+    supportingText: String? = null,
 ) {
     ListItem(
         headlineContent = {
@@ -1099,14 +1134,16 @@ private fun SharedProviderRow(
                 Text(provider.label)
                 // "Custom" means the URL is not one the app already knows;
                 // presets added from the list are normal providers.
-                if (!isKnownReaderAiProviderBaseUrl(provider.baseUrl)) {
+                val rowBadge = badge ?: strings.customProviderBadge
+                    .takeIf { !isKnownReaderAiProviderBaseUrl(provider.baseUrl) }
+                if (rowBadge != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier.padding(start = 8.dp),
                     ) {
                         Text(
-                            strings.customProviderBadge,
+                            rowBadge,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
@@ -1117,6 +1154,14 @@ private fun SharedProviderRow(
         supportingContent = {
             Column {
                 Text(maskedKey.ifBlank { strings.noKeySaved })
+                if (supportingText != null) {
+                    Text(
+                        supportingText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    return@Column
+                }
                 when {
                     loading -> Text("Loading models…", style = MaterialTheme.typography.bodySmall)
                     maskedKey.isBlank() -> Text(

@@ -60,6 +60,20 @@ class ReaderAiProvidersTest {
         assertEquals("gemini:gemini-custom-tts", settings.ttsModel)
     }
 
+    @Test
+    fun removingFishProviderClearsItsKeyAndTtsSelection() {
+        val settings = ReaderAiByokSettings(
+            fishKey = "sk-fish-key",
+            ttsModel = "fish:s3-pro-free",
+            customTtsModels = mapOf("fish" to listOf(ReaderAiCustomModel("s3-pro-free", "S3"))),
+        )
+        val removed = settings.withoutCustomProvider("fish")
+
+        assertEquals("", removed.fishKey)
+        assertEquals("", removed.ttsModel)
+        assertEquals("", removed.apiKeyFor("fish"))
+    }
+
     // --- custom providers ---------------------------------------------------
 
     @Test

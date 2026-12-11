@@ -348,7 +348,8 @@ fun ReaderAiByokSettings.withCustomProvider(provider: ReaderAiCustomProvider): R
 }
 
 fun ReaderAiByokSettings.withoutCustomProvider(providerId: String): ReaderAiByokSettings {
-    val isLegacy = READER_AI_LEGACY_PROVIDERS.any { it.id == providerId }
+    val isLegacy = READER_AI_LEGACY_PROVIDERS.any { it.id == providerId } ||
+        providerId == READER_FISH_PROVIDER_ID
     if (customProviders.none { it.id == providerId } && !isLegacy) return this
     fun clear(value: String) = value.takeUnless { it.startsWith("$providerId:") }.orEmpty()
     return copy(
@@ -364,6 +365,7 @@ fun ReaderAiByokSettings.withoutCustomProvider(providerId: String): ReaderAiByok
         // the key too, otherwise textProviders() would synthesize it right back.
         geminiKey = if (providerId == "gemini") "" else geminiKey,
         groqKey = if (providerId == "groq") "" else groqKey,
+        fishKey = if (providerId == READER_FISH_PROVIDER_ID) "" else fishKey,
     )
 }
 
