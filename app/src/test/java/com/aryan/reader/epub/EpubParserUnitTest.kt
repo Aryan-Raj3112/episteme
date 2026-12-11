@@ -27,6 +27,42 @@ class EpubParserUnitTest {
     val temp = TemporaryFolder()
 
     @Test
+    fun `epub3 contents name image pages and group chapters without an NCX`() = runTest {
+        val epub = zipBytes(
+            "META-INF/container.xml" to """<container><rootfile full-path="OPS/book.opf"/></container>""",
+            "OPS/book.opf" to """
+                <package><metadata/><manifest>
+                  <item id="contents" href="nav/contents.xhtml" properties="scripted nav" media-type="application/xhtml+xml"/>
+                  <item id="part" href="part.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                </manifest><spine><itemref idref="part"/><itemref idref="chapter"/></spine></package>
+            """.trimIndent(),
+            "OPS/nav/contents.xhtml" to """
+                <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+                  <nav epub:type="landmarks"><ol><li><a href="../part.xhtml">Start</a></li></ol></nav>
+                  <nav epub:type="toc"><ol><li><a href="../part.xhtml">Part One</a>
+                    <ol><li><a href="../chapter.xhtml#opening">The <em>Opening</em></a></li></ol>
+                  </li></ol></nav>
+                </body></html>
+            """.trimIndent(),
+            "OPS/part.xhtml" to """<html><body><figure><img src="plate.jpg"/></figure></body></html>""",
+            "OPS/chapter.xhtml" to """<html><body><h1 id="opening">1</h1></body></html>"""
+        )
+        val book = EpubParser(contextWithCache(temp.newFolder())).createEpubBook(
+            epub.inputStream(), "nested-nav", extractionDirOverride = temp.newFolder()
+        )
+        assertEquals(
+            listOf(
+                EpubTocEntry("Part One", "OPS/part.xhtml", null, 0),
+                EpubTocEntry("The Opening", "OPS/chapter.xhtml", "opening", 1)
+            ),
+            book.tableOfContents
+        )
+        assertEquals(listOf("Part One", "The Opening"), book.chapters.map { it.title })
+        assertEquals(listOf(0, 1), book.chapters.map { it.depth })
+    }
+
+    @Test
     fun `createEpubBook parses metadata spine ncx toc page list css images and extracted files`() = runTest {
         val cacheDir = temp.newFolder("cache")
         val extractionDir = temp.newFolder("extract")

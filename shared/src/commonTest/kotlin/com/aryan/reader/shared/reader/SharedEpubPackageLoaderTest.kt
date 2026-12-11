@@ -587,7 +587,7 @@ class SharedEpubPackageLoaderTest {
     }
 
     @Test
-    fun `epub3 nav without ncx keeps Android heading titles and empty toc`() {
+    fun `epub3 nav without ncx supplies chapter labels and nested toc`() {
         val archive = MapEpubArchive(
             mapOf(
                 "META-INF/container.xml" to """
@@ -614,8 +614,8 @@ class SharedEpubPackageLoaderTest {
                 "OPS/nav.xhtml" to """
                     <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
                       <nav epub:type="toc"><ol>
-                        <li><a href="text/chapter1.xhtml#opening">Opening</a></li>
-                        <li><a href="text/chapter2.xhtml">Second <span>Styled</span> Section</a></li>
+                        <li><a href="text/chapter1.xhtml#opening">Opening</a><ol>
+                        <li><a href="text/chapter2.xhtml">Second <span>Styled</span> Section</a></li></ol></li>
                       </ol></nav>
                     </body></html>
                 """.trimIndent().encodeToByteArray(),
@@ -637,13 +637,14 @@ class SharedEpubPackageLoaderTest {
         assertEquals("Complete & Styled", book.title)
         assertEquals("Reader Author", book.author)
         assertEquals(2, book.chapters.size)
-        assertEquals("Chapter One", book.chapters[0].title)
+        assertEquals("Opening", book.chapters[0].title)
         assertTrue(book.chapters[0].htmlContent.contains("<div class=\"empty\"></div>"))
         assertTrue(book.chapters[0].htmlContent.contains("<p class=\"lead\">Styled text.</p>"))
         assertTrue(book.chapters[0].htmlContent.contains(sharedEpubResourceUrl("book-id", "OPS/images/cover.png")))
         assertFalse(book.chapters[0].htmlContent.contains("<script", ignoreCase = true))
         assertTrue(book.css.values.single().contains(sharedEpubResourceUrl("book-id", "OPS/images/cover.png")))
-        assertEquals(emptyList(), book.tableOfContents)
+        assertEquals(listOf("Opening", "Second Styled Section"), book.tableOfContents.map { it.label })
+        assertEquals(listOf(0, 1), book.tableOfContents.map { it.depth })
         assertEquals(listOf(MobileEpubImage("OPS/images/cover.png")), book.images)
         assertEquals("OPS/images/cover.png", book.coverImagePath)
     }
