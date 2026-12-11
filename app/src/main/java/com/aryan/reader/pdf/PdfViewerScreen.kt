@@ -11652,9 +11652,13 @@ private fun PdfViewerPaginationPage(
     var currentPageScale by surfaceState.currentPageScale
     var isScrollLocked by surfaceState.isScrollLocked
     var rightToLeftPagination by surfaceState.rightToLeftPagination
-    // Android-benchmark realistic page turn: disabled while zoomed because the page
-    // zoom transform would rescale the curl's counter-translation.
-    val realisticPageTurnActive = pageTurnAnimationEnabled && currentPageScale <= 1f
+    // Android-benchmark realistic page turn. Purely a rendering/animation policy:
+    // it must NOT depend on the zoom scale. Gating the slot geometry on
+    // `currentPageScale` made the first zoom frame swap the page between the fitted
+    // turn sheet and the full slot, which re-measured and re-rendered the page
+    // mid-pinch (flash) and reset the camera. Turns themselves are already limited to
+    // the unzoomed camera by the pager (userScrollEnabled) and by onPaginationPreSingleTap.
+    val realisticPageTurnActive = pageTurnAnimationEnabled
     val pagePaperColor = pdfPaginatedPagePaperColor(activeTheme)
     val textBoxes = surfaceState.textBoxes
     var paginationDraggingBoxId by surfaceState.paginationDraggingBoxId

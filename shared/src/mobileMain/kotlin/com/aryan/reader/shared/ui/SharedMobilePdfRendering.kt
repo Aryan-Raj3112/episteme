@@ -1280,9 +1280,11 @@ internal fun SharedMobilePdfPaginatedPages(
         if (isPagerDragged) onManualPageTurnStarted()
     }
     // Android-benchmark realistic page turn: pager pages read their continuous
-    // offset and render the curl while the turn animates. Disabled while zoomed
-    // because the zoom camera would rescale the curl's counter-translation.
-    val realisticTurnActive = pageTurnAnimationEnabled && !zoomCamera.isZoomed()
+    // offset and render the curl while the turn animates. Purely a rendering policy:
+    // it must not depend on the zoom scale. Gating it on `isZoomed()` swapped the
+    // slot's geometry on the first zoom frame, re-measuring the page mid-pinch, and
+    // page turns already require an unzoomed camera (pager userScrollEnabled).
+    val realisticTurnActive = pageTurnAnimationEnabled
     val latestRealisticTurnActive by rememberUpdatedState(realisticTurnActive)
     val pagePaperColor = pdfPaginatedPagePaperColor(activeTheme)
     var pageTurnTouchY by remember(book.id) { mutableStateOf<Float?>(null) }

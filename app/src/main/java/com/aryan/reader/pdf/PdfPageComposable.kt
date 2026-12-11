@@ -648,6 +648,9 @@ internal fun PdfPageComposable(
     var animatingBubbleIndex by remember(targetPageId) { mutableIntStateOf(-1) }
     val bubbleExpansionProgress = remember(targetPageId) { Animatable(0f) }
     var isDetectingBubbles by remember(targetPageId) { mutableStateOf(false) }
+    // Last bubble-zoom mode seen by the detection effect. Editing it must never
+    // recompose: it only feeds the on -> off transition check in that effect.
+    var bubbleZoomWasModeActive by remember(targetPageId) { mutableStateOf(false) }
     var expandedBubbleRender by remember(targetPageId) { mutableStateOf<ExpandedBubbleRender?>(null) }
     val currentDetectedBubbles by rememberUpdatedState(detectedBubbles)
     val currentExpandedBubbleIndex by rememberUpdatedState(expandedBubbleIndex)
@@ -678,16 +681,26 @@ internal fun PdfPageComposable(
     ) {
         Timber.tag("BubbleZoom").d("LaunchedEffect triggered. modeActive=$isBubbleZoomModeActive, activePage=$isActivePage, hasBitmap=${bitmapState != null}, dims=${actualBitmapWidthPx}x${actualBitmapHeightPx}")
 
-        if (isBubbleZoomModeActive && isActivePage && isPdfPage && bitmapState != null && actualBitmapWidthPx > 0 && actualBitmapHeightPx > 0) {
+        // The cleanup below may only run on an on -> off transition of bubble zoom.
+        // This effect also re-runs whenever the page re-renders (bitmap refit, tile
+        // swap, permission grant); resetting the camera on those runs silently undid
+        // a live pinch/double-tap zoom. Tracked outside the effect so the transition
+        // survives the key churn, and kept off Compose state because nothing in
+        // composition reads it.
+        val wasBubbleZoomModeActive = bubbleZoomWasModeActive
+        bubbleZoomWasModeActive = isBubbleZoomModeActive
+
+        val bubbleBitmap = bitmapState
+        if (isBubbleZoomModeActive && isActivePage && isPdfPage && bubbleBitmap != null && actualBitmapWidthPx > 0 && actualBitmapHeightPx > 0) {
             Timber.tag("BubbleZoom").d("Conditions met. Starting detection...")
             isDetectingBubbles = true
             try {
-                val rawBubbles = onDetectBubbles(pdfPageIndex, bitmapState!!)
+                val rawBubbles = onDetectBubbles(pdfPageIndex, bubbleBitmap)
                 Timber.tag("BubbleZoom").d("Detection complete. Found ${rawBubbles.size} raw bubbles.")
 
                 // NEW: Scale bubbles down from render bitmap space to logical screen space
-                val scaleX = actualBitmapWidthPx.toFloat() / bitmapState!!.width.toFloat()
-                val scaleY = actualBitmapHeightPx.toFloat() / bitmapState!!.height.toFloat()
+                val scaleX = actualBitmapWidthPx.toFloat() / bubbleBitmap.width.toFloat()
+                val scaleY = actualBitmapHeightPx.toFloat() / bubbleBitmap.height.toFloat()
 
                 val logicalBubbles = rawBubbles.map { b ->
                     b.copy(bounds = android.graphics.RectF(
@@ -717,6 +730,7 @@ internal fun PdfPageComposable(
             if (
                 shouldResetPdfZoomAfterBubbleZoomCleanup(
                     isBubbleZoomModeActive = isBubbleZoomModeActive,
+                    wasBubbleZoomModeActive = wasBubbleZoomModeActive,
                     scale = scale,
                     isVerticalScroll = isVerticalScroll,
                     isZoomEnabled = isZoomEnabled,

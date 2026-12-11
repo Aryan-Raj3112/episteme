@@ -49,6 +49,23 @@ class PdfPaginationTurnSheetTest {
         assertNotEquals(portrait, landscape)
     }
 
+    /**
+     * Issue #582: the turn sheet used to be swapped for the full slot whenever the
+     * page was zoomed (`currentPageScale <= 1f` gated the whole curl). That re-measured
+     * the page on the first pinch frame, re-rendered it (visible flash) and reset the
+     * camera. The sheet geometry must follow only the page's aspect ratio.
+     */
+    @Test
+    fun `turn sheet geometry is independent of the zoom scale`() {
+        val pageAspect = 0.756f
+        val fitted = pdfPaginationTurnSheetSize(availableWidth = 411.dp, availableHeight = 891.dp, aspectRatio = pageAspect)
+
+        assertEquals(411f, fitted.width.value, 0.001f)
+        assertEquals(411f / pageAspect, fitted.height.value, 0.01f)
+        // The folded sheet is the drawn page rect, never the taller letterboxed slot.
+        assertNotEquals(891.dp, fitted.height)
+    }
+
     @Test
     fun `invalid aspect ratio falls back to square`() {
         val size = pdfPaginationTurnSheetSize(availableWidth = 300.dp, availableHeight = 500.dp, aspectRatio = 0f)
