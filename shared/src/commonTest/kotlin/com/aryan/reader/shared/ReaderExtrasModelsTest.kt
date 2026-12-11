@@ -276,19 +276,40 @@ class ReaderExtrasModelsTest {
             GEMINI_CLOUD_TTS_MODEL_ID,
             ReaderAiByokSettings(ttsModel = GEMINI_CLOUD_TTS_MODEL_ID).sanitized().ttsModel
         )
+        // Ids are never validated against a hardcoded list: the provider's
+        // live listing (or a hand-entered id) is the source of truth.
         assertEquals(
-            "",
-            ReaderAiByokSettings(ttsModel = "gemini:unknown-model").sanitized().ttsModel
+            "gemini:gemini-new-tts-model",
+            ReaderAiByokSettings(ttsModel = "gemini:gemini-new-tts-model").sanitized().ttsModel
         )
     }
 
     @Test
-    fun `tts byok options cover both gemini models and fish`() {
-        val ids = ReaderTtsByokOptions.map { it.id }.toSet()
-        assertTrue(ids.contains(GEMINI_TTS_MODEL_LITE_ID))
-        assertTrue(ids.contains(GEMINI_TTS_MODEL_PREVIEW_ID))
-        assertTrue(ids.contains(FISH_TTS_MODEL_ID))
-        assertTrue(ReaderTtsByokOptions.all { it.priceLabel == null })
+    fun `custom fish tts model is kept and counts as byok`() {
+        val settings = ReaderAiByokSettings(
+            fishKey = "key",
+            ttsModel = "fish:s3-pro-free",
+            customTtsModels = mapOf(
+                "fish" to listOf(ReaderAiCustomModel("s3-pro-free", "S3")),
+            ),
+        )
+        assertEquals("fish:s3-pro-free", settings.sanitized().ttsModel)
+        assertTrue(settings.isFishByokTtsAvailable)
+        assertTrue(settings.isAnyByokTtsAvailable)
+        assertEquals(CloudTtsBackend.FISH_BYOK, resolveCloudTtsBackend(settings))
+    }
+
+    @Test
+    fun `fish voice entries are not mistaken for tts models`() {
+        val voiceId = "0123456789abcdef0123456789abcdef"
+        val settings = ReaderAiByokSettings(
+            fishKey = "key",
+            ttsModel = "fish:$voiceId",
+            customTtsModels = mapOf("fish" to listOf(ReaderAiCustomModel(voiceId, "Narrator"))),
+        )
+        assertEquals("", settings.sanitized().ttsModel)
+        assertFalse(settings.isFishByokTtsAvailable)
+        assertTrue(settings.customTtsModels.getValue("fish").single().isFishVoiceEntry())
     }
 
     @Test
@@ -1053,7 +1074,9 @@ class ReaderExtrasModelsTest {
         assertTrue(isCloudTtsModelEnabled(GEMINI_CLOUD_TTS_MODEL_ID))
         assertTrue(isCloudTtsModelEnabled(FISH_TTS_MODEL_ID))
         assertFalse(isCloudTtsModelEnabled(""))
-        assertFalse(isCloudTtsModelEnabled("gemini:unknown-model"))
+        // Any Gemini/Fish-scoped model counts; availability is decided by the
+        // key, not by a hardcoded model list.
+        assertTrue(isCloudTtsModelEnabled("gemini:unknown-model"))
         // Regression: these selectable models used to read as "cloud off",
         // which silently disabled read-aloud in the reader.
         assertTrue(isCloudTtsModelEnabled(GEMINI_TTS_MODEL_LITE_ID))
@@ -1071,7 +1094,6 @@ class ReaderExtrasModelsTest {
             FISH_TTS_MODEL_FREE_ID,
             ReaderAiByokSettings(ttsModel = FISH_TTS_MODEL_FREE_ID).sanitized().ttsModel
         )
-        assertTrue(ReaderTtsByokOptions.map { it.id }.contains(FISH_TTS_MODEL_FREE_ID))
     }
 
     @Test

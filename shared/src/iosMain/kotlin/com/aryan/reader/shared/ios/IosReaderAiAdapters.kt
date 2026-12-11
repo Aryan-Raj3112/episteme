@@ -9,6 +9,7 @@ import com.aryan.reader.shared.AiKeySaveResult
 import com.aryan.reader.shared.ReaderAiByokSettings
 import com.aryan.reader.shared.ReaderAiModelListFailure
 import com.aryan.reader.shared.ReaderAiModelListing
+import com.aryan.reader.shared.ReaderAiModelOption
 import com.aryan.reader.shared.ReaderAiProvider
 import com.aryan.reader.shared.ReaderAiProviderDialect
 import com.aryan.reader.shared.decodeReaderAiCustomModels
@@ -806,6 +807,24 @@ internal class IosReaderAiAdapter(
             modelIds = ids,
             failure = if (ids.isEmpty()) ReaderAiModelListFailure.Empty else null,
         )
+    }
+
+    /**
+     * Gemini TTS models from ListModels, Android parity. No hardcoded list:
+     * the API is the source of truth and users can add ids it omits.
+     */
+    suspend fun fetchGeminiTtsModels(apiKey: String): List<ReaderAiModelOption> {
+        if (apiKey.isBlank()) return emptyList()
+        val provider = ReaderAiProvider(
+            id = "gemini",
+            label = "Gemini",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            dialect = ReaderAiProviderDialect.GEMINI,
+            builtIn = true,
+        )
+        return fetchModels(provider, apiKey).modelIds
+            .filter { it.contains("tts", ignoreCase = true) }
+            .map { ReaderAiModelOption("gemini", it) }
     }
 
     private suspend fun callByok(

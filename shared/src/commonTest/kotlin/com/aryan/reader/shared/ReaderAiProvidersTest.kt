@@ -49,13 +49,15 @@ class ReaderAiProvidersTest {
     }
 
     @Test
-    fun sanitizedDropsUnknownTtsModelWithoutCustomEntry() {
+    fun sanitizedKeepsTtsModelTheApiListsWithoutACustomEntry() {
+        // The Gemini/Fish listing is the source of truth; a model id is no
+        // longer validated against a hardcoded allow-list.
         val settings = ReaderAiByokSettings(
             geminiKey = "key",
             ttsModel = "gemini:gemini-custom-tts",
         ).sanitized()
 
-        assertEquals("", settings.ttsModel)
+        assertEquals("gemini:gemini-custom-tts", settings.ttsModel)
     }
 
     // --- custom providers ---------------------------------------------------

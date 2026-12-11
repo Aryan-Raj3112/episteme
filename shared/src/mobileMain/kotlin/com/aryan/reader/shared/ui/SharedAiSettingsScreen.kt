@@ -60,6 +60,7 @@ import com.aryan.reader.shared.READER_AI_MAX_TOKENS_FIELD
 import com.aryan.reader.shared.ReaderAiByokSettings
 import com.aryan.reader.shared.ReaderAiCustomModel
 import com.aryan.reader.shared.ReaderAiCustomProvider
+import com.aryan.reader.shared.isFishVoiceEntry
 import com.aryan.reader.shared.ReaderAiModelListFailure
 import com.aryan.reader.shared.ReaderAiModelListing
 import com.aryan.reader.shared.ReaderAiModelOption
@@ -70,7 +71,6 @@ import com.aryan.reader.shared.toCustomProvider
 import com.aryan.reader.shared.ReaderAiProvider
 import com.aryan.reader.shared.ReaderCloudTtsVoices
 import com.aryan.reader.shared.ReaderFishVoice
-import com.aryan.reader.shared.ReaderTtsByokOptions
 import com.aryan.reader.shared.ReaderTtsCacheSummary
 import com.aryan.reader.shared.aiKeySaveErrorMessage
 import com.aryan.reader.shared.customModelsFor
@@ -99,6 +99,7 @@ data class SharedAiSettingsStrings(
     val backDescription: String,
     val savedKeys: String,
     val noKeySaved: String,
+    val savedKeyStatus: (String) -> String = { "Saved key: $it" },
     val addOrReplaceKey: String,
     val providerLabel: String,
     val apiKeyLabel: String,
@@ -205,10 +206,11 @@ fun SharedAiSettingsScreen(
     onSettingsChange: (ReaderAiByokSettings) -> Unit,
     cloudCacheSummary: ReaderTtsCacheSummary? = null,
     onClearCloudTtsCache: () -> Unit = {},
-    // BYOK TTS model picker options. Hosts pass a live list when available
-    // (Gemini ListModels filtered to TTS models); defaults to the manual
-    // fallback. Prices render only when an option carries a priceLabel.
-    ttsModelOptions: List<ReaderAiModelOption> = ReaderTtsByokOptions,
+    // BYOK TTS model picker options. Hosts pass the API's live list (Gemini
+    // ListModels filtered to TTS models). Nothing is hardcoded here; users can
+    // add an id the API does not surface. Prices render only when an option
+    // carries a priceLabel.
+    ttsModelOptions: List<ReaderAiModelOption> = emptyList(),
     // Fish voices for BYOK Fish TTS, as exposed by the Fish API (hosts fetch
     // with the user's Fish key). Empty = key missing or fetch failed.
     fishVoices: List<ReaderFishVoice> = emptyList(),
@@ -461,6 +463,18 @@ fun SharedAiSettingsScreen(
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
             )
+            // Fish is read-aloud only, so it has no provider row to show its
+            // key in. Report the stored credential here so "saved" is visible
+            // for every entry in the picker, not just text providers.
+            val storedKey = currentSettings.apiKeyFor(selectedProvider)
+            val storedKeyMask = maskedKeys[selectedProvider]?.takeIf { it.isNotBlank() }
+                ?: maskSavedKey(storedKey)
+            Text(
+                text = if (storedKey.isBlank()) strings.noKeySaved else strings.savedKeyStatus(storedKeyMask),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (storedKey.isBlank()) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -535,6 +549,8 @@ fun SharedAiSettingsScreen(
                 val ttsOptions = (
                     currentSettings.customTtsModelsFor("gemini").map {
                         ReaderAiModelOption("gemini", it.id, "Gemini · ${it.displayName}")
+                    } + currentSettings.customTtsModelsFor("fish").filterNot { it.isFishVoiceEntry() }.map {
+                        ReaderAiModelOption("fish", it.id, "Fish · ${it.displayName}")
                     } + ttsModelOptions + currentSettings.ttsModel.toTtsOptionIfKnown()
                     ).distinctBy { it.id }
                 val selectedTts = ttsOptions.firstOrNull { it.id == currentSettings.ttsModel }
@@ -659,9 +675,11 @@ fun SharedAiSettingsScreen(
                     var internalFishLanguage by remember { mutableStateOf(strings.allLanguagesLabel) }
                     // Voices the user added by hand (id + name) behave exactly
                     // like API voices, so a private/unlisted voice is usable.
-                    val manualFishVoices = currentSettings.customTtsModelsFor("fish").map {
-                        ReaderFishVoice(id = it.id, referenceId = it.id, title = it.displayName)
-                    }
+                    val manualFishVoices = currentSettings.customTtsModelsFor("fish")
+                        .filter { it.isFishVoiceEntry() }
+                        .map {
+                            ReaderFishVoice(id = it.id, referenceId = it.id, title = it.displayName)
+                        }
                     val allFishVoices = (fishVoices + manualFishVoices).distinctBy { it.referenceId }
                     // Language filter + favorites mirror the native TTS voice
                     // tabs. Voices without language info are hidden under a
@@ -1667,5 +1685,14 @@ private fun SharedAiModelSelector(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+/** Same mask policy as Android's provider rows (`sk-...abc`). */
+private fun maskSavedKey(value: String): String {
+    val trimmed = value.trim()
+    return when {
+        trimmed.isBlank() -> ""
+        trimmed.length <= 6 -> "***"
+        else -> "${trimmed.take(3)}...${trimmed.takeLast(3)}"
     }
 }

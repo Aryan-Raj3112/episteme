@@ -35,16 +35,6 @@ const val FISH_TTS_MODEL_FREE = "s2.1-pro-free"
 const val FISH_TTS_MODEL_ID = "fish:$FISH_TTS_MODEL"
 const val FISH_TTS_MODEL_FREE_ID = "fish:$FISH_TTS_MODEL_FREE"
 
-/** Every Fish model id this app can drive. */
-val READER_FISH_TTS_MODEL_IDS = listOf(FISH_TTS_MODEL_ID, FISH_TTS_MODEL_FREE_ID)
-
-/** Every Gemini model id this app can drive for TTS (REST + legacy Live). */
-val READER_GEMINI_TTS_MODEL_IDS = listOf(
-    GEMINI_TTS_MODEL_LITE_ID,
-    GEMINI_TTS_MODEL_PREVIEW_ID,
-    GEMINI_CLOUD_TTS_MODEL_ID,
-)
-
 /**
  * Cloud TTS master switch: enabled when the stored TTS model names a cloud
  * backend, disabled for device speech ("").
@@ -55,19 +45,16 @@ val READER_GEMINI_TTS_MODEL_IDS = listOf(
  * because the engine and the reader toggle read this same function.
  */
 fun isCloudTtsModelEnabled(ttsModel: String): Boolean =
-    ttsModel in READER_GEMINI_TTS_MODEL_IDS || ttsModel in READER_FISH_TTS_MODEL_IDS
+    parseReaderAiModelId(ttsModel)?.first in setOf("gemini", READER_FISH_PROVIDER_ID)
 
 /**
- * Settings-aware variant: a hand-entered Gemini TTS model is a cloud model too.
- * Without this a custom TTS id would read as "device speech" and silently turn
- * cloud read-aloud off.
+ * Settings-aware variant: a hand-entered Gemini/Fish TTS model is a cloud model
+ * too. Without this a custom TTS id would read as "device speech" and silently
+ * turn cloud read-aloud off.
  */
-fun ReaderAiByokSettings.isCloudTtsModelEnabled(ttsModel: String = this.ttsModel): Boolean {
-    if (isCloudTtsModelEnabled(ttsModel)) return true
-    val parsed = parseReaderAiModelId(ttsModel) ?: return false
-    if (parsed.first != "gemini") return false
-    return customTtsModels["gemini"].orEmpty().any { it.id == parsed.second }
-}
+fun ReaderAiByokSettings.isCloudTtsModelEnabled(ttsModel: String = this.ttsModel): Boolean =
+    isCloudTtsModelEnabled(ttsModel)
+
 const val DEFAULT_CLOUD_TTS_SPEAKER_ID = "Aoede"
 const val READER_TTS_CHUNK_MAX_LENGTH = 250
 private const val ReaderTtsStartTraceLogTag = "EpistemeDesktopTtsStartTrace"
@@ -147,16 +134,21 @@ data class ReaderAiByokSettings(
      * hand-entered TTS model is kept too.
      */
     fun sanitized(): ReaderAiByokSettings {
-        val knownTtsModelIds = ReaderTtsByokOptions.mapTo(mutableSetOf()) { it.id } +
-            setOf(GEMINI_CLOUD_TTS_MODEL_ID)
         fun keepTtsModel(id: String): String {
             val trimmed = id.trim()
             if (trimmed.isBlank()) return ""
-            if (trimmed in knownTtsModelIds) return trimmed
+            if (trimmed == GEMINI_CLOUD_TTS_MODEL_ID) return trimmed
             val parsed = parseReaderAiModelId(trimmed) ?: return ""
-            val isCustomGemini = parsed.first == "gemini" &&
-                customTtsModels["gemini"].orEmpty().any { entry -> entry.id == parsed.second }
-            return trimmed.takeIf { isCustomGemini }.orEmpty()
+            // TTS stays limited to Gemini and Fish, but the model id itself is
+            // never checked against a hardcoded list: providers add/retire
+            // models at will, and a hand-entered id must survive a reload.
+            // Fish keeps voices in the same map, so a voice reference id must
+            // not masquerade as a model.
+            if (parsed.first != "gemini" && parsed.first != READER_FISH_PROVIDER_ID) return ""
+            if (parsed.first == READER_FISH_PROVIDER_ID &&
+                isReaderTtsFishReferenceId(parsed.second)
+            ) return ""
+            return trimmed
         }
         fun keepTextModel(id: String): String {
             val trimmed = id.trim()
@@ -178,13 +170,18 @@ data class ReaderAiByokSettings(
                     ?: READER_AI_MAX_TOKENS_FIELD,
             )
         }
-        fun cleanCustomModels(source: Map<String, List<ReaderAiCustomModel>>): Map<String, List<ReaderAiCustomModel>> =
+        fun cleanCustomModels(
+            source: Map<String, List<ReaderAiCustomModel>>,
+            allowedProviders: Set<String>? = null,
+        ): Map<String, List<ReaderAiCustomModel>> =
             source.mapNotNull { (provider, entries) ->
+                val id = provider.trim()
+                if (allowedProviders != null && id !in allowedProviders) return@mapNotNull null
                 val cleaned = entries.mapNotNull { entry ->
-                    val id = entry.id.trim().removePrefix("models/")
-                    id.takeIf { it.isNotBlank() }?.let { ReaderAiCustomModel(it, entry.name.trim()) }
+                    val modelId = entry.id.trim().removePrefix("models/")
+                    modelId.takeIf { it.isNotBlank() }?.let { ReaderAiCustomModel(it, entry.name.trim()) }
                 }.distinctBy { it.id }
-                if (cleaned.isEmpty()) null else provider.trim() to cleaned
+                if (cleaned.isEmpty()) null else id to cleaned
             }.toMap()
         return copy(
             geminiKey = geminiKey.trim(),
@@ -198,7 +195,10 @@ data class ReaderAiByokSettings(
             ttsSpeakerId = normalizeReaderTtsSpeakerId(ttsSpeakerId),
             customProviders = cleanedProviders,
             customModels = cleanCustomModels(customModels),
-            customTtsModels = cleanCustomModels(customTtsModels)
+            customTtsModels = cleanCustomModels(
+                customTtsModels,
+                allowedProviders = setOf("gemini", READER_FISH_PROVIDER_ID),
+            )
         )
     }
 
@@ -238,14 +238,14 @@ data class ReaderAiByokSettings(
     // which still gates on it); Android uses isAnyByokTtsAvailable.
     val isByokCloudTtsAvailable: Boolean get() =
         apiKeyFor("gemini").isNotBlank() && ttsModel == GEMINI_CLOUD_TTS_MODEL_ID
-    val isGeminiRestByokTtsAvailable: Boolean get() {
-        if (apiKeyFor("gemini").isBlank()) return false
-        if (ttsModel == GEMINI_TTS_MODEL_LITE_ID || ttsModel == GEMINI_TTS_MODEL_PREVIEW_ID) return true
+    val isGeminiRestByokTtsAvailable: Boolean get() =
+        apiKeyFor("gemini").isNotBlank() &&
+            parseReaderAiModelId(ttsModel)?.first == "gemini"
+    val isFishByokTtsAvailable: Boolean get() {
+        if (fishKey.isBlank()) return false
         val parsed = parseReaderAiModelId(ttsModel) ?: return false
-        return parsed.first == "gemini" &&
-            customTtsModels["gemini"].orEmpty().any { it.id == parsed.second }
+        return parsed.first == READER_FISH_PROVIDER_ID && !isReaderTtsFishReferenceId(parsed.second)
     }
-    val isFishByokTtsAvailable: Boolean get() = fishKey.isNotBlank() && ttsModel in READER_FISH_TTS_MODEL_IDS
     val isAnyByokTtsAvailable: Boolean get() = isByokCloudTtsAvailable || isGeminiRestByokTtsAvailable || isFishByokTtsAvailable
     val isCloudTtsAvailable: Boolean get() = serverBackedCloudTts || isAnyByokTtsAvailable
 }
@@ -289,19 +289,6 @@ fun resolveCloudTtsBackend(
         else -> CloudTtsBackend.UNAVAILABLE
     }
 }
-
-/**
- * Manual fallback for the BYOK TTS model picker. Clients prefer a live list:
- * Gemini ListModels filtered to TTS-capable models, Fish voices from the Fish
- * API — both with prices only when the API provides them.
- */
-val ReaderTtsByokOptions = listOf(
-    ReaderAiModelOption("gemini", GEMINI_TTS_MODEL_LITE),
-    ReaderAiModelOption("gemini", GEMINI_TTS_MODEL_PREVIEW),
-    ReaderAiModelOption("fish", FISH_TTS_MODEL),
-    // Fish's free development tier: same model, no TTFA/DPA guarantees.
-    ReaderAiModelOption("fish", FISH_TTS_MODEL_FREE, label = "Fish - ${FISH_TTS_MODEL_FREE} (free tier)"),
-)
 
 val ReaderAiModelOptions = listOf(
     ReaderAiModelOption("groq", "qwen/qwen3-32b"),
@@ -364,6 +351,15 @@ fun isReaderTtsFishReferenceId(value: String): Boolean {
     return trimmed.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) ||
         trimmed.matches(Regex("[0-9a-fA-F]{32}"))
 }
+
+/**
+ * Fish voices and Fish TTS models share [ReaderAiByokSettings.customTtsModels]
+ * because both come from Fish's `/model` catalog. Voice reference ids are
+ * UUIDs (or legacy 32-hex ids / `fish-` worker aliases); model ids such as
+ * `s2.1-pro` or `s3-pro-free` are never shaped like that.
+ */
+fun ReaderAiCustomModel.isFishVoiceEntry(): Boolean =
+    isReaderTtsFishReferenceId(id) || id.startsWith("fish-")
 
 /**
  * Android benchmark (`normalizeTtsSpeakerId`): falls back to the catalog default unless the id is

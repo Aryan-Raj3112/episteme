@@ -81,9 +81,6 @@ const val GEMINI_TTS_MODEL_PREVIEW_ID = com.aryan.reader.shared.GEMINI_TTS_MODEL
 const val FISH_TTS_MODEL = com.aryan.reader.shared.FISH_TTS_MODEL
 const val FISH_TTS_MODEL_ID = com.aryan.reader.shared.FISH_TTS_MODEL_ID
 
-/** Manual fallback for the BYOK TTS picker (no prices — never hardcoded). */
-val aiByokTtsModelFallback: List<AiModelOption> = com.aryan.reader.shared.ReaderTtsByokOptions
-
 
 internal fun AiFeature.displayName(context: Context): String {
     return when (this) {
@@ -351,12 +348,13 @@ suspend fun fetchReaderAiModels(provider: ReaderAiProvider, apiKey: String): Rea
 
 /**
  * Lists Gemini TTS-capable models via the Gemini ListModels API, filtered to
- * TTS models. Falls back to the manual list (no hardcoded prices; the
- * ListModels API provides no pricing, so priceLabel is always null here).
+ * TTS models. There is no hardcoded fallback: the API is the source of truth,
+ * and a user-added id covers models the API does not surface. The ListModels
+ * API provides no pricing, so priceLabel is always null here.
  */
 suspend fun fetchGeminiTtsModels(apiKey: String): List<AiModelOption> {
     val key = apiKey.trim()
-    if (key.isBlank()) return aiByokTtsModelFallback
+    if (key.isBlank()) return emptyList()
     return try {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val client = okhttp3.OkHttpClient.Builder()
@@ -371,9 +369,9 @@ suspend fun fetchGeminiTtsModels(apiKey: String): List<AiModelOption> {
                 .build()
             val response = client.newCall(okhttp3.Request.Builder().url(url).get().build()).execute()
             response.use {
-                if (!it.isSuccessful) return@withContext aiByokTtsModelFallback
+                if (!it.isSuccessful) return@withContext emptyList<AiModelOption>()
                 val models = org.json.JSONObject(it.body?.string().orEmpty()).optJSONArray("models")
-                    ?: return@withContext aiByokTtsModelFallback
+                    ?: return@withContext emptyList<AiModelOption>()
                 val ttsModels = mutableListOf<AiModelOption>()
                 for (i in 0 until models.length()) {
                     val fullName = models.optJSONObject(i)?.optString("name").orEmpty()
@@ -384,17 +382,12 @@ suspend fun fetchGeminiTtsModels(apiKey: String): List<AiModelOption> {
                         ttsModels += AiModelOption(provider = "gemini", name = shortName)
                     }
                 }
-                // Prefer the known-good models first, then any others found.
-                val preferred = aiByokTtsModelFallback.filter { fallback ->
-                    ttsModels.any { found -> found.id == fallback.id }
-                }
-                val rest = ttsModels.filter { found -> preferred.none { it.id == found.id } }
-                (preferred + rest).ifEmpty { aiByokTtsModelFallback }
+                ttsModels
             }
         }
     } catch (e: Exception) {
-        Timber.w(e, "Failed to list Gemini TTS models, using fallback")
-        aiByokTtsModelFallback
+        Timber.w(e, "Failed to list Gemini TTS models")
+        emptyList()
     }
 }
 

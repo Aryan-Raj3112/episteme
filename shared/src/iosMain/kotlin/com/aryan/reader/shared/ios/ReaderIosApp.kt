@@ -3914,6 +3914,13 @@ private fun ReaderIosApp(
             onUsageReported = { },
         )
     }
+    // Android parity: the TTS model picker is the Gemini ListModels response,
+    // not a hardcoded list. Fish base models are not exposed by its API, so
+    // those come from "Add TTS model" (id + name).
+    var iosGeminiTtsOptions by remember { mutableStateOf(emptyList<com.aryan.reader.shared.ReaderAiModelOption>()) }
+    LaunchedEffect(effectiveReaderAiSettings.geminiKey) {
+        iosGeminiTtsOptions = readerAiAdapter.fetchGeminiTtsModels(effectiveReaderAiSettings.geminiKey)
+    }
     val readerCloudTts = remember { IosSharedMobileCloudTts() }
     DisposableEffect(readerCloudTts) {
         onDispose { readerCloudTts.release() }
@@ -3921,12 +3928,14 @@ private fun ReaderIosApp(
     fun updateCloudTtsMode(enabled: Boolean) {
         // Toggling cloud on must not clobber the backend choice: keep the
         // current model when it already names a cloud backend (e.g. Fish),
-        // otherwise fall back to Gemini.
+        // otherwise use the first model Gemini's ListModels exposed. The model
+        // list is never hardcoded; when the API has not answered yet the mode
+        // stays off until the user picks one.
         val currentModel = effectiveReaderAiSettings.ttsModel
         val updated = readerAiSettings.copy(
             ttsModel = if (enabled) {
                 if (effectiveReaderAiSettings.isCloudTtsModelEnabled(currentModel)) currentModel
-                else com.aryan.reader.shared.GEMINI_CLOUD_TTS_MODEL_ID
+                else iosGeminiTtsOptions.firstOrNull()?.id.orEmpty()
             } else "",
         ).sanitized()
         readerAiSettings = updated
@@ -9216,6 +9225,7 @@ private fun ReaderIosApp(
                             loadModels = { provider, apiKey ->
                                 readerAiAdapter.fetchModels(provider, apiKey)
                             },
+                            ttsModelOptions = iosGeminiTtsOptions,
                             cloudCacheSummary = readerCloudTts.state.cacheSummary,
                             onClearCloudTtsCache = readerCloudTts::clearCache,
                             showCloudTts = IosFeatureGating.SHOW_CLOUD_TTS,
