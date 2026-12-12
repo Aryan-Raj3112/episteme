@@ -13,6 +13,7 @@ fun androidSettingsHubInput(
     hideReaderAi: Boolean = false,
     fpsOverlayEnabled: Boolean = false,
     debugMarketingThemeEnabled: Boolean = false,
+    agentAccessEnabled: Boolean = false,
 ): SharedSettingsHubInput {
     val supportsSync = !isOssBuild && !isOfflineBuild
     // AI keys and models ship on every online build (iOS parity): OSS
@@ -30,6 +31,8 @@ fun androidSettingsHubInput(
         platform = SharedSettingsPlatform.ANDROID,
         featurePolicy = featurePolicy,
         isDebugBuild = isDebugBuild,
+        includeAgentAccessToggle = isDebugBuild,
+        agentAccessEnabled = agentAccessEnabled,
         isSignedIn = uiState.currentUser != null,
         isProUser = uiState.isProUser,
         accountAvailable = supportsSync,

@@ -1,5 +1,7 @@
 package com.aryan.reader
 
+import com.aryan.reader.agent.AndroidAgentHost
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -148,6 +150,8 @@ fun SettingsScreen(
     // Home > More owned the FPS toggle before that screen was retired; the store is
     // process-wide so Settings reads it to render the same switch state.
     val fpsOverlayEnabled = rememberDebugFpsEnabled()
+    // The switch is read once per visit; toggling it updates this so the row redraws.
+    var agentAccessEnabled by remember { mutableStateOf(AndroidAgentHost.isEnabled()) }
     val debugMarketingThemeEnabled by DebugMarketingThemeState.enabled.collectAsStateWithLifecycle()
     var epubReaderDefaults by remember(context, uiState.renderMode) {
         mutableStateOf(loadAndroidEpubReaderDefaultSettings(context, uiState.renderMode))
@@ -242,6 +246,7 @@ fun SettingsScreen(
                 hideReaderAi = hideReaderAi,
                 fpsOverlayEnabled = fpsOverlayEnabled,
                 debugMarketingThemeEnabled = debugMarketingThemeEnabled,
+                agentAccessEnabled = agentAccessEnabled,
             ).copy(itemValues = settingsItemValues)
         )
     }
@@ -435,6 +440,10 @@ fun SettingsScreen(
                     SharedSettingsAction.EXPORT_LOGS -> viewModel.exportLogsToFile(context)
                     SharedSettingsAction.FPS_OVERLAY ->
                         DebugFpsStore.setEnabled(context, !fpsOverlayEnabled)
+                    SharedSettingsAction.AGENT_ACCESS -> {
+                        AndroidAgentHost.setEnabled(!agentAccessEnabled)
+                        agentAccessEnabled = AndroidAgentHost.isEnabled()
+                    }
                     SharedSettingsAction.DEBUG_MARKETING_THEME ->
                         DebugMarketingThemeStore.setEnabled(context, !debugMarketingThemeEnabled)
                     SharedSettingsAction.HELP_FEEDBACK -> navController.navigateIfReady(com.aryan.reader.shared.ui.SharedMobileAppDestination.FEEDBACK)

@@ -87,6 +87,7 @@ enum class SharedSettingsAction {
     TEST_SPEECH_BUBBLE_DETECTION,
     EXPORT_LOGS,
     FPS_OVERLAY,
+    AGENT_ACCESS,
     DEBUG_MARKETING_THEME,
     HELP_FEEDBACK,
     SUPPORT,
@@ -416,6 +417,9 @@ data class SharedSettingsHubInput(
     /** Exposes the debug FPS meter toggle. Both hosts ship a global overlay. */
     val includeFpsOverlayToggle: Boolean = false,
     val fpsOverlayEnabled: Boolean = false,
+    /** Debug builds only: the loopback agent endpoint the desktop app already ships. */
+    val includeAgentAccessToggle: Boolean = false,
+    val agentAccessEnabled: Boolean = false,
     /** Exposes the debug-only marketing screenshot theme override. */
     val includeDebugMarketingThemeToggle: Boolean = false,
     val debugMarketingThemeEnabled: Boolean = false,
@@ -990,6 +994,20 @@ private fun SharedSettingsHubInput.helpAndAboutCategory(): SharedSettingsCategor
                         title = t("test_speech_bubble_title", "Test speech-bubble detection"),
                         summary = t("test_speech_bubble_summary", "Run the local speech-bubble detection diagnostic"),
                         kind = SharedSettingsItemKind.CONTROL
+                    )
+                )
+            }
+            if (includeAgentAccessToggle) {
+                add(
+                    item(
+                        action = SharedSettingsAction.AGENT_ACCESS,
+                        title = t("agent_access_title", "Agent access"),
+                        summary = t(
+                            "agent_access_summary",
+                            "Let a local tool drive the library over adb forward (debug builds only)"
+                        ),
+                        kind = SharedSettingsItemKind.TOGGLE,
+                        checked = agentAccessEnabled
                     )
                 )
             }

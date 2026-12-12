@@ -280,7 +280,7 @@ internal open class DesktopAgentSurface(
 
     /** The book's text: the window's live copy when it is open, else its file. */
     suspend fun loadBook(bookId: String, book: BookItem): SharedEpubBook =
-        onAwt { openBookProvider(bookId) } ?: FileAgentBookResolver.loadBook(bookId, book)
+        onAwt { openBookProvider(bookId) } ?: FileAgentBookResolver.forDesktop().loadBook(bookId, book)
 
     private suspend fun <T> onAwt(block: () -> T): T = withContext(Dispatchers.IO) {
         if (SwingUtilities.isEventDispatchThread()) return@withContext block()

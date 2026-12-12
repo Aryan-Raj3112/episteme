@@ -4465,6 +4465,8 @@ internal fun EpistemeDesktopApp(
                                     SharedSettingsAction.SIGN_IN -> signInDesktopAccount()
                                     SharedSettingsAction.SIGN_OUT -> signOutDesktopAccount()
                                     SharedSettingsAction.HIDE_READER_AI -> Unit
+                                    // Agent access has its own switch in this dialog, not a settings row.
+                                    SharedSettingsAction.AGENT_ACCESS -> Unit
                                     SharedSettingsAction.CUSTOM_FONTS -> selectAppTab(SharedAppTab.CUSTOM_FONTS)
                                     SharedSettingsAction.HELP_FEEDBACK -> selectAppTab(SharedAppTab.FEEDBACK)
                                     SharedSettingsAction.SUPPORT -> selectAppTab(SharedAppTab.SUPPORT)

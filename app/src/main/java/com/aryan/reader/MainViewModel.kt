@@ -25,6 +25,7 @@ package com.aryan.reader
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import com.aryan.reader.agent.AndroidAgentHost
 import android.content.Intent
 import android.content.SharedPreferences
 import android.database.Cursor
@@ -1992,6 +1993,9 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         Timber.d("ViewModel instance created.")
+
+        // The agent endpoint reports the reader this screen is showing.
+        AndroidAgentHost.attach(this)
 
         // Library readiness drives the splash gate and defers heavy startup
         // work. Timeout guarantees the gate passes even on a slow DB.
@@ -9967,6 +9971,8 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        // The endpoint keeps running without a screen; it just has no reader to report.
+        AndroidAgentHost.attach(null)
         CloudFolderHeadListenerCoordinator.clearEligibility(appContext)
         prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         firestoreRepository.removeListener(feedbackListener)

@@ -112,7 +112,7 @@ internal object DesktopAgentTransport {
                 mutationsEnabled = true,
                 // With the app closed there are no windows: reads come from the book files,
                 // and anything that would drive a surface reports that it needs the app.
-                books = FileAgentBookResolver,
+                books = FileAgentBookResolver.forDesktop(),
             )
             return AgentTransportResult.Response(block(session))
         }

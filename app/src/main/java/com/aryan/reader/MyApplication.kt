@@ -20,6 +20,7 @@
 package com.aryan.reader
 
 import android.app.Application
+import com.aryan.reader.agent.AndroidAgentHost
 import android.content.ComponentCallbacks2
 import android.util.Log
 import android.webkit.WebView
@@ -64,6 +65,7 @@ class MyApplication : Application(), ImageLoaderFactory, Configuration.Provider 
             SharedAndroidMobileEpubTtsFactory(::SharedMobileEpubTtsAdapter)
         )
         installSharedAndroidPdfOcrAdapter(SharedMobilePdfOcrAdapter)
+        AndroidAgentHost.install(this)
         AndroidBackupRestoreCoordinator.start(this)
         // The coordinator uses application lifecycle callbacks only; it never
         // retains an Activity.  MainViewModel supplies the signed-in Pro and
