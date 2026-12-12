@@ -6,6 +6,7 @@ import com.aryan.reader.shared.agent.AgentJobCatalog
 import com.aryan.reader.shared.agent.AgentJobSources
 import com.aryan.reader.shared.agent.AgentJobBook
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -32,7 +33,7 @@ internal class AndroidAgentJobs private constructor(
         host = host,
         book = AgentJobBook(
             scope = scope,
-            canStart = { kind -> kind in AgentJobCatalog.specs.map { it.kind } && host.canStart(kind) },
+            canStartNow = { kind -> kind in AgentJobCatalog.specs.map { it.kind } && host.canStart(kind) },
             starter = starterFor(host),
         ),
     )
@@ -54,13 +55,18 @@ internal class AndroidAgentJobs private constructor(
                 args = args,
             ) {
                 host.import(args.uris("paths"))
+                null
             }
             AgentJobCatalog.OpdsDownload -> book.runInScope(
                 kind = kind,
                 source = AgentJobSources.Agent,
                 label = args.stringOr("title").ifBlank { "OPDS download" },
                 args = args,
+                // The downloader and the import both run to the end before this returns.
+                handedOff = false,
             ) {
+                // The downloader answers with the book it added, which is what an agent
+                // wants back from `jobs.status`.
                 host.download(
                     url = args.stringOr("url"),
                     catalogId = args.stringOr("catalog").ifBlank { null },
@@ -77,6 +83,7 @@ internal class AndroidAgentJobs private constructor(
                     folders = args.uris("folders"),
                     metadataOnly = args.stringOr("metadataOnly") == "true",
                 )
+                null
             }
             AgentJobCatalog.CloudSync -> book.runInScope(
                 kind = kind,
@@ -85,6 +92,7 @@ internal class AndroidAgentJobs private constructor(
                 args = args,
             ) {
                 host.syncCloud()
+                null
             }
             else -> throw AgentFailure.conflict(
                 "\"$kind\" cannot run on the phone yet: reading aloud needs the reader, which " +
@@ -110,7 +118,7 @@ internal interface AndroidAgentJobHost {
     /** Hands the documents to the screen's importer; only a live screen has an importer. */
     fun import(uris: List<Uri>)
 
-    fun download(url: String, catalogId: String?, title: String?)
+    fun download(url: String, catalogId: String?, title: String?): JsonElement?
 
     fun syncFolders(folders: List<Uri>?, metadataOnly: Boolean)
 

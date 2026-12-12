@@ -111,6 +111,8 @@ class AgentSession(
     private val reader: AgentReaderHost = HeadlessAgentReaderHost,
     private val books: AgentBookResolver = AgentBookResolver.Unavailable,
     private val jobs: AgentJobExecutor? = null,
+    private val ui: AgentUiSurface? = null,
+    private val opds: AgentOpdsHost? = null,
 ) {
 
     suspend fun dispatch(request: AgentRequest): AgentResponse {
@@ -142,6 +144,13 @@ class AgentSession(
             recordAudit(request.op, response = response, startedAt = startedAt)
             response
         } catch (error: Throwable) {
+            // An unexpected throw is a bug in this app, and "stack size 4108KB" tells nobody
+            // where it happened. The log keeps the first frames, which is where the loop is.
+            AgentLog.e(
+                tag = "agent",
+                message = "\"${request.op}\" failed while running: ${error::class.java.simpleName}",
+                error = error.stackTraceToString(),
+            )
             val failure = AgentFailure(
                 code = AgentErrorCode.Internal,
                 message = "The op failed: ${error.message ?: "unknown error"}",
@@ -244,6 +253,8 @@ class AgentSession(
         reader = reader,
         books = books,
         jobs = jobs,
+        ui = ui,
+        opds = opds,
     )
 
     private fun requirePlatform(spec: AgentCommandSpec) {

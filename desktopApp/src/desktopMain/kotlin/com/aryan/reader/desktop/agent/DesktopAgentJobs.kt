@@ -24,7 +24,7 @@ internal class DesktopAgentJobs(
     private val host: DesktopAgentJobHost,
 ) : com.aryan.reader.shared.agent.AgentJobExecutor by AgentJobBook(
     scope = scope,
-    canStart = { kind -> kind in AgentJobCatalog.specs.map { it.kind } && host.canStart(kind) },
+    canStartNow = { kind -> kind in AgentJobCatalog.specs.map { it.kind } && host.canStart(kind) },
     starter = { kind, args, book ->
         when (kind) {
             AgentJobCatalog.Import -> book.runJob(

@@ -13,7 +13,33 @@ import com.aryan.reader.shared.mobileReaderSessionRestoreAction
 /** What happened to one document handed to the library. */
 sealed interface LibraryImportOutcome {
     data class Imported(val bookId: String) : LibraryImportOutcome
+
+    /**
+     * The file is the library's already — same contents, so the same id. Importing it again
+     * changes nothing, which is a result and not an error: the book someone wanted is here.
+     */
+    data class AlreadyPresent(val bookId: String) : LibraryImportOutcome
+
     data class Failed(val message: String) : LibraryImportOutcome
+}
+
+/**
+ * What became of a file picked for import.
+ *
+ * The old `null` meant four different things — unreadable, an unknown format, the library's
+ * own copy already there, and the importer refusing it — and callers could only guess, which
+ * is how "already in your library" came out as an error.
+ */
+sealed interface PreparedImport {
+
+    /** The file is in the library's storage and can be added to a shelf or opened. */
+    data class Ready(val import: AndroidPreparedImport) : PreparedImport
+
+    /** The library already holds these exact bytes, under [bookId]. Importing changed nothing. */
+    data class Duplicate(val bookId: String) : PreparedImport
+
+    /** The file could not be read, or is not a book this app opens. */
+    data object Unusable : PreparedImport
 }
 
 data class AndroidPreparedImport(

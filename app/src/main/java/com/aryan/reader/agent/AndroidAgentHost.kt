@@ -1,5 +1,6 @@
 package com.aryan.reader.agent
 
+import kotlinx.serialization.json.JsonElement
 import android.content.Context
 import android.net.Uri
 import android.content.SharedPreferences
@@ -8,6 +9,7 @@ import com.aryan.reader.AndroidAppGraph
 import com.aryan.reader.ReaderScreenState
 import com.aryan.reader.saveAndroidEpubReaderDefaultSettings
 import com.aryan.reader.MainViewModel
+import com.aryan.reader.MyApplication
 import com.aryan.reader.paginatedreader.Locator
 import com.aryan.reader.shared.ReaderPlatform
 import com.aryan.reader.shared.agent.AgentAuditSink
@@ -108,6 +110,8 @@ internal object AndroidAgentHost {
             ),
             books = bookResolver(),
             jobs = jobExecutor(),
+            ui = AndroidAgentUi(screen = { (appContext as? MyApplication)?.screen() }),
+            opds = AndroidAgentOpds(appContext),
         )
         val next = SharedJvmAgentServer(session = session, token = token, port = Port)
         val bound = runCatching { next.start() }
@@ -188,7 +192,10 @@ internal object AndroidAgentHost {
             read = { preferences().getString(SnapshotKey, null) },
             write = { raw -> saveLock.withLock { preferences().edit { putString(SnapshotKey, raw) } } },
             libraryMutations = AndroidAppGraph(appContext).libraryStore,
+            // The snapshot is a projection of the library, and the app changes the library on
+            // its own — an import, a delete, a sync — so it is rebuilt rather than cached.
             initialSnapshot = { AndroidAgentLibrary.snapshot(appContext) },
+            liveLibraries = true,
             applyReaderDefaults = { snapshot ->
                 saveAndroidEpubReaderDefaultSettings(appContext, snapshot.readerDefaultSettings)
             },
@@ -230,13 +237,16 @@ internal object AndroidAgentHost {
                     model.onFilesSelected(uris)
                 }
 
-                override fun download(url: String, catalogId: String?, title: String?) {
+                override fun download(
+                    url: String,
+                    catalogId: String?,
+                    title: String?,
+                ): JsonElement? {
                     if (url.isBlank()) throw AgentFailure.invalidArgument("url", "an acquisition link")
                     val model = screen ?: throw AgentFailure.conflict(
                         "Open the app; a download has to be added to the library by the screen.",
                     )
-                    AndroidAgentOpds.download(
-                        context = appContext,
+                    return AndroidAgentOpds(appContext).download(
                         screen = model,
                         url = url,
                         catalogId = catalogId,

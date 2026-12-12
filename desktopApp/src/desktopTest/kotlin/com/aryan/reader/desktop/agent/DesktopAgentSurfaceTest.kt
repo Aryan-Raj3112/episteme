@@ -7,6 +7,7 @@ import com.aryan.reader.shared.BookItem
 import com.aryan.reader.shared.FileType
 import com.aryan.reader.shared.agent.AgentReaderNavigateRequest
 import com.aryan.reader.shared.agent.AgentReaderNavigationTarget
+import com.aryan.reader.shared.agent.anchoredToChapter
 import com.aryan.reader.shared.reader.ReaderEngine
 import com.aryan.reader.shared.reader.ReaderSettings
 import com.aryan.reader.shared.reader.SharedEpubBook

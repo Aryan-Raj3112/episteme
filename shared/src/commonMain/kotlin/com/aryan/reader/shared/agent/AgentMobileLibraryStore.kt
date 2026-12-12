@@ -28,6 +28,14 @@ class AgentMobileLibraryStore(
     private val libraryMutations: LibraryMutationStore,
     private val initialSnapshot: suspend () -> SharedLibrarySnapshot = { SharedLibrarySnapshot() },
     private val applyReaderDefaults: suspend (SharedLibrarySnapshot) -> Unit = {},
+    /**
+     * Whether [initialSnapshot] is the library rather than a starting point.
+     *
+     * A phone builds its snapshot from live tables that the app also writes — an import, a
+     * delete, a sync — so the library is re-read on every load while the agent's own edits
+     * stay on top of it. A host that seeds once from a fixed value leaves this off.
+     */
+    private val liveLibraries: Boolean = false,
     private val nowMillis: () -> Long = { currentTimestamp() },
 ) : AgentSnapshotStore {
 
@@ -36,7 +44,8 @@ class AgentMobileLibraryStore(
     private var nextBackupId = 0L
 
     override suspend fun load(): SharedLibrarySnapshot {
-        cached?.let { return it }
+        if (!liveLibraries) cached?.let { return it }
+        if (liveLibraries) return loadLive()
         // The host keeps the same JSON the desktop keeps in library.json, decoded by the
         // one codec both platforms migrate through.
         val stored = read()?.takeIf { it.isNotBlank() }?.let(SharedLibrarySnapshotJson::decodeOrEmpty)
@@ -120,6 +129,31 @@ class AgentMobileLibraryStore(
         beforeTags.keys.filterNot { it in afterTags }.forEach { id ->
             libraryMutations.deleteTag(id)
         }
+    }
+
+    /**
+     * The library as it is now, with the agent's own additions applied.
+     *
+     * Rows are the truth: books, shelves, and tags come from the app's tables. What a stored
+     * snapshot adds is the part the tables cannot hold — a book an agent added by id, a
+     * tombstone for one it deleted — so those are folded back in rather than letting an old
+     * copy of the library stand in for a current one.
+     */
+    private suspend fun loadLive(): SharedLibrarySnapshot {
+        val current = initialSnapshot()
+        val ledger = read()?.takeIf { it.isNotBlank() }?.let(SharedLibrarySnapshotJson::decodeOrEmpty)
+            ?: return current.also { seed ->
+                cached = seed
+                write(SharedLibrarySnapshotJson.encode(seed))
+            }
+        val knownBooks = current.books.mapTo(HashSet()) { it.id }
+        val knownShelves = current.shelfRecords.mapTo(HashSet()) { it.id }
+        val merged = current.copy(
+            books = current.books + ledger.books.filterNot { it.id in knownBooks },
+            shelfRecords = current.shelfRecords + ledger.shelfRecords.filterNot { it.id in knownShelves },
+        )
+        cached = merged
+        return merged
     }
 
     private companion object {

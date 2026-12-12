@@ -206,8 +206,12 @@ class AgentJobSpec(
  */
 class AgentJobBook(
     private val scope: CoroutineScope,
-    /** Whether [kind] can start now; hosts answer from their own state (signed in, networked, …). */
-    private val canStart: (String) -> Boolean,
+    /**
+     * Whether [kind] can start now; hosts answer from their own state (signed in, networked, …).
+     * Renamed away from `canStart`: a property of that name is shadowed by the override below
+     * inside the class body, so calling it there would call itself until the stack ran out.
+     */
+    private val canStartNow: (String) -> Boolean,
     /** Hands a validated request to the host, which launches it and returns the job. */
     private val starter: (kind: String, args: JsonObject, book: AgentJobBook) -> AgentJob,
     private val nowMillis: () -> Long = { currentTimestamp() },
@@ -217,7 +221,7 @@ class AgentJobBook(
     private val coroutines = mutableMapOf<String, Job>()
     private var sequence = 0L
 
-    override fun canStart(kind: String): Boolean = canStart(kind.trim())
+    override fun canStart(kind: String): Boolean = canStartNow(kind.trim())
 
     override fun start(kind: String, args: JsonObject): AgentJob = starter(kind.trim(), args, this)
 
@@ -288,27 +292,43 @@ class AgentJobBook(
         source: String,
         label: String,
         args: JsonObject = JsonObject(emptyMap()),
-        block: () -> Unit,
+        /**
+         * Whether [block] only starts the work. True for work the app runs on its own — a
+         * scan, an import the screen picks up — and false when the work finished before
+         * [block] returned, so a job that is done is not described as still going.
+         */
+        handedOff: Boolean = true,
+        /** What the work produced, when it produced something an agent should see. */
+        block: () -> JsonElement? = { null },
     ): AgentJob {
         val job = create(kind = kind, source = source, label = label, args = args)
         job.running()
+        var produced: JsonElement? = null
         try {
-            block()
+            produced = block()
         } catch (failure: AgentFailure) {
             if (!job.isFinished) job.fail(failure.message ?: failure.code, code = failure.code, field = failure.field)
-            reported(job)
+            settle(job)
             throw failure
         } catch (error: Throwable) {
             if (!job.isFinished) job.fail(error.message ?: "The job could not start.", code = AgentErrorCode.Internal)
-            reported(job)
+            settle(job)
             throw error
         }
-        return job
-    }
-
-    /** Announces a job the app settled itself; see [runInScope]. */
-    fun reported(job: AgentJob) {
+        // A job left `running` would never settle, so it settles here instead — and says
+        // which of the two things happened: finished, or handed to the app to finish.
+        if (!job.isFinished) {
+            job.succeed(
+                result = produced,
+                detail = if (handedOff) {
+                    "Started; the app finishes this on its own."
+                } else {
+                    "Done."
+                },
+            )
+        }
         settle(job)
+        return job
     }
 
     override fun cancel(jobId: String) {

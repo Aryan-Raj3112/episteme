@@ -175,6 +175,52 @@ class AgentMobileLibraryStoreTest {
     }
 
     @Test
+    fun `a live library shows books the app added, not the snapshot it was seeded from`() = runTest {
+        var stored: String? = null
+        var room = listOf(book("a"))
+        val store = AgentMobileLibraryStore(
+            read = { stored },
+            write = { stored = it },
+            libraryMutations = FakeMutations(),
+            initialSnapshot = { SharedLibrarySnapshot(books = room) },
+            liveLibraries = true,
+        )
+
+        assertEquals(listOf("a"), store.load().books.map { it.id })
+
+        // The app imports a book on its own; the agent must see it without being told.
+        room = listOf(book("a"), book("b"))
+
+        assertEquals(listOf("a", "b"), store.load().books.map { it.id })
+    }
+
+    @Test
+    fun `a live library keeps a book the agent added and the tables never learned about`() = runTest {
+        var stored: String? = null
+        var room = listOf(book("a"))
+        val store = AgentMobileLibraryStore(
+            read = { stored },
+            write = { stored = it },
+            libraryMutations = FakeMutations(),
+            initialSnapshot = { SharedLibrarySnapshot(books = room) },
+            liveLibraries = true,
+        )
+
+        // An agent adds a book by id; the row is not in the tables this store reads.
+        store.save(
+            SharedLibrarySnapshot(books = listOf(book("a"), book("agent-only"))),
+            "agent:library.update",
+        )
+        room = listOf(book("a"), book("b"))
+
+        assertEquals(
+            listOf("a", "b", "agent-only"),
+            store.load().books.map { it.id },
+            "the tables come first, and the agent's own additions ride on top",
+        )
+    }
+
+    @Test
     fun `restoring a backup that does not exist is not found`() = runTest {
         val store = AgentMobileLibraryStore(
             read = { null },

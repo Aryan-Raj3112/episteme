@@ -27,6 +27,10 @@ class AgentContext(
     val reader: AgentReaderHost = HeadlessAgentReaderHost,
     val books: AgentBookResolver = AgentBookResolver.Unavailable,
     val jobs: AgentJobExecutor? = null,
+    /** The screen the app is showing, for the ops that look at and press things. */
+    val ui: AgentUiSurface? = null,
+    /** The OPDS catalogue, for the ops that browse it. */
+    val opds: AgentOpdsHost? = null,
 )
 
 /**
@@ -117,6 +121,9 @@ object AgentCatalog {
         addAll(AgentReaderNavigationCommands.specs)
         addAll(AgentAnnotationCommands.specs)
         addAll(AgentJobCommands.specs)
+        addAll(AgentUiCommands.specs)
+        addAll(AgentLogCommands.specs)
+        addAll(AgentOpdsCommands.specs)
         AgentJobKinds.register(AgentJobCatalog.specs)
     }
 

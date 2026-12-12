@@ -903,7 +903,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
     val incomingCloudFolderPrompt: StateFlow<CloudFolderIncomingFolderPrompt?> =
         _incomingCloudFolderPrompt.asStateFlow()
 
-    private suspend fun prepareBookForImport(externalUri: Uri): AndroidPreparedImport? = withContext(Dispatchers.IO) {
+    private suspend fun prepareBookForImport(externalUri: Uri): PreparedImport = withContext(Dispatchers.IO) {
         val displayName = getFileNameFromUri(externalUri, appContext)
         var type = getFileTypeFromUri(externalUri, appContext)
 
@@ -912,7 +912,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (hash == null) {
             Timber.e("Failed to process file hash for $externalUri")
-            return@withContext null
+            return@withContext PreparedImport.Unusable
         }
 
         val existingItem = bookStore.getFileByBookId(hash)
@@ -925,7 +925,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             } else {
                 Timber.i("Book with ID: $hash already exists. Skipping import.")
-                return@withContext null
+                return@withContext PreparedImport.Duplicate(bookId = hash)
             }
         }
 
@@ -936,27 +936,32 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             Timber.d("MainViewModel: Calibre processZip returned: $bundleResult")
 
             if (bundleResult != null) {
-                return@withContext AndroidPreparedImport(
-                    internalUri = bundleResult.internalBookUri,
-                    result = com.aryan.reader.shared.ImportResult(
-                        uriString = bundleResult.internalBookUri.toString(),
-                        bookId = hash,
-                        type = bundleResult.type,
-                    ),
-                    bundleResult = bundleResult
+                return@withContext PreparedImport.Ready(
+                    AndroidPreparedImport(
+                        internalUri = bundleResult.internalBookUri,
+                        result = com.aryan.reader.shared.ImportResult(
+                            uriString = bundleResult.internalBookUri.toString(),
+                            bookId = hash,
+                            type = bundleResult.type,
+                        ),
+                        bundleResult = bundleResult
+                    )
                 )
             }
             if (type == null) type = FileType.CBZ
         }
 
-        if (type == null) return@withContext null
+        if (type == null) return@withContext PreparedImport.Unusable
 
         Timber.i("Importing new book with ID: $hash")
-        val internalFile = bookImporter.importBook(externalUri) ?: return@withContext null
+        val internalFile = bookImporter.importBook(externalUri)
+            ?: return@withContext PreparedImport.Unusable
         val internalUri = internalFile.toUri()
-        return@withContext AndroidPreparedImport(
-            internalUri = internalUri,
-            result = com.aryan.reader.shared.ImportResult(internalUri.toString(), hash, type),
+        return@withContext PreparedImport.Ready(
+            AndroidPreparedImport(
+                internalUri = internalUri,
+                result = com.aryan.reader.shared.ImportResult(internalUri.toString(), hash, type),
+            )
         )
     }
 
@@ -7529,8 +7534,9 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
 
             withContext(Dispatchers.IO) {
                 for (externalUri in uris) {
-                    val importResult = prepareBookForImport(externalUri)
-                    if (importResult != null) {
+                    val prepared = prepareBookForImport(externalUri)
+                    if (prepared is PreparedImport.Ready) {
+                        val importResult = prepared.import
                         val internalUri = importResult.internalUri
                         val bookId = importResult.bookId
                         val type = importResult.type
@@ -7600,21 +7606,27 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         withContext(Dispatchers.IO) {
             uris.map { uri ->
                 runCatching { prepareBookForImport(uri) }
-                    .mapCatching { prepared ->
-                        prepared ?: throw IllegalStateException("The file could not be prepared.")
-                    }
                     .fold(
                         onSuccess = { prepared ->
+                            val ready = when (prepared) {
+                                is PreparedImport.Ready -> prepared.import
+                                is PreparedImport.Duplicate ->
+                                    return@fold LibraryImportOutcome.AlreadyPresent(prepared.bookId)
+                                PreparedImport.Unusable ->
+                                    return@fold LibraryImportOutcome.Failed(
+                                        appContext.getString(R.string.error_import_file_failed),
+                                    )
+                            }
                             addFileToRecent(
-                                uri = prepared.internalUri,
-                                type = prepared.type,
-                                bookId = prepared.bookId,
+                                uri = ready.internalUri,
+                                type = ready.type,
+                                bookId = ready.bookId,
                                 customDisplayName = getFileNameFromUri(uri, appContext) ?: "Unknown File",
                                 isRecent = false,
                                 sourceFolderUri = null,
-                                bundleResult = prepared.bundleResult,
+                                bundleResult = ready.bundleResult,
                             )
-                            LibraryImportOutcome.Imported(bookId = prepared.bookId)
+                            LibraryImportOutcome.Imported(bookId = ready.bookId)
                         },
                         onFailure = { error ->
                             LibraryImportOutcome.Failed(
@@ -7743,9 +7755,10 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val importResult = prepareBookForImport(externalUri)
+                val prepared = prepareBookForImport(externalUri)
 
-                if (importResult != null) {
+                if (prepared is PreparedImport.Ready) {
+                    val importResult = prepared.import
                     val internalUri = importResult.internalUri
                     val bookId = importResult.bookId
                     val type = importResult.type

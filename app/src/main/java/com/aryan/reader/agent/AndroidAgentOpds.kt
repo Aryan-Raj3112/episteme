@@ -11,6 +11,8 @@ import com.aryan.reader.shared.agent.AgentFailure
 import com.aryan.reader.shared.opds.OpdsAcquisition
 import com.aryan.reader.shared.opds.OpdsCatalog
 import com.aryan.reader.shared.opds.OpdsEntry
+import com.aryan.reader.shared.opds.OpdsFeed
+import com.aryan.reader.shared.agent.AgentOpdsHost
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -23,7 +25,25 @@ import kotlinx.serialization.json.put
  * the library, so an agent's download does the same: same bytes, same name, same import. The
  * difference is only what happens at the end — a person sees a banner, an agent gets the book.
  */
-internal object AndroidAgentOpds {
+internal class AndroidAgentOpds(private val context: Context) : AgentOpdsHost {
+
+    private val repository: OpdsRepository by lazy { OpdsRepository(context) }
+
+    override suspend fun catalogs(): List<OpdsCatalog> = repository.loadCatalogs()
+
+    override suspend fun browse(catalogId: String, url: String?): OpdsFeed {
+        val catalog = repository.loadCatalogs().firstOrNull { it.id == catalogId }
+            ?: throw AgentFailure.notFound("catalog", catalogId)
+        return repository
+            .fetchFeed(url ?: catalog.url, catalog.username, catalog.password)
+            .getOrElse { error ->
+                throw AgentFailure(
+                    code = AgentErrorCode.Internal,
+                    message = "The catalogue could not be read: ${error.message ?: "unknown error"}",
+                    field = "catalog",
+                )
+            }
+    }
 
     /**
      * Downloads [url] and imports it, returning the book id the library filed it under.
@@ -32,13 +52,11 @@ internal object AndroidAgentOpds {
      * guessing: the id is read back from the library after the import settles.
      */
     fun download(
-        context: Context,
         screen: MainViewModel,
         url: String,
         catalogId: String?,
         title: String?,
     ): JsonObject {
-        val repository = OpdsRepository(context)
         val catalog: OpdsCatalog? = catalogId?.let { id ->
             repository.loadCatalogs().firstOrNull { it.id == id }
                 ?: throw AgentFailure.notFound("catalog", id)
@@ -65,6 +83,14 @@ internal object AndroidAgentOpds {
                 put("bookId", outcome.bookId)
                 put("title", entry.title)
                 put("bytes", file.length())
+            }
+            // The same book is already on the shelf: the download succeeded, and asking for it
+            // again changed nothing, which is worth saying rather than failing over.
+            is LibraryImportOutcome.AlreadyPresent -> buildJsonObject {
+                put("bookId", outcome.bookId)
+                put("title", entry.title)
+                put("bytes", file.length())
+                put("alreadyPresent", true)
             }
             is LibraryImportOutcome.Failed -> throw AgentFailure(
                 code = AgentErrorCode.Internal,

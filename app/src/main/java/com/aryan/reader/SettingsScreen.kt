@@ -238,6 +238,7 @@ fun SettingsScreen(
         hideReaderAi,
         fpsOverlayEnabled,
         debugMarketingThemeEnabled,
+        agentAccessEnabled,
         settingsItemValues,
     ) {
         sharedSettingsHubModel(
