@@ -2,6 +2,9 @@ package com.aryan.reader.desktop
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -29,6 +32,11 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
+import com.aryan.reader.desktop.agent.DesktopAgentAccess
+import com.aryan.reader.desktop.agent.DesktopAgentRuntime
+import com.aryan.reader.desktop.agent.applyToDesktopState
+import com.aryan.reader.desktop.agent.desktopAgentSnapshot
+import com.aryan.reader.shared.SharedLibrarySnapshot
 import com.aryan.reader.shared.AnnotationExportFormat
 import com.aryan.reader.shared.AnnotationExportFormatter
 import com.aryan.reader.shared.AppAction
@@ -404,6 +412,8 @@ internal fun EpistemeDesktopApp(
     var showDesktopLanguageDialog by remember { mutableStateOf(false) }
     var showClearBookCacheDialog by remember { mutableStateOf(false) }
     var showDesktopDevToolsDialog by remember { mutableStateOf(false) }
+    // Debug-build only, off until switched on: exposes the loopback agent endpoint.
+    var desktopAgentAccessEnabled by remember { mutableStateOf(DesktopAgentAccess.isEnabled()) }
     var desktopFeatureNoticeState by remember { mutableStateOf<DesktopFeatureNoticeState?>(null) }
     var settingsQuery by remember { mutableStateOf("") }
     var settingsDestination by remember { mutableStateOf(SharedSettingsDestination.ROOT) }
@@ -5160,11 +5170,63 @@ internal fun EpistemeDesktopApp(
             )
         }
 
+        val agentSnapshotProvider by rememberUpdatedState(
+            newValue = {
+                desktopAgentSnapshot(
+                    state = state,
+                    shelfRecords = shelfRecords,
+                    shelfRefs = shelfRefs,
+                    customFonts = customFonts,
+                    languageTag = desktopLanguageTag,
+                )
+            }
+        )
+        val agentSnapshotApplier by rememberUpdatedState(
+            newValue = { next: SharedLibrarySnapshot ->
+                val merged = next.applyToDesktopState(state)
+                replaceLibrary(
+                    next = merged,
+                    records = next.shelfRecords,
+                    refs = next.shelfRefs,
+                    fonts = next.customFonts,
+                )
+                if (next.appLanguageTag != desktopLanguageTag) {
+                    desktopLanguageTag = next.appLanguageTag
+                    desktopLanguageSettingsStore.save(DesktopLanguageSettings(next.appLanguageTag))
+                }
+            }
+        )
+        LaunchedEffect(Unit) {
+            DesktopAgentRuntime.install(
+                snapshot = { agentSnapshotProvider() },
+                apply = { next -> agentSnapshotApplier(next) },
+                appVersion = desktopAppVersionName(),
+            )
+        }
+        DisposableEffect(Unit) {
+            onDispose { DesktopAgentRuntime.uninstall() }
+        }
+        LaunchedEffect(desktopAgentAccessEnabled) {
+            if (desktopAgentAccessEnabled) {
+                DesktopAgentRuntime.start()
+            } else {
+                DesktopAgentRuntime.stop()
+            }
+        }
+
         if (showDesktopDevToolsDialog) {
             DesktopDevToolsDialog(
                 onClearBookCache = {
                     showDesktopDevToolsDialog = false
                     showClearBookCacheDialog = true
+                },
+                agentAccessAvailable = DesktopAgentAccess.isAvailable(),
+                agentAccessEnabled = desktopAgentAccessEnabled,
+                agentEndpoint = if (DesktopAgentRuntime.isRunning) "http://127.0.0.1:47615" else null,
+                agentError = DesktopAgentRuntime.lastError,
+                onAgentAccessChange = { enabled ->
+                    desktopAgentAccessEnabled = enabled
+                    DesktopAgentAccess.setEnabled(enabled)
                 },
                 onDismiss = { showDesktopDevToolsDialog = false }
             )
@@ -5375,18 +5437,51 @@ private fun DesktopFeatureNoticeDialog(
 @Composable
 private fun DesktopDevToolsDialog(
     onClearBookCache: () -> Unit,
+    agentAccessAvailable: Boolean,
+    agentAccessEnabled: Boolean,
+    agentEndpoint: String?,
+    agentError: String? = null,
+    onAgentAccessChange: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(readerString("desktop_dev_tools", "Dev tools")) },
         text = {
-            Text(
-                readerString(
-                    "desktop_dev_tools_desc",
-                    "Maintenance actions for debugging desktop reader behavior."
+            Column {
+                Text(
+                    readerString(
+                        "desktop_dev_tools_desc",
+                        "Maintenance actions for debugging desktop reader behavior."
+                    )
                 )
-            )
+                if (agentAccessAvailable) {
+                    Spacer(Modifier.height(16.dp))
+                    Text(readerString("desktop_agent_access_title", "Agent access"))
+                    Text(
+                        readerString(
+                            "desktop_agent_access_desc",
+                            "Let local agents and scripts drive the app over a loopback endpoint. " +
+                                "This build is a debug build, and the switch stays off until you turn it on."
+                        )
+                    )
+                    TextButton(onClick = { onAgentAccessChange(!agentAccessEnabled) }) {
+                        Text(
+                            if (agentAccessEnabled) {
+                                readerString("desktop_agent_access_on", "Agent access: on")
+                            } else {
+                                readerString("desktop_agent_access_off", "Agent access: off")
+                            }
+                        )
+                    }
+                    agentEndpoint?.let { endpoint ->
+                        Text(readerString("desktop_agent_access_url", "Listening on %1\$s", endpoint))
+                    }
+                    if (agentAccessEnabled && agentEndpoint == null && agentError != null) {
+                        Text(agentError)
+                    }
+                }
+            }
         },
         confirmButton = {
             TextButton(onClick = onClearBookCache) {

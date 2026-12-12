@@ -1,0 +1,39 @@
+#!/bin/sh
+# readerctl — drive Episteme without the UI.
+#
+# It talks to the running app's loopback endpoint when agent access is on (Settings -> Dev
+# tools, debug builds only), and edits the library file itself when the app is closed. Either
+# way it speaks the same JSON protocol, so `readerctl capabilities` lists everything it can do.
+#
+# Usage: scripts/agent/readerctl [--offline] <command> [args]
+#   EPISTEME_APP   path to Episteme.app (default /Applications/Episteme.app)
+#   EPISTEME_JAVA  java binary to use instead of the app's bundled runtime
+set -eu
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+APP="${EPISTEME_APP:-/Applications/Episteme.app}"
+MAIN=com.aryan.reader.desktop.agent.DesktopAgentCliMainKt
+
+if [ -d "$APP/Contents/app" ]; then
+    JAVA_BIN="${EPISTEME_JAVA:-$APP/Contents/runtime/Contents/Home/bin/java}"
+    [ -x "$JAVA_BIN" ] || JAVA_BIN="java"
+    exec "$JAVA_BIN" -cp "$APP/Contents/app/*" "$MAIN" "$@"
+fi
+
+UBER_JAR=""
+for candidate in "$ROOT"/desktopApp/build/compose/jars/*.jar; do
+    if [ -f "$candidate" ]; then
+        UBER_JAR="$candidate"
+        break
+    fi
+done
+
+if [ -n "$UBER_JAR" ]; then
+    JAVA_BIN="${EPISTEME_JAVA:-java}"
+    exec "$JAVA_BIN" -cp "$UBER_JAR" "$MAIN" "$@"
+fi
+
+echo "readerctl: no Episteme.app at $APP and no packaged jar in the checkout." >&2
+echo "readerctl: install Episteme, or run ./gradlew :desktopApp:packageUberJarForCurrentOS once," >&2
+echo "readerctl: or point EPISTEME_APP at the built .app bundle." >&2
+exit 3
