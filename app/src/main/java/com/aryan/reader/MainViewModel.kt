@@ -5747,6 +5747,22 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             ?.let { accountId -> CloudFolderSyncPrefs.load(appContext, accountId) }
             ?: CloudFolderSyncSelection.Default
 
+    /**
+     * A setting changed outside the screen — an agent's write. The app's own writes already
+     * refresh the screen; this is the door the agent's come in by.
+     */
+    internal fun notifyAgentSettingsChanged() {
+        _prefsUpdateFlow.value = System.currentTimeMillis()
+    }
+
+    /**
+     * Syncs the library with the signed-in account now, the way a person's sync gesture does.
+     * Silence when there is nothing to sync to; the caller reports that before getting here.
+     */
+    fun syncLibraryWithCloud() {
+        syncWithCloud(showBanner = false)
+    }
+
     fun setCloudFolderSyncSelection(selection: CloudFolderSyncSelection) {
         val accountId = activeCloudFolderSyncAccountId() ?: run {
             Timber.w("Ignoring cloud-folder selection without an entitled Pro account")
@@ -7574,6 +7590,41 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
     }
+
+    /**
+     * Files [uris] into the library and reports what happened to each, without opening any of
+     * them. [onFilesSelected] is the person's path — it adds the books and leaves the feedback
+     * to a banner; an agent asks here so it can say which files landed.
+     */
+    suspend fun importIntoLibrary(uris: List<Uri>): List<LibraryImportOutcome> =
+        withContext(Dispatchers.IO) {
+            uris.map { uri ->
+                runCatching { prepareBookForImport(uri) }
+                    .mapCatching { prepared ->
+                        prepared ?: throw IllegalStateException("The file could not be prepared.")
+                    }
+                    .fold(
+                        onSuccess = { prepared ->
+                            addFileToRecent(
+                                uri = prepared.internalUri,
+                                type = prepared.type,
+                                bookId = prepared.bookId,
+                                customDisplayName = getFileNameFromUri(uri, appContext) ?: "Unknown File",
+                                isRecent = false,
+                                sourceFolderUri = null,
+                                bundleResult = prepared.bundleResult,
+                            )
+                            LibraryImportOutcome.Imported(bookId = prepared.bookId)
+                        },
+                        onFailure = { error ->
+                            LibraryImportOutcome.Failed(
+                                message = error.message
+                                    ?: appContext.getString(R.string.error_import_file_failed),
+                            )
+                        },
+                    )
+            }
+        }
 
     fun onFileSelected(
         uri: Uri,

@@ -275,6 +275,42 @@ class AgentJobBook(
         return job
     }
 
+    /**
+     * Records a job whose work runs somewhere this book does not own — the app's own scope, a
+     * WorkManager queue — so a listing can still show it and `jobs.status` can report it.
+     *
+     * The caller must settle it ([AgentJob.succeed], [AgentJob.fail], [AgentJob.cancel]) and
+     * call [reported] when it does, otherwise `jobs.wait` would never hear about it: that
+     * publishes the finished event this book would have published had it run the block.
+     */
+    fun runInScope(
+        kind: String,
+        source: String,
+        label: String,
+        args: JsonObject = JsonObject(emptyMap()),
+        block: () -> Unit,
+    ): AgentJob {
+        val job = create(kind = kind, source = source, label = label, args = args)
+        job.running()
+        try {
+            block()
+        } catch (failure: AgentFailure) {
+            if (!job.isFinished) job.fail(failure.message ?: failure.code, code = failure.code, field = failure.field)
+            reported(job)
+            throw failure
+        } catch (error: Throwable) {
+            if (!job.isFinished) job.fail(error.message ?: "The job could not start.", code = AgentErrorCode.Internal)
+            reported(job)
+            throw error
+        }
+        return job
+    }
+
+    /** Announces a job the app settled itself; see [runInScope]. */
+    fun reported(job: AgentJob) {
+        settle(job)
+    }
+
     override fun cancel(jobId: String) {
         val job = synchronized(entries) { entries[jobId] } ?: throw AgentFailure.notFound("job", jobId)
         if (job.isFinished) {

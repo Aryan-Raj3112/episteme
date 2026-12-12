@@ -10,6 +10,12 @@ import com.aryan.reader.shared.ReaderOpenCommand
 import com.aryan.reader.shared.ReaderSessionOrchestrator
 import com.aryan.reader.shared.mobileReaderSessionRestoreAction
 
+/** What happened to one document handed to the library. */
+sealed interface LibraryImportOutcome {
+    data class Imported(val bookId: String) : LibraryImportOutcome
+    data class Failed(val message: String) : LibraryImportOutcome
+}
+
 data class AndroidPreparedImport(
     val internalUri: Uri,
     val result: ImportResult,

@@ -16,12 +16,18 @@ import com.aryan.reader.shared.currentTimestamp
  *
  * A host that has not written a snapshot yet is seeded from [initialSnapshot], which keeps
  * the first agent read from reporting an empty library.
+ *
+ * Reading defaults are the exception: the phone's reader keeps them in preferences, and a
+ * snapshot field no reader reads is a setting that silently does nothing. When a save changes
+ * them they are handed to [applyReaderDefaults] — the same function the settings screen calls
+ * — so `settings.set reader.epub.fontSize` moves the same preference a person's tap moves.
  */
 class AgentMobileLibraryStore(
     private val read: suspend () -> String?,
     private val write: suspend (String) -> Unit,
     private val libraryMutations: LibraryMutationStore,
     private val initialSnapshot: suspend () -> SharedLibrarySnapshot = { SharedLibrarySnapshot() },
+    private val applyReaderDefaults: suspend (SharedLibrarySnapshot) -> Unit = {},
     private val nowMillis: () -> Long = { currentTimestamp() },
 ) : AgentSnapshotStore {
 
@@ -50,6 +56,9 @@ class AgentMobileLibraryStore(
         )
         while (backups.size > MaxBackups) backups.removeLast()
         mirrorShelvesAndTags(previous, snapshot)
+        if (previous.readerDefaultSettings != snapshot.readerDefaultSettings) {
+            applyReaderDefaults(snapshot)
+        }
         write(SharedLibrarySnapshotJson.encode(snapshot))
         cached = snapshot
     }

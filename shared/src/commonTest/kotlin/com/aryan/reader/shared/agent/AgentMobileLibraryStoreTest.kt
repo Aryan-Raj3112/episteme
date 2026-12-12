@@ -151,6 +151,30 @@ class AgentMobileLibraryStoreTest {
     }
 
     @Test
+    fun `a reader setting written through the snapshot reaches the reader`() = runTest {
+        val applied = mutableListOf<SharedLibrarySnapshot>()
+        var stored: String? = null
+        val store = AgentMobileLibraryStore(
+            read = { stored },
+            write = { stored = it },
+            libraryMutations = FakeMutations(),
+            initialSnapshot = { SharedLibrarySnapshot(books = listOf(book("a"))) },
+            applyReaderDefaults = { snapshot -> applied += snapshot },
+        )
+
+        store.save(store.load(), "agent:library.rename")
+        assertTrue(applied.isEmpty(), "a save that leaves reader settings alone must not touch them")
+
+        val louder = store.load().copy(
+            readerDefaultSettings = store.load().readerDefaultSettings.copy(fontSize = 26),
+        )
+        store.save(louder, "agent:settings.set")
+
+        assertEquals(1, applied.size, "the new defaults reach the reader exactly once")
+        assertEquals(26, applied.single().readerDefaultSettings.fontSize)
+    }
+
+    @Test
     fun `restoring a backup that does not exist is not found`() = runTest {
         val store = AgentMobileLibraryStore(
             read = { null },

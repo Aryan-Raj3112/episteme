@@ -1,17 +1,26 @@
 package com.aryan.reader.agent
 
 import android.content.Context
+import android.net.Uri
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.aryan.reader.AndroidAppGraph
+import com.aryan.reader.ReaderScreenState
+import com.aryan.reader.saveAndroidEpubReaderDefaultSettings
 import com.aryan.reader.MainViewModel
+import com.aryan.reader.paginatedreader.Locator
 import com.aryan.reader.shared.ReaderPlatform
 import com.aryan.reader.shared.agent.AgentAuditSink
+import com.aryan.reader.shared.agent.AgentFailure
+import com.aryan.reader.shared.agent.AgentJobCatalog
 import com.aryan.reader.shared.agent.AgentMobileLibraryStore
 import com.aryan.reader.shared.agent.AgentSession
 import com.aryan.reader.shared.agent.FileAgentBookResolver
 import com.aryan.reader.shared.agent.SharedJvmAgentServer
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
@@ -36,6 +45,9 @@ internal object AndroidAgentHost {
     private const val TokenKey = "agent_token"
     private const val Port = 47615
 
+    /** The reader's own preferences, as [com.aryan.reader.epubreader.EpubReaderSettings] names them. */
+    private const val EpubReaderPrefsName = "epub_reader_settings"
+
     private val saveLock = Mutex()
 
     @Volatile
@@ -46,6 +58,12 @@ internal object AndroidAgentHost {
 
     @Volatile
     private var books: FileAgentBookResolver? = null
+
+    @Volatile
+    private var jobs: AndroidAgentJobs? = null
+
+    /** The scope the endpoint's own work runs in; it lives as long as the process. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** The screen that is alive, if any; the reader surface lives in it. */
     @Volatile
@@ -84,9 +102,12 @@ internal object AndroidAgentHost {
             appVersion = appVersion(),
             audit = AgentAuditSink.None,
             mutationsEnabled = true,
-            reader = AndroidAgentReaderHost(screen = { viewModel }),
+            reader = AndroidAgentReaderHost(
+                screen = { viewModel },
+                progressStore = { bookId, chapterIndex, cfi -> savePosition(bookId, chapterIndex, cfi) },
+            ),
             books = bookResolver(),
-            jobs = null,
+            jobs = jobExecutor(),
         )
         val next = SharedJvmAgentServer(session = session, token = token, port = Port)
         val bound = runCatching { next.start() }
@@ -100,11 +121,60 @@ internal object AndroidAgentHost {
     fun stop() {
         server?.stop()
         server = null
+        // Nothing the endpoint started should outlive it.
+        val executor = synchronized(this) { jobs.also { jobs = null } }
+        executor?.close()
     }
 
-    /** Called as the screen comes and goes; `null` leaves the endpoint running headless. */
+    /**
+     * Called as the screen comes and goes; `null` leaves the endpoint running headless.
+     *
+     * Attaching also starts watching the reader's preferences: an agent's `settings.set`
+     * writes the same keys the settings screen writes, and the open reader only notices them
+     * through a change listener.
+     */
     fun attach(model: MainViewModel?) {
         viewModel = model
+        // A process that never installed the host (a unit test, an early exit) has no prefs
+        // to watch, and nothing to tell.
+        if (!::appContext.isInitialized) {
+            return
+        }
+        if (model == null) stopWatchingSettings() else startWatchingSettings()
+    }
+
+    private var settingsWatcher: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
+    private fun startWatchingSettings() {
+        if (settingsWatcher != null) return
+        val watcher = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            viewModel?.notifyAgentSettingsChanged()
+        }
+        appContext.getSharedPreferences(EpubReaderPrefsName, Context.MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(watcher)
+        settingsWatcher = watcher
+    }
+
+    private fun stopWatchingSettings() {
+        val watcher = settingsWatcher ?: return
+        appContext.getSharedPreferences(EpubReaderPrefsName, Context.MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(watcher)
+        settingsWatcher = null
+    }
+
+    /**
+     * Remembers a position an agent asked for, in the same row a page turn writes, so the
+     * reader opens where the agent pointed and the library shows it in progress.
+     */
+    private suspend fun savePosition(bookId: String, chapterIndex: Int, cfi: String?) {
+        AndroidAppGraph(appContext).bookStore.updateEpubReadingPosition(
+            bookId = bookId,
+            locator = Locator(chapterIndex = chapterIndex, blockIndex = 0, charOffset = 0),
+            cfiForWebView = cfi,
+            // The fraction is the reader's own measure of where it sits; a chapter jump cannot
+            // know it, so the reader fills it in on its next page turn.
+            progress = 0f,
+        )
     }
 
     /** The app changed the library itself, so the cached snapshot is stale. */
@@ -119,7 +189,84 @@ internal object AndroidAgentHost {
             write = { raw -> saveLock.withLock { preferences().edit { putString(SnapshotKey, raw) } } },
             libraryMutations = AndroidAppGraph(appContext).libraryStore,
             initialSnapshot = { AndroidAgentLibrary.snapshot(appContext) },
+            applyReaderDefaults = { snapshot ->
+                saveAndroidEpubReaderDefaultSettings(appContext, snapshot.readerDefaultSettings)
+            },
         ).also { store = it }
+    }
+
+    /**
+     * The work the phone can start, answered from the screen's live state.
+     *
+     * `jobs.start` asks before a job exists, so an agent hears "not now" from `jobs.start`
+     * rather than watching a job that was never going to run.
+     */
+    private fun jobExecutor(): AndroidAgentJobs = jobs ?: synchronized(this) {
+        jobs ?: AndroidAgentJobs(
+            scope = scope,
+            host = object : AndroidAgentJobHost {
+
+                private val screen: MainViewModel? get() = viewModel
+
+                private fun state(): ReaderScreenState? =
+                    runCatching { screen?.uiState?.value }.getOrNull()
+
+                override fun canStart(kind: String): Boolean = when (kind) {
+                    // Importing is the screen's own work; without one there is nowhere to put it.
+                    AgentJobCatalog.Import -> screen != null
+                    AgentJobCatalog.OpdsDownload -> screen != null
+                    // WorkManager can be unavailable on devices with a broken JobScheduler.
+                    AgentJobCatalog.FolderSync -> state()?.syncedFolders?.any { it.localSyncEnabled } == true
+                    AgentJobCatalog.CloudSync -> state()?.currentUser != null && state()?.isSyncEnabled == true
+                    else -> false
+                }
+
+                override fun import(uris: List<Uri>) {
+                    val model = screen ?: throw AgentFailure.conflict(
+                        "Open the app; importing is the screen's own work.",
+                        field = "paths",
+                    )
+                    if (uris.isEmpty()) throw AgentFailure.invalidArgument("paths", "one or more files")
+                    model.onFilesSelected(uris)
+                }
+
+                override fun download(url: String, catalogId: String?, title: String?) {
+                    if (url.isBlank()) throw AgentFailure.invalidArgument("url", "an acquisition link")
+                    val model = screen ?: throw AgentFailure.conflict(
+                        "Open the app; a download has to be added to the library by the screen.",
+                    )
+                    AndroidAgentOpds.download(
+                        context = appContext,
+                        screen = model,
+                        url = url,
+                        catalogId = catalogId,
+                        title = title,
+                    )
+                }
+
+                override fun syncFolders(folders: List<Uri>?, metadataOnly: Boolean) {
+                    if (folders != null) {
+                        throw AgentFailure.unsupported(
+                            "Scanning particular folders is not wired on the phone yet; omit " +
+                                "\"folders\" to scan the enabled ones.",
+                            field = "folders",
+                        )
+                    }
+                    val model = screen ?: throw AgentFailure.conflict(
+                        "Open the app; the folder scan is the screen's own work.",
+                        field = "folders",
+                    )
+                    if (metadataOnly) model.syncFolderMetadata() else model.scanSyncedFolder()
+                }
+
+                override fun syncCloud() {
+                    val model = screen ?: throw AgentFailure.conflict(
+                        "Open the app; cloud sync is the screen's own work.",
+                    )
+                    model.syncLibraryWithCloud()
+                }
+            },
+        ).also { jobs = it }
     }
 
     private fun bookResolver(): FileAgentBookResolver = books ?: synchronized(this) {
