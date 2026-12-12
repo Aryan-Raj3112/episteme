@@ -14,6 +14,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
@@ -157,6 +158,41 @@ class DesktopAgentCliArgsTest {
         )!!
         assertEquals("state.patch", request.op)
         assertTrue(request.args["patch"] is JsonObject)
+    }
+
+    @Test
+    fun `read with a target maps to a read when nothing can turn the page`() {
+        val (op, args) = parse("read --offline --book book-1 --page 40")!!
+        assertEquals("reader.progress", op)
+        assertEquals("40", args["pageNumber"].toString())
+        assertEquals(
+            "reader.text",
+            desktopAgentRequestForArgs(arrayOf("read", "--offline", "--text", "--book", "book-1", "--chapter", "2"))!!.op,
+        )
+    }
+
+    @Test
+    fun `read without a target asks for the position, and turning stays its own op`() {
+        assertEquals("reader.state", desktopAgentRequestForArgs(arrayOf("read"))!!.op)
+        assertEquals("reader.progress", desktopAgentRequestForArgs(arrayOf("read", "--book", "book-1"))!!.op)
+        assertEquals("reader.text", desktopAgentRequestForArgs(arrayOf("read", "--text", "--book", "book-1"))!!.op)
+        val turn = desktopAgentRequestForArgs(arrayOf("read", "--offline", "--pages", "-2", "--readerId", "r1"))!!
+        assertEquals("reader.previous", turn.op)
+        assertEquals("2", turn.args["pages"].toString())
+    }
+
+    @Test
+    fun `job verbs send the catalogue's own argument names`() {
+        val import = desktopAgentRequestForArgs(arrayOf("import", "/a.epub", "/b", "--copy"))!!
+        assertEquals("jobs.start", import.op)
+        val importArgs = import.args["args"]!!.jsonObject
+        assertEquals("import", import.args["kind"].toString().trim('"'))
+        assertEquals(2, (importArgs["paths"] as JsonArray).size)
+        assertEquals("true", importArgs["copyIntoLibrary"].toString())
+
+        val wait = desktopAgentRequestForArgs(arrayOf("events", "wait", "--timeout", "5"))!!
+        assertEquals("events.wait", wait.op)
+        assertEquals("5000", wait.args["timeoutMs"].toString())
     }
 
     @Test

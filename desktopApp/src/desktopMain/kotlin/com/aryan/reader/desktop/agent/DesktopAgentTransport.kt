@@ -4,6 +4,7 @@ import com.aryan.reader.shared.ReaderPlatform
 import com.aryan.reader.shared.agent.AgentEndpoint
 import com.aryan.reader.shared.agent.AgentRequest
 import com.aryan.reader.shared.agent.AgentSession
+import com.aryan.reader.shared.agent.FileAgentBookResolver
 import com.aryan.reader.shared.agent.SharedJvmAgentDiscovery
 import com.aryan.reader.shared.agent.SharedJvmAgentLock
 import java.net.URI
@@ -63,6 +64,17 @@ internal object DesktopAgentTransport {
         }
     }
 
+    /**
+     * Whether the app is holding the library. With it running there are windows, so a reader
+     * op can move what someone is looking at; without it the offline session has no surface.
+     */
+    fun isAppRunning(): Boolean {
+        val lock = SharedJvmAgentLock(DesktopAgentPaths.lockFile())
+        val free = lock.tryAcquire()
+        lock.close()
+        return !free
+    }
+
     fun dispatchBatch(
         requests: List<AgentRequest>,
         atomic: Boolean,
@@ -98,6 +110,9 @@ internal object DesktopAgentTransport {
                 platform = ReaderPlatform.DESKTOP,
                 audit = DesktopAgentAuditLog(),
                 mutationsEnabled = true,
+                // With the app closed there are no windows: reads come from the book files,
+                // and anything that would drive a surface reports that it needs the app.
+                books = FileAgentBookResolver,
             )
             return AgentTransportResult.Response(block(session))
         }

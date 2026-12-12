@@ -30,6 +30,29 @@ object AgentLibraryEditor {
             ?: snapshot.shelfRecords.firstOrNull { !it.isDeleted && it.name.equals(trimmed, ignoreCase = true) }
     }
 
+    /**
+     * A book by id, then by exact title, then by file name, then by display name; a title
+     * match that ignores case and punctuation is the last resort, as the library search does.
+     */
+    fun bookByRef(snapshot: SharedLibrarySnapshot, value: String): BookItem? {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return null
+        val books = snapshot.books
+        books.firstOrNull { it.id == trimmed }?.let { return it }
+        books.firstOrNull { it.title.equals(trimmed, ignoreCase = true) }?.let { return it }
+        books.firstOrNull { book ->
+            book.path?.substringAfterLast('/')?.equals(trimmed, ignoreCase = true) == true
+        }?.let { return it }
+        books.firstOrNull { it.displayName.equals(trimmed, ignoreCase = true) }?.let { return it }
+        val folded = trimmed.foldedForMatch()
+        return books.firstOrNull { book ->
+            book.title?.foldedForMatch() == folded || book.displayName.foldedForMatch() == folded
+        }
+    }
+
+    private fun String.foldedForMatch(): String =
+        lowercase().filter { it.isLetterOrDigit() || it == ' ' }.trim().replace(Regex("\\s+"), " ")
+
     fun tagByRef(snapshot: SharedLibrarySnapshot, value: String): Tag? {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return null

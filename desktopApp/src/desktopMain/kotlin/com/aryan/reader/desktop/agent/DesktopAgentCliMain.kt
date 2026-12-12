@@ -172,6 +172,45 @@ internal object DesktopAgentCli {
               shelves add <shelf> <bookId,id>
               shelves remove <shelf> <bookId,id>
 
+            Reading
+              read [--book B] [--reader ID] [--text]     where reading is, as text too
+              read --book B --chapter 2                  where a chapter starts
+              read --book B --page 40 [--locate exact]   resolve a place (in the app: go there)
+              read --pages 3                             turn three pages
+              Passing text with spaces: --text="a quoted passage".
+              chapters [--book B]               the table of contents
+              find <query> [--book B] [--limit N]
+                                                search inside the book
+              bookmarks [list] [--book B]
+              bookmarks add [--book B] [--page N] [--label L]
+              bookmarks remove <bookmarkId>
+              highlights [list] [--book B]
+              highlights add [--book B] --text QUOTE [--note N] [--color ARGB]
+              highlights update <highlightId> [--note N] [--color ARGB]
+              highlights remove <highlightId>
+              notes [--book B]
+              export [--book B] [--format markdown|text|json|csv]
+
+            Opening books
+              open <book> [--password P] [--focus]      show a book in a reader window
+              close <readerId|book> | close --all       close a reader
+              next [--reader ID] [--pages N]            turn pages forward
+              previous [--reader ID] [--pages N]        turn pages back
+
+            Jobs
+              jobs [list]                       running and recent background jobs
+              jobs get <jobId>                  one job
+              jobs cancel <jobId>               ask a job to stop
+              import <path|dir>... [--copy]     add files, or every file in a directory
+              opds download <url> --catalog ID  download an OPDS entry as a job
+              sync folder [--metadata-only]     rescan the linked folders
+              sync cloud                        pull and push the cloud library
+              tts [--reader ID] [--chapter]     read the open book aloud as a job
+
+            Events
+              events [--cursor N] [--limit N] [--type T,T]   recent reader/job events
+              events wait [--cursor N] [--timeoutMs MS]      block until one arrives
+
             Tags
               tags [list]
               tags create <name> [--color ARGB]
@@ -273,6 +312,51 @@ private class ParsedArgs(
                 )
             }
             "book" -> bookRequest(sub)
+            "read" -> readRequest()
+            "open" -> words.getOrNull(1)?.let { book ->
+                AgentRequest(
+                    op = "reader.open",
+                    args = buildJsonObject {
+                        put("book", book)
+                        flag("password")?.let { put("password", it) }
+                        if (switch("focus")) put("focusOnly", true)
+                        if (switch("force")) put("force", true)
+                    },
+                )
+            }
+            "close" -> AgentRequest(
+                op = "reader.close",
+                args = buildJsonObject {
+                    if (switch("all")) put("all", true) else {
+                        val target = words.getOrNull(1)
+                        if (target != null) {
+                            if (target.length > 12) put("readerId", target) else put("book", target)
+                        }
+                    }
+                },
+            )
+            "next" -> AgentRequest(op = "reader.next", args = readArgs())
+            "previous" -> AgentRequest(op = "reader.previous", args = readArgs())
+            "find" -> words.drop(1).joinToString(" ").trim().takeIf { it.isNotEmpty() }?.let { query ->
+                AgentRequest(
+                    op = "reader.search",
+                    args = buildJsonObject {
+                        readArgs().forEach { (key, value) -> put(key, value) }
+                        put("query", query)
+                    },
+                )
+            }
+            "import" -> importRequest()
+            "opds" -> opdsRequest(sub)
+            "sync" -> syncRequest(sub)
+            "tts" -> ttsRequest()
+            "chapters" -> chaptersRequest()
+            "bookmarks" -> bookmarksRequest(sub)
+            "highlights" -> highlightsRequest(sub)
+            "notes" -> AgentRequest(op = "notes.list", args = readArgs())
+            "export" -> exportRequest()
+            "jobs" -> jobsRequest(sub)
+            "events" -> eventsRequest()
             "shelves" -> shelvesRequest(sub)
             "tags" -> tagsRequest(sub)
             "op" -> {
@@ -282,6 +366,199 @@ private class ParsedArgs(
                     args = flag("json")?.let(::parseJsonObject) ?: JsonObject(emptyMap()),
                 )
             }
+            else -> null
+        }
+    }
+
+    /** The reader args every reading verb shares. */
+    private fun readArgs(): JsonObject = buildJsonObject {
+        flag("reader")?.let { put("readerId", it) }
+        flag("book")?.let { put("book", it) }
+        // `--page` counts from 1 (what a reader sees); `--pageIndex` is the raw index.
+        flag("page")?.toIntOrNull()?.let { put("pageNumber", it) }
+        flag("pageIndex")?.toIntOrNull()?.let { put("pageIndex", it) }
+        flag("chapter")?.toIntOrNull()?.let { put("chapterIndex", it) }
+        flag("href")?.let { put("href", it) }
+        flag("cfi")?.let { put("cfi", it) }
+        flag("fraction")?.toFloatOrNull()?.let { put("fraction", it) }
+        flag("pages")?.toIntOrNull()?.let { put("pages", it) }
+        flag("query")?.let { put("query", it) }
+        flag("limit")?.toIntOrNull()?.let { put("limit", it) }
+        flag("maxChars")?.toIntOrNull()?.let { put("maxChars", it) }
+        flag("from")?.toIntOrNull()?.let { put("from", it) }
+        flag("to")?.toIntOrNull()?.let { put("to", it) }
+        flag("locator")?.let { raw -> parseJsonObject(raw)?.let { put("locator", it) } }
+        flag("locate")?.let { put("locate", it.lowercase()) }
+    }
+
+    /**
+     * `read` shows a position, or moves it when a target is given. Moving is a different op
+     * on purpose: an agent that only looks must never turn someone's page.
+     */
+    private fun readRequest(): AgentRequest {
+        val args = readArgs()
+        val moves = listOf("pages", "page", "pageIndex", "chapter", "href", "cfi", "fraction", "locator")
+            .any { flag(it) != null }
+        if (!moves) {
+            return when {
+                switch("text") -> AgentRequest(op = "reader.text", args = args)
+                flag("book") != null -> AgentRequest(op = "reader.progress", args = args)
+                else -> AgentRequest(op = "reader.state")
+            }
+        }
+        if (flag("pages") != null) {
+            val forwards = (flag("pages")?.toIntOrNull() ?: 0) >= 0
+            val turn = buildJsonObject {
+                flag("reader")?.let { put("readerId", it) }
+                flag("book")?.let { put("book", it) }
+                put("pages", kotlin.math.abs(flag("pages")?.toIntOrNull() ?: 1).coerceAtLeast(1))
+            }
+            return AgentRequest(op = if (forwards) "reader.next" else "reader.previous", args = turn)
+        }
+        // With the app closed nothing can turn the page, so a target is answered the way
+        // `--text` answers it: where that target is and what is there.
+        val noSurface = offline || !DesktopAgentTransport.isAppRunning()
+        if (noSurface) {
+            return AgentRequest(op = if (switch("text")) "reader.text" else "reader.progress", args = args)
+        }
+        return AgentRequest(op = "reader.goto", args = args)
+    }
+
+    /**
+     * Starting work is its own verb, and every one of them opens a job: the call returns as
+     * soon as the job exists, so a long import can never block the transport.
+     */
+    private fun jobStartRequest(kind: String, args: JsonObject): AgentRequest =
+        AgentRequest(op = "jobs.start", args = buildJsonObject { put("kind", kind); put("args", args) })
+
+    private fun importRequest(): AgentRequest? {
+        val paths = words.drop(1).filterNot { it.startsWith("--") }
+        if (paths.isEmpty()) return null
+        val args = buildJsonObject {
+            put("paths", JsonArray(paths.map { JsonPrimitive(it) }))
+            if (switch("copy")) put("copyIntoLibrary", true)
+        }
+        return jobStartRequest("import", args)
+    }
+
+    private fun opdsRequest(sub: String?): AgentRequest? {
+        // `opds download <url>` and `opds <url>` mean the same thing: fetch that entry.
+        val url = when (sub) {
+            "download" -> words.getOrNull(2)
+            else -> sub
+        } ?: return null
+        val catalog = flag("catalog") ?: return null
+        return jobStartRequest(
+            "opds.download",
+            buildJsonObject {
+                put("catalog", catalog)
+                put("url", url)
+                flag("title")?.let { put("title", it) }
+            },
+        )
+    }
+
+    private fun syncRequest(sub: String?): AgentRequest {
+        val folders = if (sub == "folder") {
+            buildJsonObject { repeated("folder").takeIf { it.isNotEmpty() }?.let { put("folders", JsonArray(it.map { f -> JsonPrimitive(f) })) } }
+        } else {
+            JsonObject(emptyMap())
+        }
+        if (sub == "folder" && switch("metadata-only")) {
+            return jobStartRequest("sync.folder", buildJsonObject { put("metadataOnly", true) })
+        }
+        return jobStartRequest(if (sub == "folder") "sync.folder" else "sync.cloud", folders)
+    }
+
+    private fun ttsRequest(): AgentRequest = jobStartRequest(
+        "tts.read",
+        buildJsonObject {
+            flag("reader")?.let { put("readerId", it) }
+            put("scope", if (switch("chapter")) "chapter" else "page")
+        },
+    )
+
+    private fun chaptersRequest(): AgentRequest = AgentRequest(op = "reader.toc", args = readArgs())
+
+    private fun bookmarksRequest(sub: String?): AgentRequest? = when (sub) {
+        null, "list" -> AgentRequest(op = "bookmarks.list", args = readArgs())
+        "add" -> AgentRequest(
+            op = "bookmarks.add",
+            args = buildJsonObject {
+                readArgs().forEach { (key, value) -> put(key, value) }
+                flag("label")?.let { put("label", it) }
+            },
+        )
+        "remove" -> words.getOrNull(2)?.let { id ->
+            AgentRequest(op = "bookmarks.remove", args = buildJsonObject { put("bookmarkId", id) })
+        }
+        else -> null
+    }
+
+    private fun highlightsRequest(sub: String?): AgentRequest? = when (sub) {
+        null, "list" -> AgentRequest(op = "highlights.list", args = readArgs())
+        "add" -> AgentRequest(
+            op = "highlights.add",
+            args = buildJsonObject {
+                readArgs().forEach { (key, value) -> put(key, value) }
+                flag("note")?.let { put("note", it) }
+                flag("color")?.let { put("color", it) }
+                flag("style")?.let { put("style", it) }
+            },
+        )
+        "update" -> words.getOrNull(2)?.let { id ->
+            AgentRequest(
+                op = "highlights.update",
+                args = buildJsonObject {
+                    put("highlightId", id)
+                    flag("note")?.let { put("note", it) }
+                    flag("color")?.let { put("color", it) }
+                },
+            )
+        }
+        "remove" -> words.getOrNull(2)?.let { id ->
+            AgentRequest(op = "highlights.remove", args = buildJsonObject { put("highlightId", id) })
+        }
+        else -> null
+    }
+
+    private fun exportRequest(): AgentRequest = AgentRequest(
+        op = "annotations.export",
+        args = buildJsonObject {
+            flag("book")?.let { put("book", it) }
+            flag("format")?.let { put("format", it.lowercase()) }
+        },
+    )
+
+    private fun jobsRequest(sub: String?): AgentRequest? = when {
+        sub == null || sub == "list" -> AgentRequest(
+            op = "jobs.list",
+            args = buildJsonObject { flag("limit")?.toIntOrNull()?.let { put("limit", it) } },
+        )
+        sub == "get" || sub == "status" -> words.getOrNull(2)?.let { id ->
+            AgentRequest(op = "jobs.status", args = buildJsonObject { put("jobId", id) })
+        }
+        sub == "cancel" -> words.getOrNull(2)?.let { id ->
+            AgentRequest(op = "jobs.cancel", args = buildJsonObject { put("jobId", id) })
+        }
+        else -> null
+    }
+
+    private fun eventsRequest(): AgentRequest? {
+        val sub = words.getOrNull(1)
+        val args = buildJsonObject {
+            flag("cursor")?.toLongOrNull()?.let { put("cursor", it) }
+            flag("limit")?.toIntOrNull()?.let { put("limit", it) }
+            flag("type")?.let { put("types", csv(it)) }
+            if (sub == "wait") {
+                    flag("timeoutMs")?.toIntOrNull()?.let { put("timeoutMs", it) }
+                flag("timeout")?.toDoubleOrNull()?.let { put("timeoutMs", (it * 1000).toInt()) }
+            }
+        }
+        return when (sub) {
+            null -> AgentRequest(op = "events.tail", args = args)
+            "wait" -> AgentRequest(op = "events.wait", args = args)
+            "tail" -> AgentRequest(op = "events.tail", args = args)
             else -> null
         }
     }

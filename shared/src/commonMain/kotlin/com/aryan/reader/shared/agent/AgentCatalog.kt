@@ -12,8 +12,11 @@ import kotlinx.serialization.json.put
 
 /**
  * What an op may read: the snapshot it started from, the platform it runs on, and the
- * clock. Everything an op changes is returned in [AgentOutcome]; nothing is written here,
- * which is what makes dry runs and atomic batches possible.
+ * clock. Everything an op changes to the stored state is returned in [AgentOutcome];
+ * nothing is written here, which is what makes dry runs and atomic batches possible.
+ *
+ * [reader] and [jobs] are the host's surfaces beyond the stored state: a headless host
+ * supplies the defaults, and the ops that need a reading surface refuse to run there.
  */
 class AgentContext(
     val snapshot: SharedLibrarySnapshot,
@@ -21,16 +24,32 @@ class AgentContext(
     val store: AgentSnapshotStore,
     val nowMillis: () -> Long = { currentTimestamp() },
     val appVersion: String? = null,
+    val reader: AgentReaderHost = HeadlessAgentReaderHost,
+    val books: AgentBookResolver = AgentBookResolver.Unavailable,
+    val jobs: AgentJobExecutor? = null,
 )
 
 /**
- * What an op produced. [snapshot] carries every data change (null means "unchanged"), so
- * the session decides whether anything is saved at all.
+ * What an op produced. [snapshot] carries every state change (null means "unchanged"), so
+ * the session decides whether anything is saved at all. [extra] adds fields to the
+ * response next to `result`, for outcomes that outlive the request (a job, a context).
  */
 class AgentOutcome(
     val result: JsonElement,
     val snapshot: SharedLibrarySnapshot? = null,
+    val extra: JsonObject = JsonObject(emptyMap()),
 )
+
+/**
+ * What an op controls, so discovery says which ops are plain reads and writes, which drive
+ * the reading surface, which start long-running work, and which only listen.
+ */
+enum class AgentOpAspect(val wireName: String) {
+    STATE("state"),
+    SURFACE("surface"),
+    WORK("work"),
+    EVENTS("events"),
+}
 
 /** One agent op: its contract and its implementation, declared together. */
 class AgentCommandSpec(
@@ -38,10 +57,24 @@ class AgentCommandSpec(
     val summary: String,
     val domain: String,
     val mutating: Boolean,
+    /** What verbs the op controls, for discovery: "state", "surface", "work", "events". */
+    val aspect: AgentOpAspect = AgentOpAspect.STATE,
     val platforms: Set<ReaderPlatform> = ReaderPlatform.entries.toSet(),
     val args: List<AgentArg> = emptyList(),
+    /**
+     * Checks this host can actually perform the op before it runs, for ops whose answer is
+     * "this host cannot" rather than "this platform cannot": a reader effect with no surface,
+     * a job with no app running. Runs before argument validation, so the message is about the
+     * host, not the arguments.
+     */
+    val available: (suspend (AgentContext) -> Unit)? = null,
     private val run: suspend (AgentContext, AgentArguments) -> AgentOutcome,
 ) {
+
+    /** Fails with the host's own reason when the op cannot run here. */
+    suspend fun requireAvailable(context: AgentContext) {
+        available?.invoke(context)
+    }
 
     suspend fun execute(context: AgentContext, arguments: AgentArguments): AgentOutcome =
         run(context, arguments)
@@ -51,6 +84,7 @@ class AgentCommandSpec(
         put("domain", domain)
         put("summary", summary)
         put("mutating", mutating)
+        put("aspect", aspect.wireName)
         put(
             "platforms",
             JsonArray(platforms.sortedBy { it.name }.map { JsonPrimitive(it.name) }),
@@ -78,6 +112,12 @@ object AgentCatalog {
         addAll(AgentLibraryCommands.specs)
         addAll(AgentShelfCommands.specs)
         addAll(AgentTagCommands.specs)
+        addAll(AgentReaderCommands.specs)
+        addAll(AgentReaderReadCommands.specs)
+        addAll(AgentReaderNavigationCommands.specs)
+        addAll(AgentAnnotationCommands.specs)
+        addAll(AgentJobCommands.specs)
+        AgentJobKinds.register(AgentJobCatalog.specs)
     }
 
     private val specsById: Map<String, AgentCommandSpec> = specs.associateBy { it.id }
@@ -106,6 +146,22 @@ object AgentCatalog {
             ),
         )
         put("settings", AgentSettingsRegistry.capabilitiesJson())
+        put("jobs", AgentJobKinds.capabilitiesJson())
+        put(
+            "events",
+            JsonArray(
+                listOf(
+                    AgentEventType.ReaderOpened,
+                    AgentEventType.ReaderClosed,
+                    AgentEventType.ReaderPageChanged,
+                    AgentEventType.ReaderPositionChanged,
+                    AgentEventType.BookmarkChanged,
+                    AgentEventType.HighlightChanged,
+                    AgentEventType.CatalogChanged,
+                    AgentEventType.JobFinished,
+                ).map { JsonPrimitive(it.wireName) },
+            ),
+        )
         put("patchableStateKeys", JsonArray(AgentStatePatch.patchableKeys.sorted().map { JsonPrimitive(it) }))
     }
 }

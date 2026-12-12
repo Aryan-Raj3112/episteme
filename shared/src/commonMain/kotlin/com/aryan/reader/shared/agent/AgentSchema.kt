@@ -42,6 +42,7 @@ data class AgentArg(
 ) {
 
     fun toJson(): JsonObject = buildJsonObject {
+        put("name", name)
         put("kind", kind.name.lowercase())
         put("summary", summary)
         put("required", required)

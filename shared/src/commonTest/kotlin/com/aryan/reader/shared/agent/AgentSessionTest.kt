@@ -11,6 +11,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.assertTrue
 
 private fun book(
@@ -77,6 +79,12 @@ class AgentCatalogTest {
         val settings = capabilities["settings"] as kotlinx.serialization.json.JsonArray
         assertEquals(AgentSettingsRegistry.fields.size, settings.size)
         assertTrue(settings.isNotEmpty())
+        // An arg without its name tells an agent the kind but not what to call it.
+        AgentCatalog.specs.first { it.id == "reader.goto" }.let { spec ->
+            val declared = (spec.toJson()["args"] as kotlinx.serialization.json.JsonArray)
+                .map { it.jsonObject["name"]!!.jsonPrimitive.content }
+            assertEquals(spec.args.map { it.name }, declared)
+        }
     }
 
     @Test

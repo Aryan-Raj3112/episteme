@@ -4,6 +4,10 @@ import com.aryan.reader.shared.ReaderPlatform
 import com.aryan.reader.shared.SharedLibrarySnapshot
 import com.aryan.reader.shared.agent.AgentAuditEntry
 import com.aryan.reader.shared.agent.AgentAuditSink
+import com.aryan.reader.shared.agent.AgentBookResolver
+import com.aryan.reader.shared.agent.AgentJobExecutor
+import com.aryan.reader.shared.agent.AgentReaderHost
+import com.aryan.reader.shared.agent.HeadlessAgentReaderHost
 import com.aryan.reader.shared.agent.AgentEndpoint
 import com.aryan.reader.shared.agent.AgentSession
 import com.aryan.reader.shared.agent.SharedJvmAgentDiscovery
@@ -82,6 +86,9 @@ internal object DesktopAgentRuntime {
         snapshot: () -> SharedLibrarySnapshot,
         apply: (SharedLibrarySnapshot) -> Unit,
         appVersion: String?,
+        reader: AgentReaderHost = HeadlessAgentReaderHost,
+        books: AgentBookResolver = AgentBookResolver.Unavailable,
+        jobs: AgentJobExecutor? = null,
     ) {
         synchronized(monitor) {
             // Compose state is owned by the AWT event thread: every live read and write
@@ -97,6 +104,9 @@ internal object DesktopAgentRuntime {
                 appVersion = appVersion,
                 audit = DesktopAgentAuditLog(),
                 mutationsEnabled = true,
+                reader = reader,
+                books = books,
+                jobs = jobs,
             )
             installed = true
             if (lock == null) {

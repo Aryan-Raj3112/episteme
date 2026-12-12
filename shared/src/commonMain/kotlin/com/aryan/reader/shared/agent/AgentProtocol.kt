@@ -34,9 +34,15 @@ object AgentErrorCode {
     const val UnknownOp: String = "unknown_op"
     const val NotFound: String = "not_found"
     const val Conflict: String = "conflict"
+    /** The app is still working on the previous request for the same thing; try again shortly. */
+    const val Busy: String = "busy"
     const val UnsupportedOnPlatform: String = "unsupported_on_platform"
     const val Disabled: String = "disabled"
     const val Internal: String = "internal"
+    /** The app cannot do this on its own yet (the agent starts it anyway, or tells the person). */
+    const val UiRequired: String = "ui_required"
+    /** This host cannot do it at all (no reading surface, no local book file, …). */
+    const val Unsupported: String = "unsupported"
 }
 
 /** Thrown by an op for an expected failure; the session turns it into [AgentError]. */
@@ -68,6 +74,21 @@ class AgentFailure(
 
         fun disabled(message: String): AgentFailure =
             AgentFailure(code = AgentErrorCode.Disabled, message = message)
+
+        fun uiRequired(message: String, field: String? = null): AgentFailure =
+            AgentFailure(code = AgentErrorCode.UiRequired, message = message, field = field)
+
+        fun headless(message: String): AgentFailure =
+            AgentFailure(code = AgentErrorCode.Unsupported, message = message)
+
+        fun busy(message: String, field: String? = null): AgentFailure =
+            AgentFailure(code = AgentErrorCode.Busy, message = message, field = field)
+
+        fun internal(message: String, field: String? = null): AgentFailure =
+            AgentFailure(code = AgentErrorCode.Internal, message = message, field = field)
+
+        fun unsupported(message: String, field: String? = null): AgentFailure =
+            AgentFailure(code = AgentErrorCode.Unsupported, message = message, field = field)
     }
 }
 
@@ -133,6 +154,8 @@ data class AgentResponse(
     val error: AgentError? = null,
     val changed: Boolean = false,
     val dryRun: Boolean = false,
+    /** Fields next to `result` for outcomes that outlive the request (a job, a context). */
+    val extra: JsonObject = JsonObject(emptyMap()),
 ) {
 
     fun toJson(): JsonObject = buildJsonObject {
@@ -141,6 +164,7 @@ data class AgentResponse(
         put("ok", ok)
         if (ok) {
             result?.let { put("result", it) }
+            extra.forEach { (key, value) -> put(key, value) }
             if (changed) put("changed", true)
             if (dryRun) put("dryRun", true)
         } else {
@@ -155,12 +179,14 @@ data class AgentResponse(
             result: JsonElement = JsonNull,
             changed: Boolean = false,
             dryRun: Boolean = false,
+            extra: JsonObject = JsonObject(emptyMap()),
         ): AgentResponse = AgentResponse(
             id = id,
             ok = true,
             result = result,
             changed = changed,
             dryRun = dryRun,
+            extra = extra,
         )
 
         fun failure(id: String?, error: AgentError): AgentResponse =

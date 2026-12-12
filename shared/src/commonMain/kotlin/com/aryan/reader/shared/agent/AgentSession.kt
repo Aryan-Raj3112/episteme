@@ -96,6 +96,10 @@ interface AgentAuditSink {
  * The one place commands run: parse, validate, guard, execute, save once, audit. A batch
  * threads a single snapshot through every op, so a failing op leaves the library exactly
  * as it was.
+ *
+ * [reader] is the host's reading surface and [jobs] its long-running work. Both default to
+ * "this host has none", which is the truth for the offline library-file path; the ops that
+ * need them report `unsupported` there instead of pretending.
  */
 class AgentSession(
     private val store: AgentSnapshotStore,
@@ -104,6 +108,9 @@ class AgentSession(
     private val audit: AgentAuditSink = AgentAuditSink.None,
     private val mutationsEnabled: Boolean = true,
     private val nowMillis: () -> Long = { currentTimestamp() },
+    private val reader: AgentReaderHost = HeadlessAgentReaderHost,
+    private val books: AgentBookResolver = AgentBookResolver.Unavailable,
+    private val jobs: AgentJobExecutor? = null,
 ) {
 
     suspend fun dispatch(request: AgentRequest): AgentResponse {
@@ -114,6 +121,7 @@ class AgentSession(
             requirePlatform(spec)
             requireMutationAllowed(spec)
             val snapshot = store.load()
+            spec.requireAvailable(context(snapshot))
             val outcome = spec.execute(context(snapshot), AgentArguments(request.args, spec.args))
             val next = outcome.snapshot
             val changed = next != null && next != snapshot
@@ -125,6 +133,7 @@ class AgentSession(
                 result = outcome.result,
                 changed = changed,
                 dryRun = request.dryRun && changed,
+                extra = outcome.extra,
             )
             recordAudit(request.op, response = response, startedAt = startedAt)
             response
@@ -183,12 +192,11 @@ class AgentSession(
                 val spec = AgentCatalog.require(op.op)
                 requirePlatform(spec)
                 requireMutationAllowed(spec)
-                val outcome = spec.execute(
-                    context(current),
-                    AgentArguments(op.args, spec.args),
-                )
+                val batchContext = context(current)
+                spec.requireAvailable(batchContext)
+                val outcome = spec.execute(batchContext, AgentArguments(op.args, spec.args))
                 outcome.snapshot?.let { current = it }
-                results += AgentResponse.success(op.id, outcome.result).toJson()
+                results += AgentResponse.success(op.id, outcome.result, extra = outcome.extra).toJson()
             } catch (opFailure: AgentFailure) {
                 failure = opFailure
                 results += AgentResponse.failure(op.id, opFailure).toJson()
@@ -233,6 +241,9 @@ class AgentSession(
         store = store,
         nowMillis = nowMillis,
         appVersion = appVersion,
+        reader = reader,
+        books = books,
+        jobs = jobs,
     )
 
     private fun requirePlatform(spec: AgentCommandSpec) {
@@ -252,8 +263,23 @@ class AgentSession(
         }
     }
 
+    /**
+     * A change the agent made itself, so anything following `events` sees it next to the
+     * person's own edits. Only annotations need this: they live in the book, not in
+     * `state.patch`, so no other event reports them.
+     */
+    private fun publishAnnotationChange(op: String) {
+        val type = when (op.substringBefore('.')) {
+            "bookmarks" -> AgentEventType.BookmarkChanged
+            "highlights" -> AgentEventType.HighlightChanged
+            else -> return
+        }
+        AgentEventBus.publish(type, buildJsonObject { put("op", op); put("source", "agent") })
+    }
+
     private fun recordAudit(op: String, response: AgentResponse, startedAt: Long) {
         val finishedAt = nowMillis()
+        if (response.ok && response.changed) publishAnnotationChange(op)
         audit.record(
             AgentAuditEntry(
                 atMillis = finishedAt,
