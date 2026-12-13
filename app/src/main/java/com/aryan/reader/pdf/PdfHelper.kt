@@ -34,14 +34,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -86,7 +83,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
@@ -115,8 +111,10 @@ import com.aryan.reader.shared.pdf.visiblePdfAnnotationComments
 import com.aryan.reader.shared.pdf.withoutPdfCommentThread
 import com.aryan.reader.shared.readerPaletteSwatchColor
 import com.aryan.reader.shared.ui.readerColorWheelBackground
+import com.aryan.reader.shared.ui.sharedMobileAnnotationSheetInsets
 import com.aryan.reader.shared.ui.SharedReaderNoteAutosave
 import com.aryan.reader.shared.ui.debugMarketingHighlightColorOrNull
+import com.aryan.reader.shared.ui.sharedMobileAnnotationSheetImeVisible
 import com.aryan.reader.shared.ui.sharedMobileAnnotationSheetLayout
 import timber.log.Timber
 import java.text.DateFormat
@@ -738,7 +736,7 @@ fun PdfAnnotationBottomSheet(
     // styling rows, the snippet, the tools and the note field keep the resting layout (see
     // `sharedMobileAnnotationSheetLayout`). Nothing depends on the row: the note is committed as it
     // is typed and on dismissal, and it returns when the keyboard closes.
-    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val isImeVisible = sharedMobileAnnotationSheetImeVisible()
     val annotationLayout = sharedMobileAnnotationSheetLayout(isImeVisible)
 
     ModalBottomSheet(
@@ -746,13 +744,16 @@ fun PdfAnnotationBottomSheet(
         sheetState = sheetState,
         containerColor = effectiveBg,
         contentColor = effectiveText,
-        contentWindowInsets = { WindowInsets.navigationBars }
+        // The IME inset must be exposed to the sheet's own dialog window, which Material3 creates
+        // with `decorFitsSystemWindows = false` and which therefore never resizes for the keyboard.
+        // With `navigationBars` alone the note field stayed behind the IME (issue #626).
+        contentWindowInsets = { sharedMobileAnnotationSheetInsets() }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                // Material3's sheet already pads its window for the IME and consumes that inset, so
-                // this is a no-op there; it is the safety net if a Material3 change drops it.
+                // Pads with the IME inset exposed above, so the field clears the keyboard even if
+                // Material3 stops padding its own sheet window.
                 .imePadding()
         ) {
             // Scrollable body, pinned actions. Everything in one non-scrollable Column is what let

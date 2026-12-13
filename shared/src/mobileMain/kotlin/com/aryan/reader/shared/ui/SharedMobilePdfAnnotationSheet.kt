@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -127,16 +124,19 @@ internal fun SharedMobilePdfAnnotationBottomSheet(
     // Delete/Done are the only part of the editor that steps aside while the keyboard is up; the
     // styling rows, the snippet, the tools and the note field keep the resting layout (see
     // `sharedMobileAnnotationSheetLayout`). Nothing depends on the row: the note is committed as it
-    // is typed and on dismissal, and it returns when the keyboard closes. Visibility comes from a
-    // non-zero IME inset because `WindowInsets.isImeVisible` is Android-only here.
-    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // is typed and on dismissal, and it returns when the keyboard closes.
+    val isImeVisible = sharedMobileAnnotationSheetImeVisible()
     val annotationLayout = sharedMobileAnnotationSheetLayout(isImeVisible)
 
     ModalBottomSheet(
         onDismissRequest = dismissWithFlush,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        // Same defect as the EPUB editor: the sheet lives in a dialog window that does not resize
+        // for the keyboard, so the IME inset must be exposed explicitly or the note field stays
+        // hidden behind it. See `sharedMobileAnnotationSheetInsets`.
+        contentWindowInsets = { sharedMobileAnnotationSheetInsets() }
     ) {
         Column(Modifier.fillMaxWidth().imePadding()) {
             // Scrollable body, pinned actions: with the keyboard up the note field scrolls into view

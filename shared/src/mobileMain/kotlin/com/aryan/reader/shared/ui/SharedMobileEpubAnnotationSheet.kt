@@ -12,14 +12,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,7 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -331,11 +327,7 @@ fun SharedMobileEpubAnnotationSheet(
     // `sharedMobileAnnotationSheetLayout`. The styling rows, the snippet, the tools, the drag handle
     // and the note field itself keep their resting layout — collapsing the editor to the field alone
     // is what made the input cover the whole sheet.
-    //
-    // `WindowInsets.isImeVisible` is Android-only in this Compose version, so visibility comes from a
-    // non-zero IME inset instead: equivalent for open/closed, and gracefully false where IME insets
-    // are unsupported.
-    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val isImeVisible = sharedMobileAnnotationSheetImeVisible()
     val annotationLayout = sharedMobileAnnotationSheetLayout(isImeVisible)
 
     ModalBottomSheet(
@@ -343,15 +335,18 @@ fun SharedMobileEpubAnnotationSheet(
         sheetState = sheetState,
         containerColor = effectiveBg, // Matches user theme
         contentColor = effectiveText,
-        contentWindowInsets = { WindowInsets.navigationBars }
+        // The IME inset has to be handed to the sheet: Material3 hosts it in its own dialog window
+        // with `decorFitsSystemWindows = false`, so that window never resizes for the keyboard and
+        // the manifest's `adjustResize` does not apply to it. Passing only `navigationBars` left the
+        // note field behind the keyboard (issue #626). See `sharedMobileAnnotationSheetInsets`.
+        contentWindowInsets = { sharedMobileAnnotationSheetInsets() }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                // Safety net rather than the mechanism: Material3's sheet already pads its own
-                // window for the IME and consumes that inset, so this is a no-op there. It is what
-                // keeps the editor honest on a host whose sheet does not, and if a Material3
-                // change ever drops it.
+                // Pads with the IME inset the line above just exposed. Belt and braces: if a future
+                // Material3 stops padding its sheet window for the keyboard, this is what still
+                // lifts the field above it.
                 .imePadding()
         ) {
             // The styling/tools header scrolls, the note field does not: a Column measures its
