@@ -3957,9 +3957,13 @@ internal fun EpistemeDesktopApp(
     ) {
         if (document.formatLabel != "PDF") return
         val reflowBookId = desktopPdfReflowBookId(sourceBook.id)
+        // A file written by an older generator is rebuilt rather than opened: the heuristics that decide
+        // lines, paragraphs and headings changed under it, and the reader cannot tell it is stale.
         val existingReflowBook = state.rawLibraryBooks.firstOrNull { book ->
-            book.id == reflowBookId &&
-                book.path?.takeIf { it.isNotBlank() }?.let { File(it).isFile } == true
+            if (book.id != reflowBookId) return@firstOrNull false
+            val path = book.path?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
+            val file = File(path)
+            file.isFile && !DesktopPdfReflowGenerator.isStale(file)
         }
         if (existingReflowBook != null) {
             openReader(

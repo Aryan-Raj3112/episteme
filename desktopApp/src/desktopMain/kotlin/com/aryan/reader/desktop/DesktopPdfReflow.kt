@@ -3,7 +3,10 @@ package com.aryan.reader.desktop
 import com.aryan.reader.shared.BookItem
 import com.aryan.reader.shared.FileType
 import com.aryan.reader.shared.pdf.SharedPdfReflowHtml
+import com.aryan.reader.shared.pdf.SharedPdfReflowTextElement
+import com.aryan.reader.shared.pdf.isSharedPdfReflowStale
 import java.io.File
+import kotlin.math.roundToInt
 
 private const val DesktopPdfReflowSuffix = "_reflow"
 
@@ -20,6 +23,8 @@ internal object DesktopPdfReflowGenerator {
         val firstPageIndex = (startPage - 1).coerceIn(0, document.pageCount - 1)
         val totalPagesToGenerate = (document.pageCount - firstPageIndex).coerceAtLeast(1)
         val headerFooterStrings = detectRepeatingHeaderFooter(document)
+        // Heading levels are relative to the passing, not to one page, so the sample spans the document.
+        val documentBaseSize = detectDocumentBaseSize(document)
         destFile.parentFile?.mkdirs()
 
         return runCatching {
@@ -30,7 +35,7 @@ internal object DesktopPdfReflowGenerator {
                         writer.write("\n<page-break></page-break>\n")
                     }
                     val page = DesktopPdfium.loadReflowPage(document, pageIndex)
-                    writer.write(SharedPdfReflowHtml.buildPageHtml(page, headerFooterStrings))
+                    writer.write(SharedPdfReflowHtml.buildPageHtml(page, headerFooterStrings, documentBaseSize))
                     if (pageIndex % 5 == 0 || pageIndex == document.pageCount - 1) {
                         val completedPages = pageIndex - firstPageIndex + 1
                         onProgress(completedPages.toFloat() / totalPagesToGenerate.toFloat())
@@ -40,6 +45,41 @@ internal object DesktopPdfReflowGenerator {
             }
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * Body type size over a sample of pages: the size carrying the most glyphs. Null leaves the per-page
+     * fallback in place.
+     */
+    private fun detectDocumentBaseSize(document: DesktopPdfDocument): Float? {
+        if (document.pageCount <= 0) return null
+        val step = maxOf(1, document.pageCount / 8)
+        val weights = HashMap<Int, Int>()
+        for (pageIndex in (0 until document.pageCount).filter { it % step == 0 }.take(8)) {
+            DesktopPdfium.loadReflowPage(document, pageIndex)
+                .elements
+                .filterIsInstance<SharedPdfReflowTextElement>()
+                .forEach { element ->
+                    element.line.spans.forEach { span ->
+                        val glyphs = span.text.count { !it.isWhitespace() }
+                        if (glyphs == 0) return@forEach
+                        val bucket = span.size.roundToInt().coerceAtLeast(1)
+                        weights[bucket] = (weights[bucket] ?: 0) + glyphs
+                    }
+                }
+        }
+        return weights.maxByOrNull { it.value }?.key?.toFloat()
+    }
+
+    /** Whether a previously generated file predates the current generator. */
+    fun isStale(file: File): Boolean {
+        if (!file.exists()) return true
+        val document = file.takeIf { it.length() > 0 }?.inputStream()?.use { stream ->
+            val buffer = ByteArray(4 * 1024)
+            val read = stream.read(buffer)
+            if (read <= 0) "" else String(buffer, 0, read, Charsets.UTF_8)
+        }.orEmpty()
+        return isSharedPdfReflowStale(document)
     }
 
     private fun detectRepeatingHeaderFooter(document: DesktopPdfDocument): Set<String> {

@@ -116,6 +116,8 @@ import com.aryan.reader.pdf.toSharedPdfHighlightAnnotation
 import com.aryan.reader.pdf.PdfiumCoreProvider
 import com.aryan.reader.pdf.PdfiumEngineProvider
 import com.aryan.reader.pdf.PdfiumAnnotationExporter
+import com.aryan.reader.data.AndroidBookArtifactPaths
+import com.aryan.reader.pdf.PdfToHtmlGenerator
 import com.aryan.reader.pdf.ReflowWorker
 import com.aryan.reader.pdf.pdfLayoutDebugSummary
 import com.aryan.reader.pdf.remapPdfAnnotationsForLayoutChange
@@ -8029,12 +8031,21 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val existing = bookStore.getFileByBookId(reflowBookId)
             if (existing != null) {
-                if (autoOpenPage != null) {
-                    switchToFileSeamlessly(existing, autoOpenPage)
+                // A Text View written by an older generator is rebuilt rather than served: the
+                // heuristics that decide lines, paragraphs and headings changed under it, and the
+                // reader cannot tell it is stale. Deleting the row also drops its cached chapters, so
+                // the rebuild starts from the PDF again.
+                if (existing.isStaleReflowOutput()) {
+                    Timber.tag("PdfToMdPerf").d("reflow output stale | rebuilding | bookId=$pdfBookId")
+                    bookStore.deleteFilePermanently(listOf(reflowBookId))
                 } else {
-                    onRecentFileClicked(existing)
+                    if (autoOpenPage != null) {
+                        switchToFileSeamlessly(existing, autoOpenPage)
+                    } else {
+                        onRecentFileClicked(existing)
+                    }
+                    return@launch
                 }
-                return@launch
             }
 
             val inputData =
@@ -8104,6 +8115,18 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+    }
+
+    /**
+     * Whether this book's Text View output was written by an older generator.
+     *
+     * Only a derived reading answers: the file lives beside the source's artifacts, and a missing file
+     * counts as stale so the worker simply rebuilds it.
+     */
+    private fun RecentFileItem.isStaleReflowOutput(): Boolean {
+        if (!bookId.endsWith("_reflow")) return false
+        val file = AndroidBookArtifactPaths.reflowFile(appContext.filesDir, bookId.removeSuffix("_reflow"))
+        return PdfToHtmlGenerator.isStale(file)
     }
 
     protected open suspend fun cleanupBookDataLocally(bookId: String) {
