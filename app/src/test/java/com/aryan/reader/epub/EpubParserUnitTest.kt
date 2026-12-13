@@ -132,6 +132,34 @@ class EpubParserUnitTest {
     }
 
     @Test
+    fun `createEpubBook builds toc from the epub3 nav document when there is no ncx`() = runTest {
+        val cacheDir = temp.newFolder("cache-nav-only")
+        val extractionDir = temp.newFolder("extract-nav-only")
+        val parser = EpubParser(contextWithCache(cacheDir))
+
+        val book = parser.createEpubBook(
+            inputStream = ByteArrayInputStream(navOnlyEpubBytes()),
+            // Distinct id per test: a shared id lets a book cached by another test be returned
+            // instead of the fresh parse, which would quietly assert against the wrong book.
+            bookId = "nav-only-book-id",
+            shouldUseToc = true,
+            originalBookNameHint = "nav-only.epub",
+            parseContent = true,
+            extractionDirOverride = extractionDir
+        )
+
+        // A nav-only package ships no NCX at all: before nav support this book had an empty TOC
+        // and untitled chapters, which is the bug this test locks down on the platform I test on.
+        assertEquals(listOf("Part One", "Chapter One", "Chapter Two"), book.tableOfContents.map { it.label })
+        assertEquals(listOf(0, 1, 0), book.tableOfContents.map { it.depth })
+        assertEquals("OPS/chapter1.xhtml", book.tableOfContents[0].absolutePath)
+        assertEquals(listOf<String?>(null, "deep", null), book.tableOfContents.map { it.fragmentId })
+        // One row per spine document: the nav names the document twice, but the document still
+        // splits into one chapter.
+        assertEquals(listOf("Part One", "Chapter Two"), book.chapters.map { it.title })
+    }
+
+    @Test
     fun `createEpubBook parses ncx with canonical epub2 doctype`() = runTest {
         val cacheDir = temp.newFolder("cache-ncx-doctype")
         val extractionDir = temp.newFolder("extract-ncx-doctype")
@@ -1090,6 +1118,39 @@ class EpubParserUnitTest {
             </package>
         """.trimIndent(),
         "OEBPS/images/page1.jpg" to "not-real-image"
+    )
+
+    /**
+     * A valid EPUB 3 package whose only table of contents is the navigation document: it declares
+     * no NCX at all, which is legal (EPUB 3.3 §D.6.3) and what a growing share of books do.
+     */
+    private fun navOnlyEpubBytes(): ByteArray = zipBytes(
+        "META-INF/container.xml" to """
+            <container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>
+        """.trimIndent(),
+        "OPS/content.opf" to """
+            <package xmlns:dc="http://purl.org/dc/elements/1.1/" version="3.0">
+                <metadata><dc:title>Nav Only</dc:title></metadata>
+                <manifest>
+                    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                    <item id="c1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="c2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+                </manifest>
+                <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+            </package>
+        """.trimIndent(),
+        "OPS/nav.xhtml" to """
+            <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+              <nav epub:type="toc"><ol>
+                <li><a href="chapter1.xhtml">Part One</a>
+                  <ol><li><a href="chapter1.xhtml#deep">Chapter One</a></li></ol>
+                </li>
+                <li><a href="chapter2.xhtml">Chapter Two</a></li>
+              </ol></nav>
+            </body></html>
+        """.trimIndent(),
+        "OPS/chapter1.xhtml" to "<html><body><h1> Chapter One </h1><p>Text.</p></body></html>",
+        "OPS/chapter2.xhtml" to "<html><body><h1> Chapter Two </h1><p>Text.</p></body></html>"
     )
 
     private fun zipBytes(vararg entries: Pair<String, String>): ByteArray {

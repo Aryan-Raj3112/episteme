@@ -378,24 +378,30 @@ data class MobileEpubNcxNavigationNode(
 )
 
 /**
- * Preserves Android's NCX flattening semantics: only nodes with a content target are emitted,
- * and a target-less node's descendants are deliberately not traversed.
+ * Preserves Android's NCX flattening semantics: only nodes with a content target are emitted.
+ * A target-less node still owns its level of the tree, so its children surface one deeper rather
+ * than being dropped with it — that is the only way an EPUB 3 `<li><span>` group header can keep
+ * the rows it groups (`EPUB 2` NCX trees never produce target-less nodes).
  */
 fun flattenMobileEpubNcxNavigation(
     roots: List<MobileEpubNcxNavigationNode>
 ): List<MobileEpubTocEntry> {
     val entries = mutableListOf<MobileEpubTocEntry>()
 
-    fun append(nodes: List<MobileEpubNcxNavigationNode>, depth: Int) {
-        nodes.forEach { node ->
-            val path = node.absolutePath ?: return@forEach
-            entries += MobileEpubTocEntry(
-                label = node.label ?: "Untitled",
-                absolutePath = path,
-                fragmentId = node.fragmentId,
-                depth = depth
-            )
-            append(node.children, depth + 1)
+    fun append(nodes: List<MobileEpubNcxNavigationNode>, depth: Int, underGroup: Boolean = false) {
+        for (node in nodes) {
+            val path = node.absolutePath
+            if (path != null) {
+                entries += MobileEpubTocEntry(
+                    label = node.label ?: "Untitled",
+                    absolutePath = path,
+                    fragmentId = node.fragmentId,
+                    depth = depth
+                )
+            }
+            // A group header owns no row, so it never consumes a level: the rows it groups surface
+            // where the header sits. Any other node nests its children one level deeper.
+            append(node.children, if (path == null || underGroup) depth else depth + 1, path == null)
         }
     }
 
@@ -737,7 +743,10 @@ data class MobileEpubManifestItem(
 // document was split used to keep the original path and find no chapter, so its tap did nothing)
 // and the first section now keeps the document opening. Books extracted by 6 keep the orphaned
 // rows and the dropped opening until they are re-extracted, so re-extract them once.
-const val MOBILE_EPUB_EXTRACTION_CACHE_VERSION = 7
+// 7 -> 8: the EPUB 3 navigation document now supplies the TOC when a book has no NCX, and rows
+// grouped under a target-less `<li><span>` header are no longer dropped with it. Books extracted
+// by 7 keep an empty or truncated TOC (and their auto-generated chapter titles) until re-extracted.
+const val MOBILE_EPUB_EXTRACTION_CACHE_VERSION = 8
 
 @Serializable
 data class MobileEpubExtractionCacheManifest(
@@ -937,6 +946,18 @@ fun resolveMobileEpubNcxManifestId(
         it.absPath.endsWith(".ncx", ignoreCase = true)
     }?.id
 }
+
+/**
+ * Token-list membership for an OPF attribute that holds several space-separated values, the form
+ * `manifest/item@properties` takes per EPUB 3 (`properties="nav scripted"`). Never match such a
+ * value by equality: one extra token would hide the item. Case-insensitive, like the reader's
+ * other vocabulary lookups: `properties="Nav"` means the same thing, and no real book is served
+ * by losing its navigation document over the difference.
+ */
+fun mobileEpubHasPropertyToken(properties: String?, token: String): Boolean =
+    properties.orEmpty()
+        .split(' ', '\t', '\n', '\r', '\u000B', '\u000C')
+        .any { it.equals(token, ignoreCase = true) }
 
 /** Android uses the first container rootfile and removes only leading slashes. */
 fun resolveMobileEpubOpfPath(rootfilePaths: List<String?>): String? =
