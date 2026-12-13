@@ -13,6 +13,7 @@ import com.aryan.reader.shared.pdf.buildReaderReflowTextLines
 import com.aryan.reader.shared.pdf.isReflowJunkCode
 import com.aryan.reader.shared.pdf.isSharedPdfReflowStale
 import com.aryan.reader.shared.pdf.sharedPdfReflowElementOrder
+import com.aryan.reader.shared.pdf.sharedPdfReflowImagePlan
 import io.legere.pdfiumandroid.suspend.PdfDocumentKt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -143,7 +144,10 @@ object PdfToHtmlGenerator {
                         italicAt = { index -> (flags[index] and PDFIUM_ITALIC_FLAG) != 0 },
                         penXAt = { index -> SharedPdfReflowCharBox(charBoxes, index).left },
                         glyphTopAt = { index -> SharedPdfReflowCharBox(charBoxes, index).top },
-                        isWrapped = charBoxes != null
+                        isWrapped = charBoxes != null,
+                        glyphRightAt = charBoxes?.let { boxes ->
+                            { index: Int -> SharedPdfReflowCharBox(boxes, index).right }
+                        }
                     )
                     val textElements = textLines.map(::SharedPdfReflowTextElement)
 
@@ -185,12 +189,26 @@ object PdfToHtmlGenerator {
                     dimensions[1],
                     Bitmap.Config.ARGB_8888
                 )
+                val plan = sharedPdfReflowImagePlan(dimensions[0], dimensions[1])
+                if (plan == null) {
+                    bitmap.recycle()
+                    continue
+                }
+                // Downscaled before encoding, not after: a phone never shows more than a few hundred
+                // points and the full-size JPEG is several times the bytes for none of the detail.
+                val scaled = if (plan.width != dimensions[0] || plan.height != dimensions[1]) {
+                    Bitmap.createScaledBitmap(bitmap, plan.width, plan.height, true)
+                } else {
+                    bitmap
+                }
                 val bytes = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 80, bytes)
+                scaled.compress(Bitmap.CompressFormat.JPEG, plan.quality, bytes)
+                if (scaled !== bitmap) scaled.recycle()
                 images += SharedPdfReflowImageElement(
                     base64Data = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP),
-                    width = dimensions[0],
-                    height = dimensions[1],
+                    // The page reserves the raster's own size; only the stored bytes are scaled.
+                    width = plan.layoutWidth,
+                    height = plan.layoutHeight,
                     // bounds[3] is the image's top in the same smallest-lower-left space as a baseline.
                     orderY = bounds[3]
                 )

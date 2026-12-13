@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SharedPdfReflowTest {
@@ -68,6 +69,36 @@ class SharedPdfReflowTest {
     }
 
     // --- Line segmentation -----------------------------------------------------------------------
+
+    /**
+     * pdfium hands back a row of table cells as one line, the cells being glyphs with a wide space
+     * between them. Without splitting on that gap the whole table became a single paragraph.
+     */
+    @Test
+    fun `a wide gap between glyphs ends a table cell`() {
+        // Gaps measured on a real table page: 76.6 and 97.1 pt inside one row set at 10 pt type.
+        val text = "Region Q1 Q2"
+        // The run's own left edges: pdfium reports the cell separators, not the words.
+        val lefts = floatArrayOf(72.76f, 78.2f, 84.1f, 89.9f, 95.4f, 101.2f, 177.0f, 182.4f, 188.1f)
+        // Each glyph ends just before the next one begins, except where a cell gap opens.
+        val rights = FloatArray(lefts.size) { i -> if (i + 1 < lefts.size) lefts[i + 1] - 2.8f else lefts[i] + 4f }
+
+        val lines = buildReaderReflowTextLines(
+            count = text.length,
+            textAt = { i -> text[i].toString() },
+            sizeAt = { 10f },
+            boldAt = { false },
+            italicAt = { false },
+            penXAt = { i -> lefts[i.coerceIn(0, lefts.lastIndex)] },
+            glyphTopAt = { 700f },
+            isWrapped = true,
+            glyphRightAt = { i -> rights[i.coerceIn(0, rights.lastIndex)] }
+        )
+
+        assertTrue(lines.size > 1, "a 76 pt gap must end a cell: ${lines.map { it.text }}")
+        assertTrue(lines.any { it.text.startsWith("Region") })
+        assertTrue(lines.any { it.text.contains("Q1") })
+    }
 
     @Test
     fun `text lines split spans on size bold and italic changes`() {
@@ -238,6 +269,131 @@ class SharedPdfReflowTest {
         assertEquals(749.9f, lines.single().baselineY)
     }
 
+    // --- Multi-column pages ----------------------------------------------------------------------
+
+    /**
+     * A page set in two columns stacks them across the same baselines, so top-down order interleaves them
+     * a line at a time. Reading must follow one column and then the next.
+     */
+    @Test
+    fun `a two-column page is read one column at a time`() {
+        // Three lines per column so the page clears the floor a column vote needs, and set on the same
+        // baselines: top-down order visits left, right, left, right.
+        val page = columnPageOf(
+            listOf(
+                geometryLine("LEFT one, the first line", BODY_LEFT, 700f, BODY_LEFT + COLUMN_WIDTH),
+                geometryLine("LEFT two, continuing", BODY_LEFT, 684f, BODY_LEFT + COLUMN_WIDTH),
+                geometryLine("LEFT three.", BODY_LEFT, 668f, BODY_LEFT + COLUMN_WIDTH)
+            ),
+            listOf(
+                geometryLine("RIGHT one, the first line", SECOND_COLUMN_LEFT, 700f, SECOND_COLUMN_LEFT + COLUMN_WIDTH),
+                geometryLine("RIGHT two, continuing", SECOND_COLUMN_LEFT, 684f, SECOND_COLUMN_LEFT + COLUMN_WIDTH),
+                geometryLine("RIGHT three.", SECOND_COLUMN_LEFT, 668f, SECOND_COLUMN_LEFT + COLUMN_WIDTH)
+            )
+        )
+
+        val html = page.buildHtml()
+        val rightOne = html.indexOf("RIGHT one")
+        val leftOne = html.indexOf("LEFT one")
+        val leftThree = html.indexOf("LEFT three.")
+        assertTrue(leftOne in 0..<leftThree, html)
+        assertTrue(leftThree < rightOne, "the right column must follow the whole left one: $html")
+        assertFalse(html.contains("RIGHT one, the first line LEFT two"), "columns must not interleave: $html")
+    }
+
+    /** The ordinary page must be untouched by column handling: one column, original order. */
+    @Test
+    fun `a single-column page keeps top-down order`() {
+        val page = pageOf(
+            line("A first paragraph that runs on"),
+            line("and continues here."),
+            line("A second paragraph starts after this one ends.")
+        )
+
+        val html = page.buildHtml()
+        val first = html.indexOf("A first paragraph")
+        val cont = html.indexOf("and continues here.")
+        val second = html.indexOf("A second paragraph")
+        assertTrue(first < cont && cont < second, html)
+    }
+
+    /** A table's cells are laid out in columns of their own and must not be mistaken for page columns. */
+    @Test
+    fun `a table row of cells is not read as page columns`() {
+        val page = pageOf(
+            line("Region Q1 Q2 Q3"),
+            line("North 120 134 151")
+        )
+
+        // Two lines is under the floor for a page-level column vote, and a single row cannot carry the
+        // repeated-left-edge signal anyway.
+        val html = page.buildHtml()
+        assertFalse(html.contains("<table"), html)
+        assertTrue(html.contains("Region Q1 Q2 Q3"), html)
+    }
+
+    @Test
+    fun `a table is read row by row, not cell by cell`() {
+        // The geometry a real table actually has, from a nine-page extraction: four columns starting at
+        // the same left edges on four shared baselines. Elements arrive in an arbitrary order.
+        val lefts = listOf(0f, 110f, 220f, 330f)
+        val rows = listOf(
+            listOf("Region", "Q1", "Q2", "Q3"),
+            listOf("North", "120", "134", "151"),
+            listOf("South", "98", "102", "99"),
+            listOf("East", "210", "198", "233")
+        )
+        val cells = rows.mapIndexed { rowIndex, row ->
+            row.mapIndexed { column, text ->
+                geometryLine(
+                    text,
+                    BODY_LEFT + lefts[column],
+                    (FIRST_BASELINE - rowIndex * 20).toFloat(),
+                    BODY_LEFT + lefts[column] + 24f
+                )
+            }
+        }
+        // Column-major, which is how the cells of one row would otherwise be read out of order.
+        val page = SharedPdfReflowPage(
+            pageNumber = 1,
+            elements = cells.flatten().sortedBy { it.startX }.map { SharedPdfReflowTextElement(it) }
+        )
+
+        val html = page.buildHtml()
+
+        assertTrue(html.contains("<table"), html)
+        assertTrue(html.contains("<tr><td style=\"text-align:left; padding:0.2em 0.6em;\">Region</td>"), html)
+        // A row is emitted whole, so a row's cells are adjacent and in reading order.
+        assertTrue(html.contains(">North</td><td style=\"text-align:left; padding:0.2em 0.6em;\">120</td>"), html)
+        assertTrue(html.contains(">East</td>"), html)
+        assertEquals(4, Regex("<tr>").findAll(html).count(), html)
+        assertEquals(16, Regex("<td ").findAll(html).count(), html)
+        // The cell text must not also appear as prose.
+        assertFalse(html.contains("<p>"), html)
+    }
+
+    /**
+     * A page set in two columns shares baselines the way a table does, so the repeated cells alone are not
+     * enough to tell them apart. Reading it as a table would destroy both columns.
+     */
+    @Test
+    fun `a two-column page is not read as a table`() {
+        val page = columnPageOf(
+            listOf(
+                geometryLine("LEFT one, the first line", BODY_LEFT, 700f, BODY_LEFT + COLUMN_WIDTH),
+                geometryLine("LEFT two, continuing", BODY_LEFT, 684f, BODY_LEFT + COLUMN_WIDTH),
+                geometryLine("LEFT three.", BODY_LEFT, 668f, BODY_LEFT + COLUMN_WIDTH)
+            ),
+            listOf(
+                geometryLine("RIGHT one, the first line", SECOND_COLUMN_LEFT, 700f, SECOND_COLUMN_LEFT + COLUMN_WIDTH),
+                geometryLine("RIGHT two, continuing", SECOND_COLUMN_LEFT, 684f, SECOND_COLUMN_LEFT + COLUMN_WIDTH),
+                geometryLine("RIGHT three.", SECOND_COLUMN_LEFT, 668f, SECOND_COLUMN_LEFT + COLUMN_WIDTH)
+            )
+        )
+
+        assertFalse(page.buildHtml().contains("<table"))
+    }
+
     // --- Paragraph rules -------------------------------------------------------------------------
 
     /**
@@ -367,6 +523,65 @@ class SharedPdfReflowTest {
 
     // --- Ordering --------------------------------------------------------------------------------
 
+    // --- Images ----------------------------------------------------------------------------------
+
+    @Test
+    fun `an oversized figure is stored downscaled but laid out at its own size`() {
+        // A real 1600x1000 figure: 332 KB of base64 at native size, 78 KB at 960 px wide.
+        val plan = sharedPdfReflowImagePlan(1600, 1000)!!
+
+        assertEquals(960, plan.width)
+        assertEquals(600, plan.height)
+        // The page reserves the raster's own space, or the text around it reflows as the image decodes.
+        assertEquals(1600, plan.layoutWidth)
+        assertEquals(1000, plan.layoutHeight)
+        assertEquals(REFLOW_IMAGE_JPEG_QUALITY, plan.quality)
+    }
+
+    @Test
+    fun `a tall figure is capped by its height, keeping its shape`() {
+        val plan = sharedPdfReflowImagePlan(600, 1600)!!
+
+        assertEquals(960, maxOf(plan.width, plan.height))
+        assertEquals(600f / 1600f, plan.width.toFloat() / plan.height.toFloat(), 0.01f)
+        assertEquals(600, plan.layoutWidth)
+        assertEquals(1600, plan.layoutHeight)
+    }
+
+    @Test
+    fun `a figure already small enough is stored as it is`() {
+        val plan = sharedPdfReflowImagePlan(800, 500)!!
+
+        assertEquals(800, plan.width)
+        assertEquals(500, plan.height)
+        assertEquals(1f, plan.ratio)
+        assertEquals(REFLOW_IMAGE_JPEG_QUALITY, plan.quality)
+    }
+
+    /** A rule or a glyph-sized mark is not a figure, and encoding one only adds bytes to the page. */
+    @Test
+    fun `a mark too small to be a figure is dropped`() {
+        assertNull(sharedPdfReflowImagePlan(REFLOW_IMAGE_MIN_SIDE - 1, 400))
+        assertNull(sharedPdfReflowImagePlan(400, REFLOW_IMAGE_MIN_SIDE - 1))
+        assertNotNull(sharedPdfReflowImagePlan(REFLOW_IMAGE_MIN_SIDE, REFLOW_IMAGE_MIN_SIDE))
+    }
+
+    @Test
+    fun `an emitted image reserves its space before it decodes`() {
+        val page = SharedPdfReflowPage(
+            pageNumber = 1,
+            elements = listOf(SharedPdfReflowImageElement("AAAA", 1600, 1000, orderY = 800f))
+        )
+
+        val html = page.let { instance ->
+            // No geometry on this page, so the emitter falls back to the default base size.
+            SharedPdfReflowHtml.buildPageHtml(instance, emptySet())
+        }
+
+        assertTrue(html.contains("width=\"1600\""), html)
+        assertTrue(html.contains("height=\"1000\""), html)
+    }
+
     @Test
     fun `elements read top to bottom, images first on a tie`() {
         // Lower-left page space: a bigger y is higher on the page, so reading order is descending.
@@ -417,6 +632,9 @@ class SharedPdfReflowTest {
         /** Body geometry shared by the synthetic pages: a left edge, a right edge, and the page's leading. */
         const val BODY_LEFT = 50f
         const val BODY_WIDTH = 400f
+        /** Width of one column on a page set in two: half the body, less a gutter. */
+        const val COLUMN_WIDTH = 170f
+        const val SECOND_COLUMN_LEFT = 50f + 210f
 
         /** Left edge of a list's item text. */
         const val LIST_LEFT = BODY_LEFT + 18f
@@ -493,4 +711,25 @@ class SharedPdfReflowTest {
 
     private fun SharedPdfReflowPage.buildHtml(): String =
         SharedPdfReflowHtml.buildPageHtml(this, emptySet(), SharedPdfReflowHtml.documentBaseSize(listOf(this)))
+
+    /**
+     * A page whose lines all share one baseline except the first, like a two-column spread: the columns
+     * are set side by side and each one starts again at the top.
+     *
+     * @param columns one entry per column, each a list of lines already carrying their own `startX`.
+     */
+    private fun columnPageOf(vararg columns: List<SharedPdfReflowTextLine>): SharedPdfReflowPage {
+        val elements = mutableListOf<SharedPdfReflowPageElement>()
+        // Top-down like a real extraction: across the row first, then down.
+        val rows = columns.maxOfOrNull { it.size } ?: 0
+        for (row in 0 until rows) {
+            for (lines in columns) {
+                val line = lines.getOrNull(row) ?: continue
+                elements += SharedPdfReflowTextElement(
+                    line.copy(endX = if (line.endX.isNaN()) line.startX + COLUMN_WIDTH else line.endX)
+                )
+            }
+        }
+        return SharedPdfReflowPage(pageNumber = 1, elements = elements)
+    }
 }

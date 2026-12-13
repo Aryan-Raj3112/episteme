@@ -14,6 +14,8 @@ import com.aryan.reader.shared.pdf.PdfPageBounds
 import com.aryan.reader.shared.pdf.PdfPagePoint
 import com.aryan.reader.shared.pdf.PdfZoomSpec
 import com.aryan.reader.shared.pdf.PdfiumAnnotationSubtype
+import com.aryan.reader.shared.pdf.SharedPdfReflowImagePlan
+import com.aryan.reader.shared.pdf.sharedPdfReflowImagePlan
 import com.aryan.reader.shared.pdf.SharedPdfAnnotation
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationExportMapper
 import com.aryan.reader.shared.pdf.SharedPdfEmbeddedAnnotation
@@ -52,6 +54,10 @@ import com.sun.jna.Structure
 import com.sun.jna.ptr.PointerByReference
 import java.io.ByteArrayOutputStream
 import java.awt.image.BufferedImage
+import javax.imageio.ImageWriter
+import javax.imageio.ImageWriteParam
+import javax.imageio.IIOImage
+import java.awt.RenderingHints
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteOrder
@@ -1359,14 +1365,21 @@ object DesktopPdfium {
                 val height = runCatching { api.FPDFBitmap_GetHeight(bitmap) }.getOrDefault(0)
                 val stride = runCatching { api.FPDFBitmap_GetStride(bitmap) }.getOrDefault(0)
                 val buffer = runCatching { api.FPDFBitmap_GetBuffer(bitmap) }.getOrNull()
-                if (width > 0 && height > 0 && stride > 0 && buffer != null) {
-                    val image = buffer.toDesktopReflowImage(width, height, stride)
+                // The same policy Android uses: skip what is too small to be a figure, cap the stored width.
+                val plan = if (width > 0 && height > 0 && stride > 0 && buffer != null) {
+                    sharedPdfReflowImagePlan(width, height)
+                } else {
+                    null
+                }
+                if (plan != null && buffer != null) {
+                    val image = buffer.toDesktopReflowImage(width, height, stride).scaledForReflow(plan)
                     val output = ByteArrayOutputStream()
-                    if (ImageIO.write(image, "jpg", output)) {
+                    if (writeReflowJpeg(image, plan.quality, output)) {
                         images += SharedPdfReflowImageElement(
                             base64Data = Base64.getEncoder().encodeToString(output.toByteArray()),
-                            width = width,
-                            height = height,
+                            // The page reserves the raster's own size; only the stored bytes are scaled.
+                            width = plan.layoutWidth,
+                            height = plan.layoutHeight,
                             orderY = top[0],
                             mimeType = "image/jpeg"
                         )
@@ -2042,6 +2055,45 @@ object DesktopPdfium {
         }
         image.setRGB(0, 0, width, height, pixels, 0, width)
         return image
+    }
+
+    /** This image resized to the plan's size, smoothly; already right-sized costs nothing. */
+    private fun BufferedImage.scaledForReflow(plan: SharedPdfReflowImagePlan): BufferedImage {
+        if (width == plan.width && height == plan.height) return this
+        val scaled = BufferedImage(plan.width, plan.height, BufferedImage.TYPE_INT_RGB)
+        val graphics = scaled.createGraphics()
+        try {
+            graphics.setRenderingHint(
+                RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_BILINEAR
+            )
+            graphics.drawImage(this, 0, 0, plan.width, plan.height, null)
+        } finally {
+            graphics.dispose()
+        }
+        return scaled
+    }
+
+    /** JPEG at [quality]/100, falling back to write-without-quality where the encoder has no quality. */
+    private fun writeReflowJpeg(image: BufferedImage, quality: Int, output: ByteArrayOutputStream): Boolean {
+        val writer = ImageIO.getImageWritersByFormatName("jpeg").asSequence().firstOrNull()
+            ?: return ImageIO.write(image, "jpg", output)
+        val params = writer.defaultWriteParam
+        if (params.canWriteCompressed()) {
+            params.compressionMode = ImageWriteParam.MODE_EXPLICIT
+            params.compressionQuality = quality / 100f
+        }
+        ImageIO.createImageOutputStream(output).use { stream ->
+            writer.output = stream
+            return try {
+                writer.write(null, IIOImage(image, null, null), params)
+                true
+            } catch (_: Exception) {
+                false
+            } finally {
+                writer.dispose()
+            }
+        }
     }
 
     private fun Pointer.toDesktopReflowImage(width: Int, height: Int, stride: Int): BufferedImage {

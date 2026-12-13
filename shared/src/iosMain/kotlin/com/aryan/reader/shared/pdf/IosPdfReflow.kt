@@ -254,7 +254,8 @@ private fun extractIosReflowPage(
                 italicAt = { index -> (italicFlags[index] and 64) != 0 },
                 penXAt = { index -> SharedPdfReflowCharBox(boxes, index).left },
                 glyphTopAt = { index -> SharedPdfReflowCharBox(boxes, index).top },
-                isWrapped = true
+                isWrapped = true,
+                glyphRightAt = { index: Int -> SharedPdfReflowCharBox(boxes, index).right }
             )
 
             val elements = sharedPdfReflowElementOrder(
@@ -339,24 +340,31 @@ private fun extractIosReflowImages(
         val pageObject = FPDFPage_GetObject(page, objectIndex) ?: continue
         if (FPDFPageObj_GetType(pageObject) != FPDF_PAGEOBJ_IMAGE) continue
         val bounds = reflowObjectBounds(pageObject, pageHeight) ?: continue
-        if (bounds.width <= 0 || bounds.height <= 0 || bounds.width > 4096 || bounds.height > 4096) continue
+        if (bounds.width > 4096 || bounds.height > 4096) continue
+        // The same policy Android uses: skip what is too small to be a figure, cap the stored width.
+        val plan = sharedPdfReflowImagePlan(bounds.width, bounds.height) ?: continue
 
-        val bitmap = FPDFBitmap_Create(bounds.width, bounds.height, FPDFBitmap_BGRA) ?: continue
+        // Rendered straight at the size that will be stored: a pdfium render already resamples, so
+        // scaling afterwards would only throw away bytes that were about to be discarded anyway.
+        val storageWidth = (bounds.width * minOf(1f, plan.ratio)).roundToInt().coerceAtLeast(1)
+        val storageHeight = (bounds.height * minOf(1f, plan.ratio)).roundToInt().coerceAtLeast(1)
+        val bitmap = FPDFBitmap_Create(storageWidth, storageHeight, FPDFBitmap_BGRA) ?: continue
         try {
-            FPDF_RenderPageBitmap(bitmap, page, bounds.left, bounds.top, bounds.width, bounds.height, 0, 0)
+            FPDF_RenderPageBitmap(bitmap, page, bounds.left, bounds.top, storageWidth, storageHeight, 0, 0)
             val buffer = FPDFBitmap_GetBuffer(bitmap) ?: continue
-            val bytes = ByteArray(bounds.width * bounds.height * 4)
+            val bytes = ByteArray(storageWidth * storageHeight * 4)
             if (bytes.isNotEmpty()) {
                 bytes.usePinned { pinned ->
                     platform.posix.memcpy(pinned.addressOf(0), buffer, bytes.size.toULong())
                 }
             }
-            val jpegBase64 = reflowJpegBase64(bytes, bounds.width, bounds.height) ?: continue
+            val jpegBase64 = reflowJpegBase64(bytes, storageWidth, storageHeight, plan.quality) ?: continue
             images.add(
                 SharedPdfReflowImageElement(
                     base64Data = jpegBase64,
-                    width = bounds.width,
-                    height = bounds.height,
+                    // The page reserves the raster's own size; only the stored bytes are scaled.
+                    width = plan.layoutWidth,
+                    height = plan.layoutHeight,
                     orderY = bounds.top.toFloat(),
                 )
             )
@@ -398,7 +406,7 @@ private fun reflowObjectBounds(
     }
 }
 
-private fun reflowJpegBase64(bgraBytes: ByteArray, width: Int, height: Int): String? {
+private fun reflowJpegBase64(bgraBytes: ByteArray, width: Int, height: Int, quality: Int): String? {
     if (bgraBytes.isEmpty()) return null
     val uBytes = bgraBytes.toUByteArray()
     val data = uBytes.usePinned { pinned ->
@@ -421,7 +429,7 @@ private fun reflowJpegBase64(bgraBytes: ByteArray, width: Int, height: Int): Str
         intent = CGColorRenderingIntent.kCGRenderingIntentDefault,
     ) ?: return null
     val uiImage = UIImage.imageWithCGImage(image) ?: return null
-    val jpegData = UIImageJPEGRepresentation(uiImage, 0.8) ?: return null
+    val jpegData = UIImageJPEGRepresentation(uiImage, quality / 100.0) ?: return null
     val length = jpegData.length.toInt()
     if (length <= 0) return null
     val bytes = ByteArray(length)

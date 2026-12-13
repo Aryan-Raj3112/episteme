@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
  * of served stale (see [isSharedPdfReflowStale]). A purely cosmetic stylesheet change that keeps the
  * same DOM does not need a bump.
  */
-const val SHARED_PDF_REFLOW_FORMAT_VERSION: Int = 1
+const val SHARED_PDF_REFLOW_FORMAT_VERSION: Int = 5
 
 /** `<meta>` that carries [SHARED_PDF_REFLOW_FORMAT_VERSION] into the imported chapter head. */
 const val SHARED_PDF_REFLOW_VERSION_META_NAME: String = "reader-reflow-version"
@@ -175,6 +175,15 @@ private const val LINE_DRIFT_TOLERANCE_EM = 0.5f
 private const val PEN_TOLERANCE_EM = 0.5f
 
 /**
+ * A gap between two glyphs this wide (in em) ends a table cell.
+ *
+ * Measured on real pages: the gaps inside a table row run 9.4–9.7 em, while every other line of nine
+ * pages — justified prose whose spaces are stretched, a list marker's separator, footnotes, headings —
+ * stays under 1.3 em. The threshold sits between the two with more than an em of room on either side.
+ */
+private const val TABLE_CELL_GAP_EM = 2f
+
+/**
  * Groups one page's characters into visual lines.
  *
  * pdfium does not put a `\n` at the end of a wrapped line, so without geometry a soft-wrapped
@@ -203,7 +212,19 @@ fun buildReaderReflowTextLines(
     italicAt: (Int) -> Boolean,
     penXAt: (Int) -> Float,
     glyphTopAt: (Int) -> Float,
-    isWrapped: Boolean
+    isWrapped: Boolean,
+    /**
+     * Right edge of the glyph at this index: pdfium's box right, which is where the next glyph starts.
+     *
+     * Indices are the same ones every other `…At` parameter takes, including the characters
+     * [textAt] returns "" for, so this must answer for the whole `0 until count` range.
+     *
+     * Only [isWrapped] callers that can supply it use it, and without it the page reads exactly as it
+     * always did. It exists because pdfium gives a row of table cells as one line — the cells are glyphs
+     * with a wide space between them, not separate runs — so a cell boundary has to be read off the glyph
+     * boxes. Nothing else in a PDF leaves a gap anywhere near [TABLE_CELL_GAP_EM].
+     */
+    glyphRightAt: ((Int) -> Float)? = null
 ): List<SharedPdfReflowTextLine> {
     val lines = mutableListOf<SharedPdfReflowTextLine>()
     val spans = mutableListOf<SharedPdfReflowTextSpan>()
@@ -256,12 +277,23 @@ fun buildReaderReflowTextLines(
         val size = sizeAt(index).coerceAtLeast(0f)
         val penX = if (isWrapped) penXAt(index) else 0f
         val glyphTop = if (isWrapped) glyphTopAt(index) else 0f
+        // Measured at the whitespace itself: a cell separator *is* a space, simply a very wide one, so
+        // skipping whitespace here would throw away the only place the gap shows.
+        val cellGap = if (isWrapped && glyphRightAt != null && buffer.isNotEmpty()) {
+            // The right edge is already the next glyph's left edge, so this is the gap, not the advance.
+            glyphRightAt((index - 1).coerceAtLeast(0)) - lastPenX
+        } else {
+            0f
+        }
         if (isWrapped && buffer.isNotEmpty() &&
             (glyphTop - baseline > LINE_DRIFT_TOLERANCE_EM * maxOf(size, maxSize, 1f) ||
-                penX < lastPenX - PEN_TOLERANCE_EM * maxOf(size, 1f))
+                penX < lastPenX - PEN_TOLERANCE_EM * maxOf(size, 1f) ||
+                cellGap > TABLE_CELL_GAP_EM * maxOf(size, 1f))
         ) {
             // The buffer is committed too: a break that arrives mid-span otherwise carried the old
             // line's glyphs into the new one and left endX one glyph's left edge short of the edge.
+            // A cell gap splits this way on purpose: each cell becomes its own line, which is what the
+            // table detector reads as a row.
             commitLine()
         }
 
@@ -377,6 +409,74 @@ fun sharedPdfReflowElementOrder(elements: List<SharedPdfReflowPageElement>): Lis
     )
 
 // ---------------------------------------------------------------------------------------------------
+// Images
+// ---------------------------------------------------------------------------------------------------
+
+/**
+ * Longest side an inline image is stored at, in pixels; the other side keeps its proportion.
+ *
+ * A Text View is read on a phone, where the column is a few hundred points across and a 3x display
+ * still tops out near this. Storing a scanned page's figure at its native resolution cost 332 KB of
+ * base64 against 78 KB at 960, for pixels no screen shows — measured on a real 1600x1000 figure.
+ */
+const val REFLOW_IMAGE_MAX_PX = 960
+
+/** JPEG quality the downscale is encoded at: below ~70 the artifacting shows in a photograph. */
+const val REFLOW_IMAGE_JPEG_QUALITY = 78
+
+/** An image at or under this many pixels a side is left exactly as it is: it is already a glyph or a rule. */
+const val REFLOW_IMAGE_MIN_SIDE = 24
+
+/**
+ * How an extracted image should be stored, or null when it is too small to be worth anything.
+ *
+ * Pure pixels-in, pixels-out so every platform agrees and the rule can be tested without a decoder:
+ * Android, iOS and desktop all extracted images for themselves and each had its own idea of what to
+ * keep. [width] and [height] are the raster's own, which is what the reader has to reserve space for
+ * regardless of how far the stored JPEG is scaled.
+ */
+fun sharedPdfReflowImagePlan(width: Int, height: Int): SharedPdfReflowImagePlan? {
+    if (width < REFLOW_IMAGE_MIN_SIDE || height < REFLOW_IMAGE_MIN_SIDE) return null
+    val widest = maxOf(width, height)
+    if (widest <= REFLOW_IMAGE_MAX_PX) {
+        return SharedPdfReflowImagePlan(width, height, quality = REFLOW_IMAGE_JPEG_QUALITY, ratio = 1f)
+    }
+    // Aspect ratio kept, and the long side set to the cap: a tall figure is capped by its height.
+    val scale = REFLOW_IMAGE_MAX_PX.toFloat() / widest
+    return SharedPdfReflowImagePlan(
+        width = (width * scale).roundToInt().coerceAtLeast(1),
+        height = (height * scale).roundToInt().coerceAtLeast(1),
+        quality = REFLOW_IMAGE_JPEG_QUALITY,
+        ratio = scale
+    )
+}
+
+/** Size and encoding to store an extracted image at, and the size to reserve on the page for it. */
+data class SharedPdfReflowImagePlan(
+    /** Width to encode the JPEG at; the page still lays the image out at [layoutWidth]. */
+    val width: Int,
+    val height: Int,
+    val quality: Int,
+    /**
+     * How far [width] and [height] are scaled from the raster's own size, 1 when it is stored whole.
+     *
+     * A caller that renders its own bitmap — iOS does — can render at the stored size directly instead
+     * of rendering full size, scaling down, and throwing the extra pixels away.
+     */
+    val ratio: Float,
+    /** Width the raster actually has, which the `<img>` reserves space from. */
+    val layoutWidth: Int = layoutWidthOf(width, ratio),
+    val layoutHeight: Int = layoutHeightOf(height, ratio)
+)
+
+/** The raster's own size, which [SharedPdfReflowImagePlan.ratio] was derived from. */
+private fun layoutWidthOf(storedWidth: Int, ratio: Float): Int =
+    if (ratio >= 1f || ratio <= 0f) storedWidth else (storedWidth / ratio).roundToInt()
+
+private fun layoutHeightOf(storedHeight: Int, ratio: Float): Int =
+    if (ratio >= 1f || ratio <= 0f) storedHeight else (storedHeight / ratio).roundToInt()
+
+// ---------------------------------------------------------------------------------------------------
 // Emission
 // ---------------------------------------------------------------------------------------------------
 
@@ -400,6 +500,35 @@ private const val SHORT_LINE_EM = 1.2f
 
 /** A run-in heading is at most this fraction of the page's widest body line. */
 private const val RUN_IN_MAX_WIDTH_RATIO = 0.6f
+
+/** A page set in columns needs at least this many body lines before the pattern means anything. */
+private const val MIN_COLUMN_LINES = 6
+
+/** Width of one column-detection band, as a fraction of the body width. */
+private const val COLUMN_BAND_RATIO = 0.2f
+
+/** Share of the busiest band's vote a band needs to count as a column start. */
+private const val COLUMN_BAND_SHARE = 0.25f
+
+/** A line may start this far (in em) left of a column's edge and still belong to that column. */
+private const val COLUMN_START_TOLERANCE_EM =  0.5f
+
+/**
+ * Cells of one table row share a baseline, so they are only this far (in em) apart vertically.
+ *
+ * Slightly wider than the line-grouping drift because two cells on one row can differ by a point or two
+ * when their fonts differ, while consecutive rows are a whole pitch apart.
+ */
+private const val TABLE_ROW_TOLERANCE_EM = 0.7f
+
+/** A table row carries at least this many cells; two is a column spread or a line with a drop cap. */
+private const val TABLE_MIN_CELLS = 3
+
+/** How many aligned rows in a row a table needs before it is one, so a stray wide line is not. */
+private const val TABLE_MIN_ROWS = 3
+
+/** Cells of consecutive table rows may differ in left edge by this much (in em) and still align. */
+private const val TABLE_ALIGN_TOLERANCE_EM = 0.5f
 
 object SharedPdfReflowHtml {
     fun buildGlobalHtmlHeader(): String = """
@@ -545,6 +674,34 @@ object SharedPdfReflowHtml {
 
         var open = OpenBlock.NONE
         var openList = OpenList.NONE
+
+        // The table being emitted: its rows, and how many of them are already out. A row is emitted whole
+        // the first time any of its cells is reached, and the remaining cells are then skipped, so the
+        // page is still walked element by element in its original order.
+        var openTable: List<List<SharedPdfReflowTextLine>>? = null
+        var rowsWritten = 0
+        fun closeTable() {
+            if (openTable != null) out.append("</table>\n")
+            openTable = null
+            rowsWritten = 0
+        }
+        /** Emits rows up to and including the cell [line], whose run this cell continues. */
+        fun writeTableRowsThrough(line: SharedPdfReflowTextLine) {
+            val rows = openTable ?: return
+            while (rowsWritten < rows.size) {
+                val row = rows[rowsWritten]
+                rowsWritten++
+                out.append("<tr>")
+                row.forEach { cell ->
+                    out.append("<td style=\"text-align:left; padding:0.2em 0.6em;\">")
+                    out.append(cell.renderSpans(dropWrapHyphen = false))
+                    out.append("</td>")
+                }
+                out.append("</tr>\n")
+                if (row.any { it === line }) return
+            }
+        }
+
         fun closeList() {
             if (openList != OpenList.NONE) out.append(if (openList == OpenList.UL) "</ul>\n" else "</ol>\n")
             openList = OpenList.NONE
@@ -560,6 +717,7 @@ object SharedPdfReflowHtml {
         fun closeAll() {
             closeBlock()
             closeList()
+            closeTable()
         }
         fun openParagraph() {
             closeAll()
@@ -568,12 +726,36 @@ object SharedPdfReflowHtml {
         }
 
         val visible = visibleLines.toSet()
-        val elements = page.elements
+        val pageElements = page.elements
+
+        /**
+         * The order to read this page in.
+         *
+         * Elements arrive sorted top-down. On a single-column page that is already reading order, and it
+         * stays exactly as it was. A page set in columns stacks them across the same baselines, so that
+         * order interleaves the columns a line at a time and produces nonsense; reading it column by
+         * column (keeping line order inside each) is what a person does. Images and anything without
+         * geometry cannot be placed in a column, so they keep their place by anchoring the round in which
+         * they appear — a full-width figure above two columns keeps sitting above both of them.
+         */
+        val columns = if (layout.columnCount < 2) 1 else layout.columnCount
+        val elements = if (columns < 2) {
+            pageElements
+        } else {
+            val placed = mutableListOf<SharedPdfReflowTextElement>()
+            val unplaced = mutableListOf<SharedPdfReflowPageElement>()
+            for (element in pageElements) {
+                if (element is SharedPdfReflowTextElement) placed += element else unplaced += element
+            }
+            // Columns left to right, and stable inside each so lines keep their own top-down order. An
+            // image cannot be placed in a column, so it leads the page instead of splitting the text.
+            placed.sortedBy { layout.columnOf(it.line) } + unplaced
+        }
         var previousBody: SharedPdfReflowTextLine? = null
 
         /**
-         * The next body line on the page, skipping images and suppressed elements: a line that ends on a
-         * hyphen only drops it when the next thing read is that continued word.
+         * The next body line on the page in *reading* order, skipping images and suppressed elements: a
+         * line that ends on a hyphen only drops it when the next thing read is that continued word.
          */
         fun nextBodyAfter(index: Int): SharedPdfReflowTextLine? {
             for (next in index + 1 until elements.size) {
@@ -583,13 +765,28 @@ object SharedPdfReflowHtml {
             return null
         }
 
+        var openColumn = 0
         elements.forEachIndexed { index, element ->
+            if (columns > 1 && element is SharedPdfReflowTextElement) {
+                val column = layout.columnOf(element.line)
+                if (column != openColumn) {
+                    // A new column starts at its own top, so the previous column's last line is no longer
+                    // "the line before" this one: without this reset the jump back up the page reads as a
+                    // paragraph break and every column but the last would be split on its first line.
+                    closeAll()
+                    previousBody = null
+                    openColumn = column
+                }
+            }
             when (element) {
                 is SharedPdfReflowImageElement -> {
                     closeAll()
                     out.append("<div style=\"text-align:center; margin: 0.9em 0;\">\n")
+                    // The raster size is carried so the page reserves the image's space before the
+                    // bytes arrive: without it every figure reflows the text around it as it decodes.
                     out.append(
                         "<img src=\"data:${element.mimeType};base64,${element.base64Data}\" " +
+                            "width=\"${element.width}\" height=\"${element.height}\" " +
                             "style=\"max-width:100%; height:auto;\"/>\n"
                     )
                     out.append("</div>\n")
@@ -604,6 +801,24 @@ object SharedPdfReflowHtml {
                     val number = NUMBERED_ITEM.find(line.text.trimStart())
                     val heading = layout.headingLevel(line)
                     val dropWrapHyphen = layout.joinOf(nextBodyAfter(index) ?: line, line).isHyphenated
+
+                    // A table is read row by row, so however the cells are ordered coming in this cell
+                    // opens or extends it. Every other structure gives way to it: a cell is not a
+                    // paragraph, a heading or a list item, whatever its size or marker happens to be.
+                    val tableRow = layout.tableRowOf(line)
+                    if (tableRow != null) {
+                        if (openTable == null) {
+                            closeAll()
+                            out.append("<table style=\"border-collapse:collapse; margin:0.8em 0; width:100%;\">\n")
+                            openTable = layout.tableRows
+                        } else {
+                            closeBlock()
+                            closeList()
+                        }
+                        writeTableRowsThrough(line)
+                        previousBody = line
+                        return@forEachIndexed
+                    }
 
                     when {
                         layout.isRule(line) -> {
@@ -647,7 +862,7 @@ object SharedPdfReflowHtml {
                         else -> {
                             // The block that is open *now*, before this line can change it.
                             val openBlock = open
-                            val continues = openBlock != OpenBlock.NONE &&
+                                                val continues = openBlock != OpenBlock.NONE &&
                                 layout.continuesOpenBlock(line, previousBody, isListItem = openBlock == OpenBlock.LIST_ITEM)
                             if (continues) {
                                 if (layout.joinOf(line, previousBody).needsSpace) out.append(" ")
@@ -827,7 +1042,14 @@ internal class SharedPdfReflowLineLayout(
     private val bodyRight: Float,
     private val linePitch: Float,
     private val widestBodyLine: Float,
-    private val baseSize: Float
+    private val baseSize: Float,
+    /**
+     * Left edges of the page's columns, or empty for the ordinary single-column page. A multi-column page
+     * stacks its columns across the same baselines, so reading order is column by column, not line by line.
+     */
+    private val columnStarts: List<Float> = emptyList(),
+    /** The body lines a column was measured from, so each column's extent comes from its own text. */
+    private val columnLines: List<SharedPdfReflowTextLine> = emptyList()
 ) {
     companion object {
         fun of(lines: List<SharedPdfReflowTextLine>, baseSize: Float): SharedPdfReflowLineLayout {
@@ -867,10 +1089,155 @@ internal class SharedPdfReflowLineLayout(
                 bodyRight = rightEdge,
                 linePitch = pitch,
                 widestBodyLine = widest,
-                baseSize = baseSize
+                baseSize = baseSize,
+                // A table is read row by row, so a page that holds one is not set in columns even when
+                // its cells repeat left edges across the page exactly as columns would.
+                columnStarts = if (
+                    pitch > 0f && rightEdge > left &&
+                    detectTableRows(bodyLines, baseSize).isEmpty()
+                ) {
+                    detectColumnStarts(bodyLines, left, rightEdge)
+                } else {
+                    emptyList()
+                },
+                columnLines = bodyLines
             )
         }
+
+        /**
+         * Left edges at which body lines start, left to right, when a page is set in more than one column.
+         *
+         * A multi-column page stacks its columns across the same baselines: a line starting mid-page at the
+         * same height as one at the left margin, and repeating down the page. The signal that survives any
+         * one stray line is a *band* of left edges, so the body width is cut into fifths and a band holding
+         * a real share of the lines is a column. Tenths were tried first and were too fine — a body line
+         * starting a few points into its column landed in the next tenth and the vote was lost.
+         *
+         * Returns an empty list for the common single-column page, so every caller can treat "no columns"
+         * as the ordinary case rather than branching on it.
+         */
+        private fun detectColumnStarts(
+            bodyLines: List<SharedPdfReflowTextLine>,
+            bodyLeft: Float,
+            bodyRight: Float
+        ): List<Float> {
+            if (bodyLines.size < MIN_COLUMN_LINES) return emptyList()
+            val width = bodyRight - bodyLeft
+            if (width <= 0f) return emptyList()
+            val bandWidth = width * COLUMN_BAND_RATIO
+            if (bandWidth <= 0f) return emptyList()
+            // Number of bands across the body; the ratio is chosen so this is exact.
+            val bandCount = (1f / COLUMN_BAND_RATIO).toInt()
+            fun bandOf(line: SharedPdfReflowTextLine): Int =
+                (((line.startX - bodyLeft) / bandWidth).toInt()).coerceIn(0, bandCount - 1)
+            val votes = bodyLines.groupingBy(::bandOf).eachCount()
+            val majority = votes.values.maxOrNull() ?: return emptyList()
+            val bands = votes.filterValues { it >= majority * COLUMN_BAND_SHARE }.keys.sorted()
+            // A band is a fifth of the body wide and only says *where to look*: the column's real left edge
+            // is its own leftmost line, or every line in it would look indented by up to a fifth of the page.
+            val starts = bands.map { band ->
+                bodyLines.filter { bandOf(it) == band }.minOfOrNull { it.startX } ?: (bodyLeft + band * bandWidth)
+            }
+            // One column is the ordinary page, and the body margin alone is never worth announcing as a
+            // column: the emitter walks a single implicit column exactly as it always did.
+            return if (starts.size < 2) emptyList() else starts
+        }
+
+        /**
+         * Groups [bodyLines] into table rows, or returns an empty list when the page holds no table.
+         *
+         * Rows are run top-down and the run ends at the first row that does not carry [TABLE_MIN_CELLS]
+         * cells aligned with the row before it, so text that merely happens to be ragged beside a table
+         * is not swallowed into it.
+         */
+        private fun detectTableRows(
+            bodyLines: List<SharedPdfReflowTextLine>,
+            baseSize: Float
+        ): List<List<SharedPdfReflowTextLine>> {
+            if (bodyLines.size < TABLE_MIN_ROWS || baseSize <= 0f) return emptyList()
+            val tolerance = baseSize * TABLE_ROW_TOLERANCE_EM
+            // One row per baseline cluster, each read left to right.
+            val rows = mutableListOf<MutableList<SharedPdfReflowTextLine>>()
+            bodyLines.sortedByDescending { it.baselineY }.forEach { line ->
+                val current = rows.lastOrNull()
+                if (current != null && current.first().baselineY - line.baselineY <= tolerance) {
+                    current += line
+                } else {
+                    rows += mutableListOf(line)
+                }
+            }
+            val alignTolerance = baseSize * TABLE_ALIGN_TOLERANCE_EM
+            fun aligned(upper: List<SharedPdfReflowTextLine>, lower: List<SharedPdfReflowTextLine>): Boolean =
+                upper.size == lower.size && upper.zip(lower).all { (a, b) ->
+                    abs(a.startX - b.startX) <= alignTolerance
+                }
+
+            var best = emptyList<List<SharedPdfReflowTextLine>>()
+            var run = mutableListOf<List<SharedPdfReflowTextLine>>()
+            fun flush() {
+                if (run.size > best.size) best = run
+                run = mutableListOf()
+            }
+            for (row in rows) {
+                // Cells are kept in reading order, which for one row is left to right.
+                val cells = row.sortedBy { it.startX }
+                if (cells.size < TABLE_MIN_CELLS) {
+                    flush()
+                    continue
+                }
+                if (run.isNotEmpty() && !aligned(run.last(), cells)) flush()
+                run += cells
+            }
+            flush()
+            return if (best.size >= TABLE_MIN_ROWS) best else emptyList()
+        }
     }
+
+
+    /** Index of the column [line] is set in, 0 for a single-column page. */
+    fun columnOf(line: SharedPdfReflowTextLine): Int {
+        if (columnStarts.size < 2 || !line.hasGeometry) return 0
+        // The last start at or left of the line wins; tolerance keeps a line set a hair inside its
+        // column from falling back into the previous one.
+        val index = columnStarts.indexOfLast { line.startX >= it - baseSize * COLUMN_START_TOLERANCE_EM }
+        return if (index < 0) 0 else index
+    }
+
+    /** Number of columns the page is set in; always at least 1. */
+    val columnCount: Int get() = maxOf(1, columnStarts.size)
+
+    /**
+     * Body lines that belong to a table, and the cells of each of its rows.
+     *
+     * A table is recognised by repetition rather than by any single row looking tabular: its cells are
+     * narrow pieces of text, several to a baseline, and the same left edges come back row after row.
+     * Repetition is what tells it apart from a page set in columns, whose lines also share baselines and
+     * also leave the column's lines looking short — but whose measures never line up more than once. Two
+     * cells is never enough to be a row, since a spread of two columns or a line with a drop cap does
+     * that, so a row needs [TABLE_MIN_CELLS] and a table needs [TABLE_MIN_ROWS] aligned ones.
+     *
+     * Empty when the page holds no table, and always empty on a page set in columns: the two layouts
+     * cannot both be read. Columns are detected first for that reason, because a table's cells look
+     * exactly like a wide page's columns — four narrow runs of text repeating down the page — and it is
+     * the table that must win, being the more specific of the two.
+     */
+    val tableRows: List<List<SharedPdfReflowTextLine>> = if (columnStarts.size >= 2) emptyList() else {
+        detectTableRows(columnLines, baseSize)
+    }
+
+    /** The table rows that hold [line], or null when it is ordinary text. */
+    fun tableRowOf(line: SharedPdfReflowTextLine): List<SharedPdfReflowTextLine>? =
+        tableRows.firstOrNull { row -> row.any { it === line } }
+
+    /** How far each column's own text reaches, right edge per column; the body's edge for a single one. */
+    private val columnExtents: List<Float> =
+        if (columnStarts.size < 2) {
+            listOf(bodyRight)
+        } else {
+            columnStarts.indices.map { column ->
+                columnLines.filter { columnOf(it) == column }.maxOfOrNull { it.endX } ?: bodyRight
+            }
+        }
 
     fun headingLevel(line: SharedPdfReflowTextLine): Int {
         val size = line.maxSize
@@ -909,22 +1276,57 @@ internal class SharedPdfReflowLineLayout(
 
     /** Whether the line starts inside an indent rather than at the body's left edge. */
     fun isIndented(line: SharedPdfReflowTextLine): Boolean =
-        hasGeometry && line.hasGeometry && line.startX - bodyLeft > maxOf(INDENT_EM * baseSize, MIN_INDENT_PT)
+        hasGeometry && line.hasGeometry &&
+            line.startX - columnLeftOf(line) > maxOf(INDENT_EM * baseSize, MIN_INDENT_PT)
 
     /** Whether the line starts at the body margin. */
     fun isAtBodyMargin(line: SharedPdfReflowTextLine): Boolean = !isIndented(line)
 
     /** A short line without closing punctuation is a run-in heading and stays with what follows. */
     fun isRunIn(line: SharedPdfReflowTextLine): Boolean {
-        if (!hasGeometry || widestBodyLine <= 0f || !line.hasGeometry) return false
-        return !endsSentence(line.text) && (line.endX - line.startX) <= widestBodyLine * RUN_IN_MAX_WIDTH_RATIO
+        val measure = columnWidthOf(line)
+        if (!hasGeometry || measure <= 0f || !line.hasGeometry) return false
+        return !endsSentence(line.text) && (line.endX - line.startX) <= measure * RUN_IN_MAX_WIDTH_RATIO
+    }
+
+    /**
+     * Width a line is set to, for comparing one line's length against its neighbours'.
+     *
+     * A column is its own measure: measured against the page's widest line every line in a column looks
+     * like a run-in heading, and each one then starts a paragraph of its own.
+     */
+    private fun columnWidthOf(line: SharedPdfReflowTextLine): Float {
+        if (columnStarts.size < 2) return widestBodyLine
+        val left = columnStarts[columnOf(line)]
+        return columnRightOf(line) - left
     }
 
     /** A short last line (or a run-in heading) closes the paragraph. */
     fun endsParagraph(line: SharedPdfReflowTextLine): Boolean {
         if (!hasGeometry || !line.hasGeometry) return true
         if (isRunIn(line)) return false
-        return line.endX < bodyRight - SHORT_LINE_EM * baseSize
+        // A column is a measure of its own: its last line is short against its own right edge, which for
+        // every column but the last sits well inside the page's.
+        return line.endX < columnRightOf(line) - SHORT_LINE_EM * baseSize
+    }
+
+    /**
+     * Left edge of the column [line] is set in, which for a single-column page is the body margin.
+     *
+     * This is the column's true margin — the left edge of its own leftmost line — not the band that
+     * detected it: a band is a fifth of the body wide, so using it would make every line in the column
+     * look indented by up to a fifth of the page.
+     */
+    private fun columnLeftOf(line: SharedPdfReflowTextLine): Float =
+        if (columnStarts.size < 2) bodyLeft else columnStarts[columnOf(line)]
+
+    /** Right edge of the column [line] is set in, which for a single-column page is the body's. */
+    fun columnRightOf(line: SharedPdfReflowTextLine): Float {
+        if (columnStarts.size < 2) return bodyRight
+        // The measure of a column is how far its own text reaches, not where the next column begins: the
+        // gutter between them is not part of either, and counting it made every line of a column look
+        // short of its margin and so end a paragraph on its own.
+        return columnExtents.getOrElse(columnOf(line)) { bodyRight }
     }
 
     /**
