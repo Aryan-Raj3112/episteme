@@ -739,10 +739,30 @@ class PdfReaderCoreLogicTest {
         assertNull(findWordBoundaries(textPage, initialCharIndex = 5, pageCharCount = textPage.source.length))
     }
 
-    private class FakeReaderTextPage(val source: String) : ReaderTextPage {
+    @Test
+    fun `findWordBoundaries reads unicode only when text slices are unavailable`() = runTest {
+        val textPage = FakeReaderTextPage("Start A1b2 end")
+        findWordBoundaries(textPage, initialCharIndex = 8, pageCharCount = textPage.source.length)
+        assertEquals(0, textPage.unicodeReads)
+
+        val sliceLessPage = FakeReaderTextPage("Start A1b2 end", supportsTextSlices = false)
+        assertEquals(
+            6 to 10,
+            findWordBoundaries(sliceLessPage, initialCharIndex = 8, pageCharCount = sliceLessPage.source.length)
+        )
+        assertTrue(sliceLessPage.unicodeReads > 0)
+    }
+
+    private class FakeReaderTextPage(
+        val source: String,
+        private val supportsTextSlices: Boolean = true
+    ) : ReaderTextPage {
+        var unicodeReads = 0
+
         override suspend fun textPageCountChars(): Int = source.length
         override suspend fun textPageGetText(startIndex: Int, count: Int): String? =
-            source.substring(startIndex, (startIndex + count).coerceAtMost(source.length))
+            if (!supportsTextSlices) null
+            else source.substring(startIndex, (startIndex + count).coerceAtMost(source.length))
 
         override suspend fun textPageGetRectsForRanges(ranges: IntArray): List<ReaderTextRect>? = null
         override suspend fun textPageGetCharIndexAtPos(
@@ -753,7 +773,11 @@ class PdfReaderCoreLogicTest {
         ): Int = -1
 
         override suspend fun textPageGetCharBox(index: Int): RectF? = null
-        override suspend fun textPageGetUnicode(index: Int): Int = source[index].code
+        override suspend fun textPageGetUnicode(index: Int): Int {
+            unicodeReads++
+            return source[index].code
+        }
+
         override suspend fun loadWebLink(): ReaderWebLinks? = null
         override fun close() = Unit
     }

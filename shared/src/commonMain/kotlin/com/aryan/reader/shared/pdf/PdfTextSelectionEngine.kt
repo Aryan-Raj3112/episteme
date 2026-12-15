@@ -195,6 +195,58 @@ object PdfTextSelectionEngine {
     }
 
     /**
+     * Resolves the word around [initialCharIndex] from wider text slices instead of
+     * one engine call per character. [fetchText] must return exactly [count] UTF-16
+     * code units for `[startIndex, startIndex + count)`, or `null` when the platform
+     * cannot serve the slice; callers then fall back to [wordBoundariesSuspending].
+     *
+     * A word touching the edge of the first window expands that side until the real
+     * boundary or the page edge is reached.
+     */
+    suspend fun wordBoundariesFromTextWindows(
+        pageCharCount: Int,
+        initialCharIndex: Int,
+        windowSize: Int = 64,
+        fetchText: suspend (startIndex: Int, count: Int) -> String?
+    ): PdfTextSelectionRange? {
+        if (initialCharIndex !in 0 until pageCharCount || windowSize <= 0) return null
+
+        val maxWindowStart = (pageCharCount - windowSize).coerceAtLeast(0)
+        var windowStart = (initialCharIndex - windowSize / 2).coerceIn(0, maxWindowStart)
+        var windowEnd = (windowStart + windowSize).coerceAtMost(pageCharCount)
+
+        while (windowStart < windowEnd) {
+            val count = windowEnd - windowStart
+            val text = fetchText(windowStart, count) ?: return null
+            if (text.length != count) return null
+
+            val relative = initialCharIndex - windowStart
+            if (relative !in text.indices) return null
+            if (!text[relative].isLetterOrDigit()) return null
+
+            var start = relative
+            while (start > 0 && text[start - 1].isLetterOrDigit()) start--
+            var end = relative
+            while (end < text.length && text[end].isLetterOrDigit()) end++
+
+            val touchesLeft = start == 0 && windowStart > 0
+            val touchesRight = end == text.length && windowEnd < pageCharCount
+            if (!touchesLeft && !touchesRight) {
+                return PdfTextSelectionRange(windowStart + start, windowStart + end)
+            }
+
+            val nextStart = if (touchesLeft) (windowStart - windowSize).coerceAtLeast(0) else windowStart
+            val nextEnd = if (touchesRight) (windowEnd + windowSize).coerceAtMost(pageCharCount) else windowEnd
+            if (nextStart == windowStart && nextEnd == windowEnd) {
+                return PdfTextSelectionRange(windowStart + start, windowStart + end)
+            }
+            windowStart = nextStart
+            windowEnd = nextEnd
+        }
+        return null
+    }
+
+    /**
      * Replicates the swap-when-crossed handle drag logic in
      * `PdfPageComposable.kt`. The returned [PdfSelectionHandleUpdate] always
      * points at the handle the user is now effectively dragging, which may

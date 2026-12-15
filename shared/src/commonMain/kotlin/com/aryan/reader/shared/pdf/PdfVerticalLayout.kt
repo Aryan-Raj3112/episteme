@@ -49,6 +49,14 @@ fun pdfVerticalPageGapDp(
 fun isPdfVerticalSinglePageCentered(displayPageCount: Int): Boolean =
     displayPageCount == 1
 
+/**
+ * Whether the cached per-page aspect ratios need a background refinement pass.
+ * A cached list with the document's page count is already the refined result, so
+ * re-opening every page to verify it only contends with the reader's PDFium work.
+ */
+fun shouldRefinePdfPageAspectRatios(cachedRatios: List<Float>?, pageCount: Int): Boolean =
+    pageCount > 0 && (cachedRatios == null || cachedRatios.size != pageCount)
+
 data class PdfVerticalPagePlacement(
     val pageIndex: Int,
     val topPx: Int,

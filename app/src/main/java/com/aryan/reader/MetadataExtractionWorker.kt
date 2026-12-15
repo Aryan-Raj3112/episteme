@@ -628,7 +628,7 @@ class MetadataExtractionWorker(
     private suspend fun parsePdfTextMetadata(uri: android.net.Uri): TextMetadata {
         return try {
             openFileDescriptor(uri)?.use { pfd ->
-                PdfiumEngineProvider.withPdfium {
+                PdfiumEngineProvider.withPdfiumBackground {
                     PdfiumCoreProvider.core.newDocument(pfd).use { pdfDocument ->
                         val meta = pdfDocument.getDocumentMeta()
                         TextMetadata(title = meta.title, author = meta.author)

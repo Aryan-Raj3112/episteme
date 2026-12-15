@@ -7205,7 +7205,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             if (type == FileType.PDF) {
                 try {
                     appContext.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                        PdfiumEngineProvider.withPdfium {
+                        PdfiumEngineProvider.withPdfiumBackground {
                             PdfiumCoreProvider.core.newDocument(pfd).use { pdfDocument ->
                                 val meta = pdfDocument.getDocumentMeta()
 

@@ -341,6 +341,7 @@ import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockSticky
 import com.aryan.reader.shared.pdf.launchSharedPdfDockGlide
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelWidth
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelHeight
+import com.aryan.reader.shared.pdf.shouldRefinePdfPageAspectRatios
 import com.aryan.reader.shared.pdf.resolveSharedPdfBarDropX
 import com.aryan.reader.shared.pdf.resolveSharedPdfDockSnapLocation
 import com.aryan.reader.shared.pdf.resolveSharedPdfSideWheelClearOfBarBand
@@ -3940,10 +3941,11 @@ private fun PdfViewerScreenContent(
 
                 if (pagesCount > 0) {
                     val cachedRatios = pdfTextRepository.getPageRatios(currentBookId!!)
+                    val validCachedRatios = cachedRatios?.takeIf { it.size == pagesCount }
 
-                    val ratios = if (cachedRatios != null && cachedRatios.size == pagesCount) {
-                        Timber.i("Loaded ${cachedRatios.size} page ratios from cache.")
-                        cachedRatios
+                    val ratios = if (validCachedRatios != null) {
+                        Timber.i("Loaded ${validCachedRatios.size} page ratios from cache.")
+                        validCachedRatios
                     } else {
                         val computedRatios = ArrayList<Float>(pagesCount)
                         doc.openPage(0)?.use { page ->
@@ -3983,37 +3985,40 @@ private fun PdfViewerScreenContent(
                         isPasswordError = false
                     }
 
-                    launch(Dispatchers.IO) {
-                        val refinedRatios = ArrayList<Float>(pageAspectRatios)
-                        var hasChanges = false
+                    if (shouldRefinePdfPageAspectRatios(cachedRatios, pagesCount)) {
+                        launch(Dispatchers.IO) {
+                            val refinedRatios = ArrayList<Float>(ratios)
+                            var hasChanges = false
 
-                        for (i in 1 until pagesCount) {
-                            if (!isActive) break
-                            try {
-                                doc.openPage(i)?.use { page ->
-                                    val width = page.getPageWidthPoint()
-                                    val height = page.getPageHeightPoint()
-                                    val ratio = if (height > 0) width.toFloat() / height.toFloat()
-                                    else 1.0f
+                            for (i in 1 until pagesCount) {
+                                if (!isActive) break
+                                PdfiumEngineProvider.awaitBackgroundPdfiumTurn()
+                                val ratio = try {
+                                    doc.getPageAspectRatio(i)
+                                } catch (e: Exception) {
+                                    if (e is CancellationException) throw e
+                                    Timber.w(e, "Failed to calculate ratio for page $i")
+                                    null
+                                } ?: continue
 
-                                    if (refinedRatios[i] != ratio) {
-                                        refinedRatios[i] = ratio
-                                        hasChanges = true
+                                if (refinedRatios[i] != ratio) {
+                                    refinedRatios[i] = ratio
+                                    hasChanges = true
+                                }
+                            }
+
+                            // Publish document geometry once. Incremental replacements alter the
+                            // height of every following page and move content under an active scroll.
+                            if (isActive) {
+                                if (hasChanges) {
+                                    withContext(Dispatchers.Main) {
+                                        pageAspectRatios = ArrayList(refinedRatios)
                                     }
                                 }
-
-                            } catch (e: Exception) {
-                                Timber.w(e, "Failed to calculate ratio for page $i")
+                                // Persist even when every page matched page 0 so the next open
+                                // can skip reopening the whole document.
+                                pdfTextRepository.savePageRatios(currentBookId!!, refinedRatios)
                             }
-                        }
-
-                        // Publish document geometry once. Incremental replacements alter the
-                        // height of every following page and move content under an active scroll.
-                        if (hasChanges && isActive) {
-                            withContext(Dispatchers.Main) {
-                                pageAspectRatios = ArrayList(refinedRatios)
-                            }
-                            pdfTextRepository.savePageRatios(currentBookId!!, refinedRatios)
                         }
                     }
                 } else {
@@ -4258,6 +4263,7 @@ private fun PdfViewerScreenContent(
 
                     for (pageIndex in pagesToIndex) {
                         if (!isActive) break
+                        PdfiumEngineProvider.awaitBackgroundPdfiumTurn()
 
                         try {
                             pdfTextRepository.indexPage(
@@ -4266,6 +4272,7 @@ private fun PdfViewerScreenContent(
                                 pageIndex = pageIndex,
                                 onOcrModelDownloading = { isOcrModelDownloading = true })
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Indexer: Failed on page $pageIndex")
                         }
 
@@ -4288,6 +4295,7 @@ private fun PdfViewerScreenContent(
 
                     for (pageIndex in pagesToIndex) {
                         if (!isActive) break
+                        PdfiumEngineProvider.awaitBackgroundPdfiumTurn()
 
                         try {
                             pdfTextRepository.indexReaderPage(
@@ -4297,6 +4305,7 @@ private fun PdfViewerScreenContent(
                                 onOcrModelDownloading = { isOcrModelDownloading = true }
                             )
                         } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                             Timber.e(e, "Indexer: Failed on page $pageIndex")
                         }
 
