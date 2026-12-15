@@ -330,6 +330,7 @@ import com.aryan.reader.shared.pdf.PdfReverseColorMode
 import com.aryan.reader.shared.pdf.PdfNavigationReason
 import com.aryan.reader.shared.pdf.RealisticPdfPageTurnAnimationSpec
 import com.aryan.reader.shared.pdf.pdfPaginatedPagePaperColor
+import com.aryan.reader.shared.pdf.pdfPaginatedViewerBackgroundColor
 import com.aryan.reader.shared.pdf.shouldPlayRealisticPdfPageTurn
 import com.aryan.reader.shared.pdf.PDF_MAX_ZOOM_SCALE
 import com.aryan.reader.shared.pdf.pdfDoubleTapTargetScale
@@ -7879,7 +7880,16 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                             )
                         }
 
-                        Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                                // The backdrop lives on the pager container, not inside the
+                                // page: realistic turns shrink each page to its fitted sheet,
+                                // so a page-owned background would leave this area to the
+                                // app theme instead of the PDF reader theme.
+                                .background(pdfPaginatedViewerBackgroundColor(activeTheme))
+                        ) {
                             // Draw-phase state: the curl's fold corner Y. Held as a
                             // state object and passed to pages as a provider so the
                             // per-event writes below NEVER recompose the pager pages —

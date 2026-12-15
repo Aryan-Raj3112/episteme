@@ -7,6 +7,7 @@ package com.aryan.reader.pdf
 import com.aryan.reader.shared.ReaderTheme
 import com.aryan.reader.shared.pdf.PDF_MAX_ZOOM_SCALE
 import com.aryan.reader.shared.pdf.pdfDoubleTapTargetScale
+import com.aryan.reader.shared.pdf.pdfPaginatedViewerBackgroundColor
 import com.aryan.reader.shared.pdf.pdfZoomRenderScale
 
 import android.graphics.Bitmap
@@ -578,12 +579,10 @@ internal fun PdfPageComposable(
     }
 
     val backgroundColor = remember(activeTheme, isVerticalScroll) {
-        if (activeTheme.id == "no_theme" || activeTheme.id == "system") {
-            if (isVerticalScroll) Color.White else Color.Black
-        } else if (activeTheme.id == "reverse") {
-            if (isVerticalScroll) Color.Black else Color.White
+        if (isVerticalScroll) {
+            resolvePdfVerticalPageBackgroundColor(activeTheme)
         } else {
-            activeTheme.backgroundColor
+            pdfPaginatedViewerBackgroundColor(activeTheme)
         }
     }
     val textureBitmap = remember(activeTheme.textureId) {

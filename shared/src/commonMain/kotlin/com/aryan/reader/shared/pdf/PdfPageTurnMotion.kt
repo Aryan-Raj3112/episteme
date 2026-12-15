@@ -54,3 +54,16 @@ fun pdfPaginatedPagePaperColor(theme: ReaderTheme): Color = when (theme.id) {
     "reverse" -> Color.Black
     else -> theme.backgroundColor.takeIf { it.isSpecified } ?: Color.White
 }
+
+/**
+ * Color of the viewer area outside the PDF page in pagination mode.
+ *
+ * Unlike [pdfPaginatedPagePaperColor] (the page sheet itself), the backdrop keeps the
+ * Android pagination contrast: reversed pages sit on white, and unthemed pages sit on
+ * black. Every other theme fills the backdrop with its own background color.
+ */
+fun pdfPaginatedViewerBackgroundColor(theme: ReaderTheme): Color = when (theme.id) {
+    "no_theme", "system" -> Color.Black
+    "reverse" -> Color.White
+    else -> theme.backgroundColor.takeIf { it.isSpecified } ?: Color.White
+}

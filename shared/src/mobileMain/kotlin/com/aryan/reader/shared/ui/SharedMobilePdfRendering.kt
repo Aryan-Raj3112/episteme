@@ -185,6 +185,7 @@ import com.aryan.reader.shared.pdf.PdfPageBounds
 import com.aryan.reader.shared.pdf.PdfPagePoint
 import com.aryan.reader.shared.pdf.RealisticPdfPageTurnAnimationSpec
 import com.aryan.reader.shared.pdf.pdfPaginatedPagePaperColor
+import com.aryan.reader.shared.pdf.pdfPaginatedViewerBackgroundColor
 import com.aryan.reader.shared.pdf.shouldPlayRealisticPdfPageTurn
 import com.aryan.reader.shared.pdf.pdfPagerTurnStackOrder
 import com.aryan.reader.shared.pdf.sharedPdfSnapHighlighterPoint
@@ -274,9 +275,10 @@ internal fun sharedMobilePdfThumbnailBlendMode(theme: ReaderTheme): BlendMode {
 
 @Composable
 internal fun sharedMobilePdfViewerBackground(theme: ReaderTheme, displayMode: PdfDisplayMode): Color {
+    if (displayMode == PdfDisplayMode.PAGINATION) return pdfPaginatedViewerBackgroundColor(theme)
     return when (theme.id) {
-        "no_theme", "system" -> if (displayMode == PdfDisplayMode.VERTICAL_SCROLL) MaterialTheme.colorScheme.surfaceContainer else Color.Black
-        "reverse" -> if (displayMode == PdfDisplayMode.VERTICAL_SCROLL) Color.Black else Color.White
+        "no_theme", "system" -> MaterialTheme.colorScheme.surfaceContainer
+        "reverse" -> Color.Black
         else -> theme.backgroundColor.takeIf { it.isSpecified } ?: Color.White
     }
 }
