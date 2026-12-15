@@ -39,6 +39,24 @@ class LocalTtsInterruptionPolicyTest {
     }
 
     @Test
+    fun overlappingInterruptionsKeepTheResumeIntentOfTheFirst() {
+        val began = LocalTtsInterruptionState().reduce(
+            LocalTtsInterruptionEvent.Began(playbackWasActive = true)
+        )
+        // The first loss already paused playback, so a second overlapping loss reports inactive.
+        val overlapping = began.state.reduce(
+            LocalTtsInterruptionEvent.Began(playbackWasActive = false)
+        )
+        assertEquals(LocalTtsInterruptionAction.NONE, overlapping.action)
+
+        val ended = overlapping.state.reduce(
+            LocalTtsInterruptionEvent.Ended(systemAllowsResume = true)
+        )
+        assertEquals(LocalTtsInterruptionAction.RESUME, ended.action)
+        assertEquals(LocalTtsInterruptionState(), ended.state)
+    }
+
+    @Test
     fun noisyOutputPausesWithoutLeavingAnAutomaticResumeIntent() {
         val transition = LocalTtsInterruptionState(resumeWhenInterruptionEnds = true).reduce(
             LocalTtsInterruptionEvent.OutputBecameNoisy(playbackWasActive = true)

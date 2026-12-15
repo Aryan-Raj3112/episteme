@@ -558,6 +558,12 @@ internal sealed class TtsHighlightData {
     data class Ocr(val text: String) : TtsHighlightData()
 }
 
+/** The PDF page after [lastPlayedPage], or null when the document has ended. */
+internal fun resolveNextPdfTtsPage(lastPlayedPage: Int, totalPages: Int): Int? {
+    if (totalPages <= 0) return null
+    return (lastPlayedPage + 1).takeIf { it in 0 until totalPages }
+}
+
 internal fun preprocessTextForTts(rawText: String): ProcessedText {
     return PdfTextProcessing.preprocessForTts(rawText)
 }

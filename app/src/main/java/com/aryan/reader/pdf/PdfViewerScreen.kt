@@ -400,7 +400,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -449,9 +452,10 @@ fun PdfViewerScreen(
 ) {
     val isSplitPane = pane != null
     // A split pane may remain composed while another pane owns process-global
-    // resources, or while the reader route is backgrounded. Keep the legacy
-    // full-screen defaults intact, but make ownership explicit for panes.
-    val ownsPaneGlobals = !isSplitPane || (isPaneFocused && isPaneAppActive)
+    // resources, or while the reader route is backgrounded. Backgrounding the
+    // app must not drop the focused pane's ownership of the active TTS session:
+    // read-aloud has to keep chaining pages while the phone is locked.
+    val ownsPaneGlobals = !isSplitPane || isPaneFocused
     LaunchedEffect(isSplitPane, isPaneFocused, isPaneAppActive, ownsPaneGlobals) {
         pdfSplitZoomDiag(
             "screen.ownership isSplitPane=$isSplitPane focused=$isPaneFocused " +
@@ -1400,14 +1404,25 @@ private fun PdfViewerScreenContent(
     var aiDefinitionResult by remember { mutableStateOf<AiDefinitionResult?>(null) }
     var isAiDefinitionLoading by remember { mutableStateOf(false) }
 
-    var isAutoPagingForTts by remember { mutableStateOf(false) }
+    val isAutoPagingForTtsState = remember { mutableStateOf(false) }
+    var isAutoPagingForTts by isAutoPagingForTtsState
+    val ttsAutoScrollTargetState = remember { mutableStateOf<Int?>(null) }
+    var ttsAutoScrollTarget by ttsAutoScrollTargetState
     var showAllTextHighlights by remember { mutableStateOf(false) }
     var isHighlightingLoading by remember { mutableStateOf(false) }
 
-    var ttsPageData by remember { mutableStateOf<TtsPageData?>(null) }
+    val ttsPageDataState = remember { mutableStateOf<TtsPageData?>(null) }
+    var ttsPageData by ttsPageDataState
     var ttsDisplayPageIndex by remember { mutableStateOf<Int?>(null) }
     var ttsHighlightData by remember { mutableStateOf<TtsHighlightData?>(null) }
     var isLoadingDocument by remember { mutableStateOf(true) }
+    // TTS page chaining and text extraction must outlive the Activity lifecycle: while the phone
+    // is locked the composition stays alive but Compose's frame clock is paused and lifecycle-
+    // bound collectors stop, which used to leave read-aloud stopped at every page boundary.
+    val ttsSessionScope = remember { CoroutineScope(Dispatchers.Main.immediate + SupervisorJob()) }
+    DisposableEffect(ttsSessionScope) {
+        onDispose { ttsSessionScope.cancel() }
+    }
 
     var selectionClearTrigger by remember { mutableLongStateOf(0L) }
     var resetZoomTrigger by remember { mutableLongStateOf(0L) }
@@ -3310,11 +3325,15 @@ private fun PdfViewerScreenContent(
             return
         }
 
+        if (!continueSession) {
+            isAutoPagingForTtsState.value = false
+            ttsAutoScrollTargetState.value = null
+        }
         Timber.d("TTS button clicked: Starting TTS for current page/selection")
         if (pdfDocument == null || totalPages == 0) {
             return
         }
-        coroutineScope.launch {
+        ttsSessionScope.launch {
             val token = viewModel.getAuthToken()
             // Live read: startTts can be reached through long-lived remembered callbacks
             // whose captured snapshot predates the document load.
@@ -3441,11 +3460,6 @@ private fun PdfViewerScreenContent(
                     playbackSource = "READER",
                     authToken = token
                 )
-
-                if (isAutoPagingForTts) {
-                    delay(500)
-                    isAutoPagingForTts = false
-                }
             } else {
                 val finalError = when {
                     ocrAttempted -> context.getString(R.string.error_no_text_on_page_after_ocr)
@@ -3455,21 +3469,22 @@ private fun PdfViewerScreenContent(
                 val nextPage = pageToRead + 1
                 if (nextPage < totalPages) {
                     Timber.i("TTS found no text on page $pageToRead. Skipping to $nextPage.")
-                    isAutoPagingForTts = true
                     val nextDisplayPage = pdfPageToDisplayPage(nextPage)
-                    if (displayMode == DisplayMode.PAGINATION) {
-                        nextDisplayPage?.let { coroutineScope.launch { pagerState.animateScrollToPage(it) } }
-                    } else {
-                        if (nextDisplayPage != null) {
-                            startTts(pageToReadOverride = nextDisplayPage, continueSession = true)
-                        } else {
-                            ttsController.stop()
-                            isAutoPagingForTts = false
+                    if (nextDisplayPage != null) {
+                        if (displayMode == DisplayMode.PAGINATION) {
+                            isAutoPagingForTtsState.value = true
+                            ttsAutoScrollTargetState.value = nextDisplayPage
                         }
+                        startTts(pageToReadOverride = nextDisplayPage, continueSession = true)
+                    } else {
+                        ttsController.stop()
+                        isAutoPagingForTtsState.value = false
+                        ttsAutoScrollTargetState.value = null
                     }
                 } else {
                     ttsController.stop()
-                    isAutoPagingForTts = false
+                    isAutoPagingForTtsState.value = false
+                    ttsAutoScrollTargetState.value = null
                     Timber.w("TTS start failed (reached end of document): $finalError")
                 }
             }
@@ -3521,40 +3536,91 @@ private fun PdfViewerScreenContent(
         }
     }
 
-    LaunchedEffect(ttsState.sessionFinished, isTtsPlaybackForThisPane, isPaneFocused) {
-        if (
-            isSplitPane && (!isPaneFocused || !isTtsPlaybackForThisPane)
-        ) return@LaunchedEffect
-        if (ttsState.sessionFinished && ttsState.playbackSource == "READER" && isTtsPlaybackForThisPane) {
-            val lastPlayedPage = ttsPageData?.pageIndex ?: (currentPage - 1)
-            val nextPage = lastPlayedPage + 1
-            if (nextPage < totalPages) {
-                when (displayMode) {
-                    DisplayMode.PAGINATION -> {
-                        Timber.d("TTS auto-paging to next page: ${nextPage + 1}")
-                        isAutoPagingForTts = true
-                        val nextDisplayPage = pdfPageToDisplayPage(nextPage)
-                        if (nextDisplayPage != null) {
-                            coroutineScope.launch { pagerState.animateScrollToPage(nextDisplayPage) }
-                        } else {
-                            ttsController.stop()
-                            isAutoPagingForTts = false
-                        }
-                    }
+    val latestStartNextPageTts = rememberUpdatedState<(Int) -> Unit>({ displayPage ->
+        startTts(pageToReadOverride = displayPage, continueSession = true)
+    })
+    val latestPdfPageToDisplayPage = rememberUpdatedState<(Int) -> Int?>({ pdfPage ->
+        pdfPageToDisplayPage(pdfPage)
+    })
+    val latestDisplayPageToPdfPage = rememberUpdatedState<(Int) -> Int?>({ displayPage ->
+        displayPageToPdfPage(displayPage)
+    })
+    val latestTtsPlaybackForThisPane = rememberUpdatedState(isTtsPlaybackForThisPane)
+    val latestTtsSplitPane = rememberUpdatedState(isSplitPane)
+    val latestTtsPaneFocused = rememberUpdatedState(isPaneFocused)
+    val latestTtsTotalPages = rememberUpdatedState(totalPages)
+    val latestTtsBookId = rememberUpdatedState(bookId)
+    val latestTtsCurrentPage = rememberUpdatedState(currentPage)
+    val latestTtsDisplayMode = rememberUpdatedState(displayMode)
 
-                    DisplayMode.VERTICAL_SCROLL -> {
-                        Timber.d("TTS auto-starting on next page (no scroll): ${nextPage + 1}")
-                        val nextDisplayPage = pdfPageToDisplayPage(nextPage)
-                        if (nextDisplayPage != null) {
-                            startTts(pageToReadOverride = nextDisplayPage, continueSession = true)
-                        } else {
-                            ttsController.stop()
-                            isAutoPagingForTts = false
-                        }
-                    }
+    // Page chaining is collected off the Compose lifecycle: the TTS session must keep advancing
+    // pages while the activity is stopped (phone locked/app in background), when the lifecycle-
+    // aware ttsState collection and frame-driven LaunchedEffects are paused.
+    DisposableEffect(ttsController) {
+        var handledCompletionCount = ttsController.ttsState.value.completionCount
+        val job = ttsSessionScope.launch {
+            ttsController.ttsState.collect { state ->
+                val completionCount = state.completionCount
+                if (completionCount < handledCompletionCount) handledCompletionCount = completionCount
+                if (completionCount <= handledCompletionCount) return@collect
+                handledCompletionCount = completionCount
+
+                if (state.playbackSource != "READER") return@collect
+                if (!latestTtsPlaybackForThisPane.value) return@collect
+                if (latestTtsSplitPane.value && !latestTtsPaneFocused.value) return@collect
+                if (!state.bookId.isNullOrBlank() && state.bookId != latestTtsBookId.value) return@collect
+
+                val lastPlayedPage = ttsPageDataState.value?.pageIndex
+                    ?: state.pageIndex?.let { latestDisplayPageToPdfPage.value(it) }
+                    ?: (latestTtsCurrentPage.value - 1)
+                val nextPage = resolveNextPdfTtsPage(lastPlayedPage, latestTtsTotalPages.value)
+                if (nextPage == null) {
+                    Timber.d("TTS finished on the last page.")
+                    return@collect
                 }
-            } else {
-                Timber.d("TTS finished on the last page.")
+
+                val nextDisplayPage = latestPdfPageToDisplayPage.value(nextPage)
+                if (nextDisplayPage == null) {
+                    ttsController.stop()
+                    isAutoPagingForTtsState.value = false
+                    ttsAutoScrollTargetState.value = null
+                    return@collect
+                }
+                Timber.d("TTS advancing to next page: ${nextPage + 1}, display=$nextDisplayPage")
+                if (latestTtsDisplayMode.value == DisplayMode.PAGINATION) {
+                    isAutoPagingForTtsState.value = true
+                    ttsAutoScrollTargetState.value = nextDisplayPage
+                }
+                latestStartNextPageTts.value(nextDisplayPage)
+            }
+        }
+        onDispose { job.cancel() }
+    }
+
+    LaunchedEffect(ttsAutoScrollTarget, displayMode, isAutoPagingForTts) {
+        val target = ttsAutoScrollTarget ?: return@LaunchedEffect
+        if (!isAutoPagingForTts) {
+            ttsAutoScrollTargetState.value = null
+            return@LaunchedEffect
+        }
+        if (displayMode != DisplayMode.PAGINATION) {
+            if (ttsAutoScrollTargetState.value == target) {
+                ttsAutoScrollTargetState.value = null
+                isAutoPagingForTtsState.value = false
+            }
+            return@LaunchedEffect
+        }
+        try {
+            if (pagerState.currentPage != target) {
+                pagerState.animateScrollToPage(target)
+            }
+        } catch (_: CancellationException) {
+            // A newer target or UI disposal cancels the scroll; the finally block only clears
+            // the target it owned.
+        } finally {
+            if (ttsAutoScrollTargetState.value == target) {
+                ttsAutoScrollTargetState.value = null
+                isAutoPagingForTtsState.value = false
             }
         }
     }
@@ -3999,7 +4065,8 @@ private fun PdfViewerScreenContent(
     LaunchedEffect(currentPage, isTtsPlaybackForThisPane, isPaneFocused) {
         if (previousPage != -1 && previousPage != currentPage) {
             if (isAutoPagingForTts && isTtsPlaybackForThisPane && (!isSplitPane || isPaneFocused)) {
-                startTts(continueSession = true)
+                // The next page's TTS session is started by the session observer, not by the
+                // pager reaching the next page; this edge is only the UI catching up.
             } else if (
                 isTtsPlaybackForThisPane &&
                 (!isSplitPane || isPaneFocused) &&
@@ -4008,6 +4075,8 @@ private fun PdfViewerScreenContent(
             ) {
                 Timber.d("Page changed manually while TTS active, stopping.")
                 ttsController.stop()
+                isAutoPagingForTtsState.value = false
+                ttsAutoScrollTargetState.value = null
             }
         }
         previousPage = currentPage

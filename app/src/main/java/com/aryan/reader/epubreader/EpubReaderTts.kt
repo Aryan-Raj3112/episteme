@@ -171,7 +171,10 @@ fun TtsSessionObserver(
                                 webViewRef = webViewRefState.value,
                                 loadedChunkCount = loadedChunkCountState.value,
                                 totalChunksInChapter = totalChunksInChapterState.value,
-                                currentTtsChapterIndex = ttsChapterIndexState.value,
+                                // The UI chapter tracker is cleared when a chain attempt exhausts its
+                                // retries; the service state still carries the chapter that just
+                                // completed and must drive the next hand-off.
+                                currentTtsChapterIndex = ttsChapterIndexState.value ?: currentState.chapterIndex,
                                 onNavigateToNextChapter = { nextIndex ->
                                     onToggleTtsStartOnLoadState.value(false)
                                     onNavigateToChapterState.value(nextIndex)
@@ -196,7 +199,9 @@ fun TtsSessionObserver(
                                 paginator = paginatorState.value,
                                 pagerState = pagerStateState.value,
                                 chapters = chaptersState.value,
-                                currentTtsChapterIndex = ttsChapterIndexState.value,
+                                // See handleVerticalAutoAdvance: a cleared UI tracker must not stop
+                                // later hand-offs while the service still knows the chapter.
+                                currentTtsChapterIndex = ttsChapterIndexState.value ?: currentState.chapterIndex,
                                 epubBookTitle = epubBookTitle,
                                 coverImagePath = coverImagePath,
                                 onUpdateTtsChapter = onTtsChapterIndexChangeState.value,

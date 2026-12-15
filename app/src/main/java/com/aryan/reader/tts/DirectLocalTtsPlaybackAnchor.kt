@@ -34,9 +34,12 @@ internal class DirectLocalTtsPlaybackAnchor(context: Context) {
 
     fun start() {
         val player = player ?: buildPlayer().also { player = it }
-        if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) return
-        player.seekTo(0)
+        if (player.isPlaying || player.playWhenReady) return
+        // A freshly prepared player reports STATE_BUFFERING; returning here used to leave the
+        // anchor silent for the whole first chunk, so the app had no active audio between
+        // utterances. play() is valid while buffering and starts once the raw file is ready.
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        player.seekTo(0)
         player.play()
         logMediaTransport("tts-anchor-start", playerTransportSnapshot(player))
     }

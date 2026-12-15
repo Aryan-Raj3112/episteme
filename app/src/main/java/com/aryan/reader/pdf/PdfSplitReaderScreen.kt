@@ -150,7 +150,6 @@ fun PdfSplitReaderScreen(
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
                     isAppActive = false
-                    if (event == Lifecycle.Event.ON_STOP) ttsController.stop()
                 }
                 else -> Unit
             }

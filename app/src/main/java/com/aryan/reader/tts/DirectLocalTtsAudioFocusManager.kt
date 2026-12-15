@@ -120,13 +120,20 @@ internal class DirectLocalTtsAudioFocusManager(
             }
             DirectLocalTtsFocusChange.REGAINED -> {
                 interruptionActive = false
-                Timber.tag(TTS_LOCAL_SPEAK_DIAG_TAG).i("focus-regained")
-                logMediaTransport("tts-focus-regained", "focusChange=$focusChange")
+                // A delayed background request is granted through this callback without
+                // requestAudioFocus() ever returning GRANTED.
+                if (focusRequest != null) focusHeld = true
+                Timber.tag(TTS_LOCAL_SPEAK_DIAG_TAG).i("focus-regained focusHeld=$focusHeld")
+                logMediaTransport("tts-focus-regained", "focusChange=$focusChange focusHeld=$focusHeld")
                 listener.onLocalTtsInterruptionEnded(canResume = true)
             }
             DirectLocalTtsFocusChange.PERMANENT_LOSS -> {
                 Timber.tag(TTS_LOCAL_SPEAK_DIAG_TAG).i("focus-permanent-loss")
                 logMediaTransport("tts-focus-permanent-loss", "focusChange=$focusChange")
+                // A permanent loss means another player took the focus for good; pause speech
+                // rather than talking over it. Ended(canResume=false) clears the interruption
+                // state without scheduling an automatic resume.
+                listener.onLocalTtsInterruptionBegan()
                 abandonFocus()
                 listener.onLocalTtsInterruptionEnded(canResume = false)
             }
