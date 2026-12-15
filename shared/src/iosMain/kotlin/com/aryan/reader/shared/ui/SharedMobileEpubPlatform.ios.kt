@@ -1728,7 +1728,11 @@ private val IosEpubBridgeBootstrapScript = """
           start = {
             x: touch.clientX,
             y: touch.clientY,
-            at: Date.now()
+            at: Date.now(),
+            // A touch that starts while text is selected dismisses the selection/menu; it must
+            // not also be classified as a reader tap. WebKit can collapse the selection before
+            // touchend runs, so the live selection check below is not enough on its own.
+            hadSelection: !!(window.getSelection && window.getSelection().toString().trim())
           };
         }, { passive: true, capture: true });
         document.addEventListener('touchmove', function (event) {
@@ -1765,6 +1769,7 @@ private val IosEpubBridgeBootstrapScript = """
           var elapsed = Date.now() - start.at;
           var startX = start.x;
           var startY = start.y;
+          var hadSelectionAtStart = start.hadSelection === true;
           start = null;
           // SEL_SHIFT diagnosis (explicit-Justify selection displacement):
           // snapshot the live range at release with the touch point that
@@ -1794,7 +1799,19 @@ private val IosEpubBridgeBootstrapScript = """
           var startedAtTop = edges.atTop;
           var startedAtBottom = edges.atBottom;
           var selection = window.getSelection && window.getSelection();
-          if (selection && selection.toString().trim()) return;
+          var selectionPresent = !!(selection && selection.toString().trim());
+          if (selectionPresent || hadSelectionAtStart) {
+            // Dismissing a selection menu with a tap must only dismiss: never toggle the chrome
+            // for the same gesture (even if WebKit already collapsed the selection during this
+            // touch), and suppress the click/link/highlight that would otherwise fire for it.
+            if ((dx * dx + dy * dy) <= 100 && elapsed <= 650) {
+              window.readerSuppressClickAfterSelectionTap = true;
+              window.setTimeout(function () {
+                window.readerSuppressClickAfterSelectionTap = false;
+              }, 400);
+            }
+            return;
+          }
           var target = event.target;
           if (target && target.closest && target.closest('a,button,input,textarea,select,#reader-selection-menu,.reader-selection-handle')) return;
           var multiplier = Math.max(0.5, Math.min(2.0, Number(window.readerIosPullMultiplier || 1)));

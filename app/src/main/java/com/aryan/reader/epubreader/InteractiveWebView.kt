@@ -64,6 +64,20 @@ internal fun isWebViewAnchorHitTestType(type: Int?): Boolean {
         type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
 }
 
+internal const val SelectionMenuDismissTapToleranceMs = 80L
+
+/**
+ * Whether a WebView touch-down belongs to the same gesture that dismissed the custom selection
+ * menu: the popup's outside touch and the WebView's touch-down are dispatched from one motion
+ * event, so their uptimes match within a few milliseconds.
+ */
+internal fun selectionMenuDismissTapMatches(
+    downTimeUptimeMillis: Long,
+    dismissUptimeMillis: Long,
+    toleranceMs: Long = SelectionMenuDismissTapToleranceMs,
+): Boolean = dismissUptimeMillis > 0L &&
+    kotlin.math.abs(downTimeUptimeMillis - dismissUptimeMillis) <= toleranceMs
+
 @SuppressLint("ViewConstructor")
 class InteractiveWebView(
     context: Context,
@@ -74,7 +88,15 @@ class InteractiveWebView(
     private val onReleaseOverScrollTop: () -> Unit,
     private val onReleaseOverScrollBottom: () -> Unit,
     private val onShowCustomSelectionMenu: (selectedText: String, selectionBounds: Rect, finishActionModeCallback: () -> Unit) -> Unit,
-    private val onHideCustomSelectionMenu: () -> Unit
+    private val onHideCustomSelectionMenu: () -> Unit,
+    /**
+     * Invoked for the touch-down of every gesture reaching the WebView. Returns true when the
+     * touch is the one dismissing the custom selection menu (or arrived with that same outside
+     * tap): that gesture must not be classified as a reader tap that toggles the bars, and a
+     * quick tap must not navigate a link or start another WebView action underneath the menu.
+     * Drags (selection handles, scrolling) are left to the WebView as usual.
+     */
+    private val shouldSuppressSingleTapForDown: (downTimeUptimeMillis: Long) -> Boolean = { false }
 ) : WebView(context) {
 
     companion object {
@@ -87,6 +109,12 @@ class InteractiveWebView(
     private var startY: Float = 0f
     private var initialDragY: Float = 0f
     private var currentDragOperation: DragOperation = DragOperation.NONE
+    private var tapDownX: Float = 0f
+    private var tapDownY: Float = 0f
+    private var movedBeyondTapSlop: Boolean = false
+    private var gestureDismissesSelectionMenu: Boolean = false
+    private var suppressNextSingleTapConfirmed: Boolean = false
+    private val tapSlopPx: Float = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
     private val scrollStopHandler = Handler(Looper.getMainLooper())
     private var scrollStopRunnable: Runnable? = null
@@ -402,6 +430,12 @@ class InteractiveWebView(
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 Timber.d("onSingleTapConfirmed")
 
+                if (suppressNextSingleTapConfirmed) {
+                    suppressNextSingleTapConfirmed = false
+                    Timber.d("Tap dismissed the selection menu. Consuming tap, not toggling app bars.")
+                    return true
+                }
+
                 val type = readWebViewHitTestTypeOrNull {
                     this@InteractiveWebView.hitTestResult?.type
                 }
@@ -425,9 +459,21 @@ class InteractiveWebView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 startY = event.y
+                tapDownX = event.x
+                tapDownY = event.y
+                movedBeyondTapSlop = false
+                gestureDismissesSelectionMenu = shouldSuppressSingleTapForDown(event.eventTime)
+                suppressNextSingleTapConfirmed = gestureDismissesSelectionMenu
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (!movedBeyondTapSlop) {
+                    val dx = event.x - tapDownX
+                    val dy = event.y - tapDownY
+                    if (dx * dx + dy * dy > tapSlopPx * tapSlopPx) {
+                        movedBeyondTapSlop = true
+                    }
+                }
                 onPotentialScroll()
 
                 val deltaYSinceActionDown = event.y - startY
@@ -473,6 +519,26 @@ class InteractiveWebView(
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (
+                    event.actionMasked == MotionEvent.ACTION_UP &&
+                    gestureDismissesSelectionMenu &&
+                    !movedBeyondTapSlop
+                ) {
+                    // A quick tap outside the selection menu only dismisses it: cancel the
+                    // gesture in the WebView (so it cannot follow a link or move the caret) and
+                    // collapse the selection ourselves.
+                    gestureDismissesSelectionMenu = false
+                    val cancelEvent = MotionEvent.obtain(event)
+                    cancelEvent.action = MotionEvent.ACTION_CANCEL
+                    super.onTouchEvent(cancelEvent)
+                    cancelEvent.recycle()
+                    evaluateJavascript(
+                        "javascript:if(window.getSelection) window.getSelection().removeAllRanges();",
+                        null
+                    )
+                    return true
+                }
+                gestureDismissesSelectionMenu = false
                 val wasDragging = currentDragOperation != DragOperation.NONE
 
                 if (currentDragOperation == DragOperation.PULLING_DOWN_FROM_TOP) {

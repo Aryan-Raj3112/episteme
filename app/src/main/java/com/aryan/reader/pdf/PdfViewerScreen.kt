@@ -2100,28 +2100,39 @@ private fun PdfViewerScreenContent(
 
     val onSingleTapStable = remember {
         {
-            if (isAutoScrollModeActive) {
-                isAutoScrollPlaying = !isAutoScrollPlaying
-                Timber.d("PDF Auto-scroll toggled via tap: $isAutoScrollPlaying")
-            }
-
-            if (selectedTextBoxId != null) {
-                val box = textBoxes.find { it.id == selectedTextBoxId }
-                if (box != null && box.text.trim().isEmpty()) {
-                    textBoxes.remove(box)
-                }
-                selectedTextBoxId = null
+            if (surfaceState.activeTextSelectionPages.isNotEmpty()) {
+                surfaceState.activeTextSelectionPages.clear()
+                selectionClearTrigger++
+            } else if (showToolSettings) {
+                // Android benchmark parity (onDrawStartStable): while the tool-settings popup is
+                // open, a tap only dismisses it; it must not toggle chrome/auto-scroll or drop a
+                // text-box selection in the same gesture.
+                showToolSettings = false
             } else {
-                if (!(isMusicianMode && isAutoScrollModeActive))  {
-                    val showBarsBeforeTap = showBars
-                    showBars = !showBars
-                    Timber.tag("PdfToolbarTrace").d(
-                        "singleTap dispatched before=$showBarsBeforeTap after=$showBars " +
-                            "isSplitPane=$isSplitPane ownsPaneGlobals=$ownsPaneGlobals"
-                    )
-                    Timber.d("Vertical Reader Clicked. showBars now: $showBars")
+                if (isAutoScrollModeActive) {
+                    isAutoScrollPlaying = !isAutoScrollPlaying
+                    Timber.d("PDF Auto-scroll toggled via tap: $isAutoScrollPlaying")
+                }
+
+                if (selectedTextBoxId != null) {
+                    val box = textBoxes.find { it.id == selectedTextBoxId }
+                    if (box != null && box.text.trim().isEmpty()) {
+                        textBoxes.remove(box)
+                    }
+                    selectedTextBoxId = null
+                } else {
+                    if (!(isMusicianMode && isAutoScrollModeActive))  {
+                        val showBarsBeforeTap = showBars
+                        showBars = !showBars
+                        Timber.tag("PdfToolbarTrace").d(
+                            "singleTap dispatched before=$showBarsBeforeTap after=$showBars " +
+                                "isSplitPane=$isSplitPane ownsPaneGlobals=$ownsPaneGlobals"
+                        )
+                        Timber.d("Vertical Reader Clicked. showBars now: $showBars")
+                    }
                 }
             }
+            Unit
         }
     }
 
@@ -7305,6 +7316,10 @@ private class PdfViewerSurfaceState {
     lateinit var showAllTextHighlights: PdfViewerMutableValue<Boolean>
     lateinit var showPageNumberOverlay: PdfViewerMutableValue<Boolean>
     lateinit var selectionClearTrigger: PdfViewerMutableValue<Long>
+    // Pages whose text selection/menu is currently showing. Kept on the surface state so a tap
+    // on another spread page or in the reader margins only dismisses the selection.
+    val activeTextSelectionPages =
+        androidx.compose.runtime.mutableStateMapOf<Int, Boolean>()
     lateinit var resetZoomTrigger: PdfViewerMutableValue<Long>
     lateinit var lockedState: PdfViewerMutableValue<Triple<Float, Float, Float>?>
     lateinit var isStylusOnlyMode: PdfViewerMutableValue<Boolean>
@@ -11805,6 +11820,16 @@ private fun PdfViewerPaginationPage(
     val detectSpeechBubblesForPage = surfaceState.detectSpeechBubblesForPage
     val isAnnotationHit = surfaceState.isAnnotationHit
     val onPaginationPreSingleTap: (Offset) -> Boolean = { tapOffset ->
+        if (surfaceState.activeTextSelectionPages.isNotEmpty()) {
+            surfaceState.activeTextSelectionPages.clear()
+            selectionClearTrigger++
+            true
+        } else if (showToolSettings) {
+            // A tap while the tool-settings popup is open only dismisses the popup, even when it
+            // lands in the tap-to-turn edge zones.
+            showToolSettings = false
+            true
+        } else {
         val canTurnPagesByTap = tapToNavigateEnabled &&
             (currentPageScale <= 1.02f || isScrollLocked)
 
@@ -11854,6 +11879,7 @@ private fun PdfViewerPaginationPage(
 
                 else -> false
             }
+        }
         }
     }
 
@@ -12714,6 +12740,17 @@ private fun PdfViewerPaginationPage(
             { 1f }
         },
         clearSelectionTrigger = selectionClearTrigger,
+        isSelectionActiveElsewhere = {
+            surfaceState.activeTextSelectionPages.keys.any { it != pageIndex }
+        },
+        onDismissSelectionElsewhere = {
+            surfaceState.activeTextSelectionPages.clear()
+            selectionClearTrigger++
+        },
+        onSelectionStateChanged = { active ->
+            if (active) surfaceState.activeTextSelectionPages[pageIndex] = true
+            else surfaceState.activeTextSelectionPages.remove(pageIndex)
+        },
         resetZoomTrigger = if (useSharedSpreadZoom) 0L else resetZoomTrigger,
         pageAnnotations = pageAnnotationsProvider,
         drawingState = drawingState,

@@ -808,6 +808,11 @@ internal fun SharedMobilePdfVerticalPages(
     showAllTextHighlights: Boolean = false,
     onAllTextHighlightsLoadingChange: (Boolean) -> Unit = {},
     onToggleChrome: () -> Unit,
+    // Dismisses any active text selection/menu from the screen (a tap outside the page canvas or
+    // on another page): the dismissing tap must only clear the selection.
+    textSelectionClearTrigger: Long = 0L,
+    onTextSelectionActiveChange: (pageIndex: Int, active: Boolean) -> Unit = { _, _ -> },
+    isTextSelectionActiveElsewhere: (pageIndex: Int) -> Boolean = { false },
     modifier: Modifier = Modifier,
     eraserStrokeWidth: Float = SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
     onInkStrokeStart: (Int) -> Boolean = { false },
@@ -1050,6 +1055,9 @@ internal fun SharedMobilePdfVerticalPages(
                             showAllTextHighlights = showAllTextHighlights,
                             onAllTextHighlightsLoadingChange = onAllTextHighlightsLoadingChange,
                             onSelectionDragActiveChange = { selectionDragActive = it },
+                            textSelectionClearTrigger = textSelectionClearTrigger,
+                            onTextSelectionActiveChange = onTextSelectionActiveChange,
+                            isTextSelectionActiveElsewhere = isTextSelectionActiveElsewhere,
                             eraserStrokeWidth = eraserStrokeWidth,
                             onInkStrokeStart = onInkStrokeStart,
                             onEraseAnnotations = onEraseAnnotations,
@@ -1238,6 +1246,9 @@ internal fun SharedMobilePdfPaginatedPages(
     eraserStrokeWidth: Float = SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
     onInkStrokeStart: (Int) -> Boolean = { false },
     onEraseAnnotations: (Int, Set<String>) -> Unit = { _, _ -> },
+    textSelectionClearTrigger: Long = 0L,
+    onTextSelectionActiveChange: (pageIndex: Int, active: Boolean) -> Unit = { _, _ -> },
+    isTextSelectionActiveElsewhere: (pageIndex: Int) -> Boolean = { false },
     /**
      * SELECT-tool host forwarded to every page surface (null when inactive).
      */
@@ -1648,6 +1659,9 @@ internal fun SharedMobilePdfPaginatedPages(
                                     showAllTextHighlights = showAllTextHighlights,
                                     onAllTextHighlightsLoadingChange = onAllTextHighlightsLoadingChange,
                                     onSelectionDragActiveChange = { paginatedSelectionDragActive = it },
+                                    textSelectionClearTrigger = textSelectionClearTrigger,
+                                    onTextSelectionActiveChange = onTextSelectionActiveChange,
+                                    isTextSelectionActiveElsewhere = isTextSelectionActiveElsewhere,
                                     eraserStrokeWidth = eraserStrokeWidth,
                                     onInkStrokeStart = onInkStrokeStart,
                                     onEraseAnnotations = onEraseAnnotations,
@@ -2343,6 +2357,9 @@ internal fun SharedMobilePdfPageSurface(
     showAllTextHighlights: Boolean = false,
     onAllTextHighlightsLoadingChange: (Boolean) -> Unit = {},
     onSelectionDragActiveChange: (Boolean) -> Unit = {},
+    textSelectionClearTrigger: Long = 0L,
+    onTextSelectionActiveChange: (pageIndex: Int, active: Boolean) -> Unit = { _, _ -> },
+    isTextSelectionActiveElsewhere: (pageIndex: Int) -> Boolean = { false },
     modifier: Modifier = Modifier,
     eraserStrokeWidth: Float = SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
     onInkStrokeStart: (Int) -> Boolean = { false },
@@ -3253,6 +3270,11 @@ internal fun SharedMobilePdfPageSurface(
                 onAiDefine = onAiDefine,
                 onClipboardError = onClipboardError,
                 onSelectionDragActiveChange = onSelectionDragActiveChange,
+                clearSelectionTrigger = textSelectionClearTrigger,
+                onSelectionActiveChange = { active ->
+                    onTextSelectionActiveChange(pageIndex, active)
+                },
+                isSelectionActiveElsewhere = { isTextSelectionActiveElsewhere(pageIndex) },
                 modifier = Modifier.fillMaxSize()
             )
             if (showPageNumberOverlay) {

@@ -42,6 +42,14 @@ internal fun readerHtmlSelectionScript(): String = """
                 return false;
               }
               document.addEventListener('click', function (event) {
+                if (window.readerSuppressClickAfterSelectionTap) {
+                  // A tap that dismissed the selection menu must not also follow a link or open a
+                  // highlight underneath; the platform bridge flags the click that belongs to it.
+                  window.readerSuppressClickAfterSelectionTap = false;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  return;
+                }
                 var target = event.target;
                 if (!target || !target.closest) return;
                 // `menu` is resolved once at script start. A document that has not built the in-page

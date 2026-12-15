@@ -260,6 +260,11 @@ internal fun PdfPageComposable(
     ocrHoverHighlights: StableHolder<List<RectF>> = StableHolder(emptyList()),
     onPreSingleTap: ((Offset) -> Boolean)? = null,
     onSingleTap: (Offset?) -> Unit,
+    // Cross-page text selection state (vertical/scrolled readers): while any page shows a
+    // selection/menu, a tap on another page must only dismiss that selection.
+    isSelectionActiveElsewhere: () -> Boolean = { false },
+    onDismissSelectionElsewhere: () -> Unit = {},
+    onSelectionStateChanged: (Boolean) -> Unit = {},
     // Page rich-text cursor placement (native vertical reader): invoked with
     // bitmap-space coords when a tap lands inside page content. Return true
     // to consume (bars stay put while editing). Null everywhere else.
@@ -425,6 +430,8 @@ internal fun PdfPageComposable(
     val currentOnSingleTap by rememberUpdatedState(onSingleTap)
     val currentOnRichTextTap by rememberUpdatedState(onRichTextTap)
     val currentOnPreSingleTap by rememberUpdatedState(onPreSingleTap)
+    val latestIsSelectionActiveElsewhere by rememberUpdatedState(isSelectionActiveElsewhere)
+    val latestOnDismissSelectionElsewhere by rememberUpdatedState(onDismissSelectionElsewhere)
     val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
     val currentOnDoubleTapDragZoomStart by rememberUpdatedState(onDoubleTapDragZoomStart)
     val currentOnDoubleTapDragZoom by rememberUpdatedState(onDoubleTapDragZoom)
@@ -810,6 +817,16 @@ internal fun PdfPageComposable(
     var selectionMethodUsed by remember { mutableStateOf(PdfSelectionMethod.PDFIUM) }
     var ocrSelectionSymbolIndices by remember(targetPageId) { mutableStateOf<Pair<Int, Int>?>(null) }
     var allOcrSymbolsForSelection by remember(targetPageId) { mutableStateOf<List<OcrSymbolInfo>>(emptyList()) }
+    val hasActiveSelectionUi = customMenuState != null ||
+        selectionCharRange.value != null ||
+        ocrSelectionSymbolIndices != null
+    val latestOnSelectionStateChanged by rememberUpdatedState(onSelectionStateChanged)
+    LaunchedEffect(hasActiveSelectionUi) {
+        latestOnSelectionStateChanged(hasActiveSelectionUi)
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnSelectionStateChanged(false) }
+    }
 
     var highlightedTextScreenRects by remember(targetPageId) { mutableStateOf<List<Rect>>(emptyList()) }
     val ttsHighlightColor = Color(0xFFFFECB3).copy(alpha = 0.4f)
@@ -2776,6 +2793,40 @@ internal fun PdfPageComposable(
                     Timber.tag(PDF_ONE_HAND_ZOOM_TRACE_TAG).d(
                         "page.onTap page=$pageIndex vertical=$isVerticalScroll offset=$tapOffset"
                     )
+                    val localSelectionActive = customMenuState != null ||
+                        selectionCharRange.value != null ||
+                        ocrSelectionSymbolIndices != null
+                    if (localSelectionActive) {
+                        // Android-benchmark selection menu dismissal: a tap outside the menu only
+                        // clears the selection/menu. It must not toggle the bars, turn the page or
+                        // activate links/highlights/annotations/text boxes under the finger.
+                        Timber.tag(PDF_ONE_HAND_ZOOM_TRACE_TAG).d(
+                            "page.onTap.clearSelectionOrMenu page=$pageIndex vertical=$isVerticalScroll"
+                        )
+                        customMenuState = null
+                        selectionCharRange.value = null
+                        ocrSelectionSymbolIndices = null
+                        coroutineScope.launch {
+                            updateSelectionVisuals(
+                                pdfDocumentItem,
+                                pdfPageIndex,
+                                null,
+                                actualBitmapWidthPx,
+                                actualBitmapHeightPx,
+                                currentPageRotation,
+                            )
+                        }
+                        return@tapDetector
+                    }
+                    if (latestIsSelectionActiveElsewhere()) {
+                        // A selection/menu is open on another page: this tap dismisses it instead
+                        // of performing its own tap action (bars toggle, page turn, link, ...).
+                        Timber.tag(PDF_ONE_HAND_ZOOM_TRACE_TAG).d(
+                            "page.onTap.dismissSelectionElsewhere page=$pageIndex vertical=$isVerticalScroll"
+                        )
+                        latestOnDismissSelectionElsewhere()
+                        return@tapDetector
+                    }
                     if (currentOnPreSingleTap?.invoke(tapOffset) == true) {
                         Timber.tag(PDF_ONE_HAND_ZOOM_TRACE_TAG).d(
                             "page.onTap.preSingleTapConsumed page=$pageIndex vertical=$isVerticalScroll"
@@ -2982,31 +3033,10 @@ internal fun PdfPageComposable(
                             return@launch
                         }
 
-                        val wasMenuVisible = customMenuState != null
-                        val wasSelectionVisible = selectionCharRange.value != null || ocrSelectionSymbolIndices != null
-
-                        if (wasMenuVisible || wasSelectionVisible) {
-                            Timber.tag(PDF_ONE_HAND_ZOOM_TRACE_TAG).d(
-                                "page.onTap.clearSelectionOrMenu page=$pageIndex vertical=$isVerticalScroll " +
-                                    "menu=$wasMenuVisible selection=$wasSelectionVisible"
-                            )
-                            customMenuState = null
-                            selectionCharRange.value = null
-                            ocrSelectionSymbolIndices = null
-                            updateSelectionVisuals(
-                                pdfDocumentItem,
-                                pdfPageIndex,
-                                null,
-                                actualBitmapWidthPx,
-                                actualBitmapHeightPx,
-                                currentPageRotation,
-                            )
-                        } else {
-                            Timber.tag(PDF_ONE_HAND_ZOOM_TRACE_TAG).d(
-                                "page.onTap.singleTap page=$pageIndex vertical=$isVerticalScroll"
-                            )
-                            currentOnSingleTap(tapOffset)
-                        }
+                        Timber.tag(PDF_ONE_HAND_ZOOM_TRACE_TAG).d(
+                            "page.onTap.singleTap page=$pageIndex vertical=$isVerticalScroll"
+                        )
+                        currentOnSingleTap(tapOffset)
                     }
                 },
                     onQuickDoubleTap = quickDoubleTap@{ tapOffset ->

@@ -1021,10 +1021,20 @@ fun NativeVerticalReaderScreen(
                         val chapterIndex = item.chapterIndex
                         val block = item.block
                         val onGeneralTapCallback: (Offset) -> Unit = { offset ->
-                            activeSelection = null
-                            onTap(offset)
+                            if (activeSelection != null) {
+                                // A tap outside the selection menu only dismisses the selection;
+                                // it must not also toggle the bars or activate content under the
+                                // finger.
+                                activeSelection = null
+                            } else {
+                                onTap(offset)
+                            }
                         }
-                        val onLinkClickCallback: (String) -> Unit = { href ->
+                        val onLinkClickCallback: (String) -> Unit = link@{ href ->
+                            if (activeSelection != null) {
+                                activeSelection = null
+                                return@link
+                            }
                             if (href.isReaderExternalHref()) {
                                 showExternalLinkDialog = href.readerExternalHrefForDisplay()
                             } else {
@@ -1138,8 +1148,12 @@ fun NativeVerticalReaderScreen(
                                     activeSelection = activeSelection,
                                     onSelectionChange = { activeSelection = it },
                                     onHighlightClick = { highlight, _ ->
-                                        onNoteRequested(highlight.cfi)
-                                        activeSelection = null
+                                        if (activeSelection != null) {
+                                            activeSelection = null
+                                        } else {
+                                            onNoteRequested(highlight.cfi)
+                                            activeSelection = null
+                                        }
                                     },
                                     isDarkTheme = isDarkTheme,
                                     themeBackgroundColor = effectiveBg,

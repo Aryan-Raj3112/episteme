@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,6 +156,9 @@ internal fun SharedMobilePdfTextSelectionOverlay(
     onOpenPaletteManager: (() -> Unit)? = null,
     onClipboardError: ((String) -> Unit)? = null,
     onSelectionDragActiveChange: (Boolean) -> Unit = {},
+    clearSelectionTrigger: Long = 0L,
+    onSelectionActiveChange: (Boolean) -> Unit = {},
+    isSelectionActiveElsewhere: () -> Boolean = { false },
     modifier: Modifier = Modifier
 ) {
     if (canvasSize.width <= 0 || canvasSize.height <= 0) return
@@ -265,6 +269,26 @@ internal fun SharedMobilePdfTextSelectionOverlay(
         )
     }
 
+    val latestOnSelectionActiveChange by rememberUpdatedState(onSelectionActiveChange)
+    val selectionActive = state.range != null || state.menuAnchor != null
+    LaunchedEffect(selectionActive) {
+        latestOnSelectionActiveChange(selectionActive)
+    }
+    DisposableEffect(book.path, pageIndex, password) {
+        onDispose { latestOnSelectionActiveChange(false) }
+    }
+    // Screen-level dismissal (tapping outside the page canvas, another page, etc.): clear the
+    // selection without the dismissing tap also toggling the chrome or turning the page.
+    LaunchedEffect(clearSelectionTrigger) {
+        if (
+            clearSelectionTrigger != 0L &&
+            (state.range != null || state.menuAnchor != null || state.selectionRects.isNotEmpty())
+        ) {
+            selLog { "clearSelectionTrigger=$clearSelectionTrigger -> clear selection" }
+            applyRangeUpdate(null, emptyList(), null)
+        }
+    }
+
     suspend fun computeAndApply(range: PdfTextSelectionRange, sessionOverride: PdfTextPageSession? = null) {
         val s = sessionOverride ?: latestSession ?: run {
             selLog { "computeAndApply: no session" }; return
@@ -307,6 +331,7 @@ internal fun SharedMobilePdfTextSelectionOverlay(
     // tap must fall through to the parent (which toggles chrome / turns pages),
     // matching Android's behavior where onSingleTap fires for plain taps.
     val hasActiveSelection = state.range != null || state.menuAnchor != null
+    val latestIsSelectionActiveElsewhere by rememberUpdatedState(isSelectionActiveElsewhere)
     val tapDetector: Modifier = if (selectedTool != PdfInkTool.NONE) {
         Modifier
     } else if (hasActiveSelection) {
@@ -359,6 +384,13 @@ internal fun SharedMobilePdfTextSelectionOverlay(
                     }
                 },
                 shouldReserveTap = { offset ->
+                    if (latestIsSelectionActiveElsewhere()) {
+                        // A selection/menu is open on another page: the tap belongs to dismissing
+                        // it (the reader viewport clears it), not to a link/highlight here.
+                        pendingHighlight = null
+                        pendingLinkTarget = null
+                        false
+                    } else {
                     val normX = (offset.x / canvasSize.width).coerceIn(0f, 1f)
                     val normY = (offset.y / canvasSize.height).coerceIn(0f, 1f)
                     pendingHighlight = existingHighlights.lastOrNull { annotation ->
@@ -383,6 +415,7 @@ internal fun SharedMobilePdfTextSelectionOverlay(
                         pdfLinkLog { "hit-test-result page=$pageIndex target=$pendingLinkTarget" }
                         selLog { "tap.link.target=$pendingLinkTarget" }
                         pendingLinkTarget != null
+                    }
                     }
                     }
                 },

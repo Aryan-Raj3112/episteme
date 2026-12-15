@@ -835,6 +835,10 @@ fun SharedMobilePdfReaderHost(
     // Android parity: the selection menu's palette (spectrum) button opens the
     // highlight palette editor (HighlightColorPickerDialog).
     var showHighlightPaletteEditor by remember(readerSessionKey) { mutableStateOf(false) }
+    // Text selection state lifted from the per-page overlays: a tap outside a page's canvas or
+    // on another page must dismiss the active selection instead of toggling chrome/turning pages.
+    var textSelectionClearTrigger by remember(readerSessionKey) { mutableStateOf(0L) }
+    val textSelectionActivePages = remember(readerSessionKey) { mutableStateMapOf<Int, Boolean>() }
     // Android parity (AnnotationSettingsRepository.selectedTool survives edit-mode
     // toggles): shared edit mode IS the selected tool (NONE = off), so the last
     // non-NONE tool is remembered here and restored when edit mode reopens —
@@ -2975,6 +2979,14 @@ fun SharedMobilePdfReaderHost(
                             ?: SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
                         onInkStrokeStart = ::onInkStrokeStart,
                         onEraseAnnotations = ::onEraseAnnotations,
+                        textSelectionClearTrigger = textSelectionClearTrigger,
+                        onTextSelectionActiveChange = { page, active ->
+                            if (active) textSelectionActivePages[page] = true
+                            else textSelectionActivePages.remove(page)
+                        },
+                        isTextSelectionActiveElsewhere = { page ->
+                            textSelectionActivePages.keys.any { it != page }
+                        },
                         selectionHost = selectionHost,
                         onPageSurfaceWindowRectChanged = { page, rect -> selectionPageWindowRects[page] = rect },
                         onExternalLink = { url -> if (ownsGlobalModal) pendingExternalLink = url },
@@ -3016,7 +3028,15 @@ fun SharedMobilePdfReaderHost(
                         showAllTextHighlights = showAllTextHighlights,
                         onAllTextHighlightsLoadingChange = { isAllTextHighlightLoading = it },
                         onToggleChrome = {
-                            if (!(autoScrollMusicianMode && autoScrollModeActive)) showChrome = !showChrome
+                            if (textSelectionActivePages.isNotEmpty()) {
+                                textSelectionClearTrigger++
+                            } else if (showAnnotationToolSettings) {
+                                // Android benchmark parity (onDrawStartStable): while the
+                                // tool-settings popup is open, a tap only dismisses it.
+                                showAnnotationToolSettings = false
+                            } else if (!(autoScrollMusicianMode && autoScrollModeActive)) {
+                                showChrome = !showChrome
+                            }
                         },
                         onTextBoxMenuAction = ::onTextBoxMenuAction,
                         modifier = Modifier.fillMaxSize().then(
@@ -3053,7 +3073,7 @@ fun SharedMobilePdfReaderHost(
                         customFontFamilies = customPdfFontFamilies,
                         highlighterSnapEnabled = readerState.isHighlighterSnapEnabled,
                         isStylusOnlyMode = isStylusOnlyMode,
-                        tapToTurnPages = tapToTurnPages,
+                        tapToTurnPages = tapToTurnPages && !showAnnotationToolSettings && textSelectionActivePages.isEmpty(),
                         pageTurnAnimationEnabled = pageTurnAnimationEnabled && readerState.displayMode == PdfDisplayMode.PAGINATION,
                         positionController = pdfPaginationPositionController,
                         onExternalLink = { url -> if (ownsGlobalModal) pendingExternalLink = url },
@@ -3096,7 +3116,15 @@ fun SharedMobilePdfReaderHost(
                         onAllTextHighlightsLoadingChange = { isAllTextHighlightLoading = it },
                         onPageChanged = { dispatch(SharedPdfReaderAction.GoToPage(it)) },
                         onManualPageTurnStarted = ::stopPdfTtsForManualPagination,
-                        onToggleChrome = { showChrome = !showChrome },
+                        onToggleChrome = {
+                            if (textSelectionActivePages.isNotEmpty()) {
+                                textSelectionClearTrigger++
+                            } else if (showAnnotationToolSettings) {
+                                showAnnotationToolSettings = false
+                            } else {
+                                showChrome = !showChrome
+                            }
+                        },
                         onTextBoxMenuAction = ::onTextBoxMenuAction,
                         onCanvasSizeChanged = { canvasSize = it },
                         onFinishInkStroke = { page, eraserOverride -> finishInkStroke(page, eraserOverride) },
@@ -3105,6 +3133,14 @@ fun SharedMobilePdfReaderHost(
                             ?: SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
                         onInkStrokeStart = ::onInkStrokeStart,
                         onEraseAnnotations = ::onEraseAnnotations,
+                        textSelectionClearTrigger = textSelectionClearTrigger,
+                        onTextSelectionActiveChange = { page, active ->
+                            if (active) textSelectionActivePages[page] = true
+                            else textSelectionActivePages.remove(page)
+                        },
+                        isTextSelectionActiveElsewhere = { page ->
+                            textSelectionActivePages.keys.any { it != page }
+                        },
                         selectionHost = selectionHost,
                         onPageSurfaceWindowRectChanged = { page, rect -> selectionPageWindowRects[page] = rect },
                         modifier = Modifier.fillMaxSize()

@@ -978,6 +978,9 @@ fun ChapterWebView(
     }
 
     var customMenuState by remember { mutableStateOf<CustomMenuState?>(null) }
+    // Uptime of the touch that dismissed the custom selection menu, so the WebView tap that
+    // arrived with it does not also toggle the reader bars.
+    var selectionMenuDismissedAtUptime by remember { mutableStateOf(0L) }
 
     val jsToInject = remember(context) { getJsToInject(context) }
 
@@ -1106,6 +1109,20 @@ fun ChapterWebView(
                     onHideCustomSelectionMenu = {
                         if (customMenuState?.isExistingHighlight != true) {
                             customMenuState = null
+                        }
+                    },
+                    shouldSuppressSingleTapForDown = { downTimeUptimeMillis ->
+                        if (customMenuState != null) {
+                            // The touch reached the WebView while the selection menu was still
+                            // up: hide the menu now (the WebView itself keeps handling the
+                            // selection/handles) and consume the tap instead of toggling bars.
+                            selectionMenuDismissedAtUptime = android.os.SystemClock.uptimeMillis()
+                            customMenuState?.finishActionModeCallback?.invoke()
+                            customMenuState = null
+                            true
+                        } else {
+                            // The popup already dismissed itself on this same outside touch.
+                            selectionMenuDismissTapMatches(downTimeUptimeMillis, selectionMenuDismissedAtUptime)
                         }
                     }).apply {
                     localWebViewRef = this
@@ -1827,6 +1844,7 @@ fun ChapterWebView(
             }
             Popup(
                 popupPositionProvider = popupPositionProvider, onDismissRequest = {
+                    selectionMenuDismissedAtUptime = android.os.SystemClock.uptimeMillis()
                     state.finishActionModeCallback()
                     customMenuState = null
                 }) {
