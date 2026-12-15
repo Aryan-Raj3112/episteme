@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
  * of served stale (see [isSharedPdfReflowStale]). A purely cosmetic stylesheet change that keeps the
  * same DOM does not need a bump.
  */
-const val SHARED_PDF_REFLOW_FORMAT_VERSION: Int = 5
+const val SHARED_PDF_REFLOW_FORMAT_VERSION: Int = 6
 
 /** `<meta>` that carries [SHARED_PDF_REFLOW_FORMAT_VERSION] into the imported chapter head. */
 const val SHARED_PDF_REFLOW_VERSION_META_NAME: String = "reader-reflow-version"
@@ -115,7 +115,19 @@ data class SharedPdfReflowTextSpan(
     val text: String,
     val size: Float,
     val isBold: Boolean,
-    val isItalic: Boolean
+    val isItalic: Boolean,
+    /** Set when this span is a raised footnote reference and must be set as one (see [SharedPdfReflowSpanCue]). */
+    val cue: SharedPdfReflowSpanCue? = null
+)
+
+/**
+ * A raised footnote reference: a short label ("1", "12", "a") set small and above its line.
+ *
+ * [label] identifies the note it points at: the note's own marker at the foot of the page carries the same
+ * label, so the reference can link to it when that note is on the same page.
+ */
+data class SharedPdfReflowSpanCue(
+    val label: String
 )
 
 sealed interface SharedPdfReflowPageElement {
@@ -224,7 +236,16 @@ fun buildReaderReflowTextLines(
      * with a wide space between them, not separate runs — so a cell boundary has to be read off the glyph
      * boxes. Nothing else in a PDF leaves a gap anywhere near [TABLE_CELL_GAP_EM].
      */
-    glyphRightAt: ((Int) -> Float)? = null
+    glyphRightAt: ((Int) -> Float)? = null,
+    /**
+     * The raised footnote reference at this character index, or null.
+     *
+     * A cue is set noticeably smaller than the text beside it and starts above its line, which is
+     * otherwise exactly the signal for a tall glyph to start a new line. A cue therefore keeps the line
+     * it follows, and its baseline is taken from that line rather than from its own (raised) ink, so a
+     * line with several cues still groups as one.
+     */
+    spanCueAt: ((Int) -> SharedPdfReflowSpanCue?)? = null
 ): List<SharedPdfReflowTextLine> {
     val lines = mutableListOf<SharedPdfReflowTextLine>()
     val spans = mutableListOf<SharedPdfReflowTextSpan>()
@@ -232,16 +253,24 @@ fun buildReaderReflowTextLines(
     var spanSize = -1f
     var spanBold = false
     var spanItalic = false
+    var spanCue: SharedPdfReflowSpanCue? = null
     var baseline = 0f
     var maxSize = 0f
     var startX = Float.NaN
     var endX = Float.NaN
     var lastPenX = 0f
+    var lastGlyphRight = Float.NaN
     var hasGeometry = false
 
     fun commitSpan() {
         if (buffer.isEmpty()) return
-        spans += SharedPdfReflowTextSpan(buffer.toString(), spanSize, spanBold, spanItalic)
+        spans += SharedPdfReflowTextSpan(
+            text = buffer.toString(),
+            size = spanSize,
+            isBold = spanBold,
+            isItalic = spanItalic,
+            cue = spanCue
+        )
         buffer.clear()
     }
 
@@ -264,6 +293,7 @@ fun buildReaderReflowTextLines(
         maxSize = 0f
         startX = Float.NaN
         endX = Float.NaN
+        lastGlyphRight = Float.NaN
         hasGeometry = false
     }
 
@@ -276,19 +306,26 @@ fun buildReaderReflowTextLines(
         }
         val size = sizeAt(index).coerceAtLeast(0f)
         val penX = if (isWrapped) penXAt(index) else 0f
-        val glyphTop = if (isWrapped) glyphTopAt(index) else 0f
+        val cue = if (isWrapped) spanCueAt?.invoke(index) else null
+        val glyphTop = when {
+            !isWrapped -> 0f
+            // A raised reference keeps the line it follows rather than starting a line of its own.
+            cue != null && buffer.isNotEmpty() -> baseline
+            else -> glyphTopAt(index)
+        }
         // Measured at the whitespace itself: a cell separator *is* a space, simply a very wide one, so
         // skipping whitespace here would throw away the only place the gap shows.
-        val cellGap = if (isWrapped && glyphRightAt != null && buffer.isNotEmpty()) {
-            // The right edge is already the next glyph's left edge, so this is the gap, not the advance.
-            glyphRightAt((index - 1).coerceAtLeast(0)) - lastPenX
+        val cellGap = if (isWrapped && glyphRightAt != null && buffer.isNotEmpty() && lastGlyphRight.isFinite()) {
+            penX - lastGlyphRight
         } else {
             0f
         }
         if (isWrapped && buffer.isNotEmpty() &&
             (glyphTop - baseline > LINE_DRIFT_TOLERANCE_EM * maxOf(size, maxSize, 1f) ||
                 penX < lastPenX - PEN_TOLERANCE_EM * maxOf(size, 1f) ||
-                cellGap > TABLE_CELL_GAP_EM * maxOf(size, 1f))
+                // A raised reference sits where it marks the word, often positioned on its own text run
+                // after a gap; that gap is superscript placement, not a table cell boundary.
+                (cue == null && cellGap > TABLE_CELL_GAP_EM * maxOf(size, 1f)))
         ) {
             // The buffer is committed too: a break that arrives mid-span otherwise carried the old
             // line's glyphs into the new one and left endX one glyph's left edge short of the edge.
@@ -312,17 +349,22 @@ fun buildReaderReflowTextLines(
         if (hasGeometry) endX = penX
         maxSize = maxOf(maxSize, size)
         lastPenX = penX
+        lastGlyphRight = if (isWrapped && glyphRightAt != null) glyphRightAt(index) else Float.NaN
 
         if (buffer.isEmpty()) {
             spanSize = size
             spanBold = isBold
             spanItalic = isItalic
+            spanCue = cue
             buffer.append(text)
-        } else if (!text.all { it.isWhitespace() } && (size != spanSize || isBold != spanBold || isItalic != spanItalic)) {
+        } else if (!text.all { it.isWhitespace() } &&
+            (size != spanSize || isBold != spanBold || isItalic != spanItalic || cue != spanCue)
+        ) {
             commitSpan()
             spanSize = size
             spanBold = isBold
             spanItalic = isItalic
+            spanCue = cue
             buffer.append(text)
         } else {
             buffer.append(text)
@@ -477,6 +519,270 @@ private fun layoutHeightOf(storedHeight: Int, ratio: Float): Int =
     if (ratio >= 1f || ratio <= 0f) storedHeight else (storedHeight / ratio).roundToInt()
 
 // ---------------------------------------------------------------------------------------------------
+// Footnotes
+// ---------------------------------------------------------------------------------------------------
+
+/**
+ * How far under the body size a run has to be set to be footnote type rather than emphasis.
+ *
+ * Notes are set about three quarters of the body size and their markers rather smaller still; 0.85
+ * separates both from a body line in a slightly different size and from small caps or a caption.
+ */
+private const val FOOTNOTE_CUE_SIZE_RATIO = 0.85f
+
+/** Rough ascent of a glyph's ink above the baseline, in ems: what a top edge says about its baseline. */
+private const val ASCENDER_EM = 0.7f
+
+/**
+ * How far a small label's top has to stand above the line it would sit on, in ems of the body size, to be
+ * a superscript rather than ordinary small type.
+ *
+ * A superscript is raised about a third of an em; 0.25 leaves room for a line whose tallest glyphs are
+ * x-height letters (which move the line's top down by ~0.2 em) without taking an unraised small glyph for
+ * a raised one.
+ */
+private const val SUPERSCRIPT_RISE_EM = 0.25f
+
+/** Digits, or a short letter marker ("a", "iv"), that can label a note or a reference to one. */
+private val FOOTNOTE_CUE_LABEL = Regex("""^(?:\d{1,3}|[A-Za-z]{1,2}|[ivxIVX]{1,4})$""")
+
+/**
+ * Label of the note this line opens, or null when the line is not a note.
+ *
+ * A note is small type that opens at the page's left text edge and sits below the body's last line, with
+ * a small label in front of its text ("1  The first note"). A body line opening with a small label is
+ * body-size itself, and every part of the test is needed to tell the two apart.
+ */
+private fun noteMarkerLabel(
+    line: SharedPdfReflowTextLine,
+    baseSize: Float,
+    bodyLeft: Float,
+    lowestBodyBaseline: Float
+): String? {
+    if (!line.hasGeometry) return null
+    if (lowestBodyBaseline.isFinite() && line.baselineY >= lowestBodyBaseline) return null
+    if (line.startX - bodyLeft > maxOf(baseSize * 0.5f, 4f)) return null
+    val marker = line.text.takeWhile { !it.isWhitespace() }
+    if (marker.isEmpty() || !FOOTNOTE_CUE_LABEL.matches(marker)) return null
+    val first = line.spans.firstOrNull { it.text.isNotBlank() } ?: return null
+    if (!first.isSmallAgainst(baseSize)) return null
+    val rest = line.dropLeadingChars(marker.length)
+    if (!rest.text.isNotBlank() || rest.maxSize > baseSize * FOOTNOTE_CUE_SIZE_RATIO) return null
+    return marker
+}
+
+private fun SharedPdfReflowTextSpan.isSmallAgainst(baseSize: Float): Boolean =
+    size > 0f && size.isFinite() && size <= baseSize * FOOTNOTE_CUE_SIZE_RATIO
+
+private fun Float.isFinite(): Boolean = !isNaN() && this != Float.POSITIVE_INFINITY && this != Float.NEGATIVE_INFINITY
+
+/** The line without its first [count] characters, or null when that is all of it. */
+internal fun SharedPdfReflowTextLine.dropLeadingChars(count: Int): SharedPdfReflowTextLine {
+    var drop = count
+    val kept = spans.mapNotNull { span ->
+        if (drop >= span.text.length) {
+            drop -= span.text.length
+            null
+        } else {
+            span.copy(text = span.text.substring(drop).also { drop = 0 })
+        }
+    }
+    return SharedPdfReflowTextLine(kept, baselineY, kept.sumOf { it.text.length }, startX, endX)
+}
+
+/**
+ * A platform's characters for one page, so the shared emitter can build its lines again.
+ *
+ * Building lines needs the page's body size to tell a raised reference from a tall glyph, and only the
+ * emitter knows which size carries the document (it samples the document or measures a page). So once it
+ * has that size it asks the caller for the page again with that one fact.
+ */
+fun interface SharedPdfReflowLineSource {
+    /** The page's elements with its footnote cues resolved, or null when its geometry cannot carry them. */
+    fun linesFor(bodySize: Float): List<SharedPdfReflowPageElement>?
+}
+
+/**
+ * Once the page's body size is known: the cue lookup every platform's line builder takes.
+ *
+ * Kept as one named call so the footnote policy is applied in exactly one place — Android, iOS and
+ * desktop pass the same resolver and so cannot drift apart on it.
+ */
+fun sharedPdfReflowSpanCueResolver(
+    count: Int,
+    textAt: (Int) -> String,
+    sizeAt: (Int) -> Float,
+    topAt: (Int) -> Float,
+    penXAt: (Int) -> Float,
+    bodySize: Float
+): (Int) -> SharedPdfReflowSpanCue? {
+    // One pass over the page, done when the builder first asks, not one lookup per glyph.
+    var detected: ((Int) -> SharedPdfReflowSpanCue?)? = null
+    return { index ->
+        val resolver = detected ?: sharedPdfReflowSpanCues(count, textAt, sizeAt, topAt, penXAt, bodySize)
+            .also { detected = it }
+        resolver(index)
+    }
+}
+
+/**
+ * Which glyphs of a page are raised footnote references.
+ *
+ * A reference is a short label set small (no more than [FOOTNOTE_CUE_SIZE_RATIO] of the body size) whose
+ * ink starts above the tallest body glyph on its own line by more than [SUPERSCRIPT_RISE_EM]. It has to
+ * have body text beside it on the same line: a small label alone at the foot of a page or in a margin is
+ * not a reference inside a sentence.
+ */
+private fun sharedPdfReflowSpanCues(
+    count: Int,
+    textAt: (Int) -> String,
+    sizeAt: (Int) -> Float,
+    topAt: (Int) -> Float,
+    penXAt: (Int) -> Float,
+    bodySize: Float
+): (Int) -> SharedPdfReflowSpanCue? {
+    if (count <= 0 || bodySize <= 0f) return { null }
+    val cueSize = bodySize * FOOTNOTE_CUE_SIZE_RATIO
+    val cues = HashMap<Int, SharedPdfReflowSpanCue>()
+    var index = 0
+    while (index < count) {
+        val label = labelAt(index, textAt, count, FOOTNOTE_CUE_LABEL)
+        if (label == null) {
+            index += 1
+            continue
+        }
+        val labelEnd = index + label.length
+        val labelIsSmall = (index until labelEnd).all { i ->
+            val size = sizeAt(i)
+            size.isFinite() && size > 0f && size <= cueSize
+        }
+        if (!labelIsSmall) {
+            index += 1
+            continue
+        }
+        if (isRaisedOverLine(index, labelEnd, count, textAt, sizeAt, topAt, penXAt, bodySize, cueSize)) {
+            cues[index] = SharedPdfReflowSpanCue(label)
+        }
+        index = labelEnd
+    }
+    return { index -> cues[index] }
+}
+
+/** The label that is a whole token at [index], or null when nothing starts there. */
+private fun labelAt(
+    index: Int,
+    textAt: (Int) -> String,
+    count: Int,
+    pattern: Regex
+): String? {
+    val first = textAt(index).firstOrNull() ?: return null
+    if (!first.isLetterOrDigit()) return null
+    // A label opens a token, except that a raised reference sits directly after the word it marks
+    // ("source1"): a change from letters to digits is a boundary, but a digit inside a number is not.
+    if (index > 0) {
+        val previous = textAt(index - 1).firstOrNull()
+        val insideWord = previous?.isLetterOrDigit() == true &&
+            !(previous.isLetter() && first.isDigit())
+        if (insideWord) return null
+    }
+    val run = StringBuilder()
+    var cursor = index
+    while (cursor < count && run.length <= 4) {
+        val character = textAt(cursor).firstOrNull() ?: break
+        if (!character.isLetterOrDigit()) break
+        run.append(character)
+        cursor += 1
+    }
+    if (run.length > 4) return null
+    val label = run.toString()
+    return label.takeIf { pattern.matches(it) }
+}
+
+/**
+ * Whether the small run from [start] to [endExclusive] sits above the line it belongs to, which is what
+ * makes it a reference.
+ *
+ * The line is the glyphs around the label whose pen keeps moving right: a wrapped line resets the pen to
+ * the left margin, which is what ends the walk. The label is raised when its ink top starts more than
+ * [SUPERSCRIPT_RISE_EM] above the ascent its own size would have on that line's baseline, which is read
+ * from the tallest body-size glyph on the line. Without body text beside it, a small label is not part of
+ * a sentence and stays ordinary small type.
+ */
+private fun isRaisedOverLine(
+    start: Int,
+    endExclusive: Int,
+    count: Int,
+    textAt: (Int) -> String,
+    sizeAt: (Int) -> Float,
+    topAt: (Int) -> Float,
+    penXAt: (Int) -> Float,
+    bodySize: Float,
+    cueSize: Float
+): Boolean {
+    var lineStart = start
+    while (lineStart > 0) {
+        val previous = lineStart - 1
+        val previousText = textAt(previous)
+        if (previousText.isEmpty()) {
+            lineStart = previous
+            continue
+        }
+        if (previousText == "\r" || previousText == "\n") break
+        val previousPen = penXAt(previous)
+        val currentPen = penXAt(lineStart)
+        if (!previousPen.isFinite() || !currentPen.isFinite()) break
+        if (previousPen > currentPen + PEN_TOLERANCE_EM * maxOf(sizeAt(lineStart), 1f)) break
+        val previousTop = topAt(previous)
+        val currentTop = topAt(lineStart)
+        if (previousTop.isFinite() && currentTop.isFinite() &&
+            abs(previousTop - currentTop) > bodySize * 1.5f
+        ) break
+        lineStart = previous
+    }
+    var lineEnd = endExclusive
+    while (lineEnd < count) {
+        val nextText = textAt(lineEnd)
+        if (nextText.isEmpty()) {
+            lineEnd += 1
+            continue
+        }
+        if (nextText == "\r" || nextText == "\n") break
+        val previous = lineEnd - 1
+        val previousPen = penXAt(previous)
+        val nextPen = penXAt(lineEnd)
+        if (!previousPen.isFinite() || !nextPen.isFinite()) break
+        if (nextPen < previousPen - PEN_TOLERANCE_EM * maxOf(sizeAt(lineEnd), 1f)) break
+        val previousTop = topAt(previous)
+        val nextTop = topAt(lineEnd)
+        if (previousTop.isFinite() && nextTop.isFinite() &&
+            abs(previousTop - nextTop) > bodySize * 1.5f
+        ) break
+        lineEnd += 1
+    }
+    var bodyTop = Float.NEGATIVE_INFINITY
+    var hasBody = false
+    for (i in lineStart until lineEnd) {
+        val text = textAt(i)
+        if (text.isBlank()) continue
+        if (text == "\r" || text == "\n") continue
+        val size = sizeAt(i)
+        if (!size.isFinite() || size <= cueSize) continue
+        val top = topAt(i)
+        if (!top.isFinite()) continue
+        if (top > bodyTop) bodyTop = top
+        hasBody = true
+    }
+    if (!hasBody) return false
+    val markerSize = (start until endExclusive).map { sizeAt(it) }.filter { it.isFinite() }.maxOrNull() ?: return false
+    val markerTop = (start until endExclusive).map { topAt(it) }.filter { it.isFinite() }.maxOrNull() ?: return false
+    // The line's baseline from its tallest body ink, then the top a glyph of the marker's own size would
+    // have sitting on that baseline: anything more than a small rise above that is a superscript.
+    val baseline = bodyTop - ASCENDER_EM * bodySize
+    val unraisedTop = baseline + ASCENDER_EM * markerSize
+    return markerTop - unraisedTop > SUPERSCRIPT_RISE_EM * bodySize
+}
+
+// ---------------------------------------------------------------------------------------------------
 // Emission
 // ---------------------------------------------------------------------------------------------------
 
@@ -494,6 +800,36 @@ private const val MIN_INDENT_PT = 4f
 
 /** Extra leading before a line, in multiples of the page's own line pitch, that separates paragraphs. */
 private const val PARAGRAPH_GAP_PITCH = 1.45f
+
+/** An opening capital has to be at least this many times the paragraph's own size to be a drop cap. */
+private const val DROP_CAP_MIN_SCALE = 2f
+
+/** Largest opening-capital scale a class is emitted for; a larger one is set at this size. */
+private const val DROP_CAP_MAX_SCALE = 6f
+
+/** Opening-capital sizes go in half steps so a small set of CSS classes covers every page. */
+private const val DROP_CAP_SCALE_STEP = 0.5f
+
+private val DROP_CAP_SCALES = listOf(2f, 2.5f, 3f, 3.5f, 4f, 4.5f, 5f, 5.5f, 6f)
+
+/** Class suffix for an opening capital at [scale], quantized to the classes the header defines. */
+private fun dropCapClassSuffix(scale: Float): String {
+    val quantized = (scale.coerceIn(DROP_CAP_MIN_SCALE, DROP_CAP_MAX_SCALE) / DROP_CAP_SCALE_STEP)
+        .roundToInt() * DROP_CAP_SCALE_STEP
+    val whole = quantized.toInt()
+    return if (quantized == whole.toFloat()) whole.toString() else "$whole-5"
+}
+
+/**
+ * CSS for the opening-capital sizes, one class per half step.
+ *
+ * A generated document is sanitized on import, which strips inline `style` attributes, so the size has
+ * to live in a class the header stylesheet can select rather than in a `style` on the span.
+ */
+private val DROP_CAP_CSS_RULES: String = DROP_CAP_SCALES.joinToString("\n        ") { scale ->
+    val value = if (scale == scale.toInt().toFloat()) "${scale.toInt()}em" else "${scale}em"
+    ".dropcap-${dropCapClassSuffix(scale)} { font-size: $value; }"
+}
 
 /** A line that ends this far short of the page's right edge closes its paragraph. */
 private const val SHORT_LINE_EM = 1.2f
@@ -554,6 +890,11 @@ object SharedPdfReflowHtml {
         hr { border: none; border-top: 1px solid currentColor; opacity: 0.25; margin: 1.2em 0; }
         table { border-collapse: collapse; margin: 0.8em 0; max-width: 100%; }
         th, td { border: 1px solid currentColor; padding: 0.15em 0.45em; vertical-align: top; }
+        .footnotes { font-size: 0.85em; line-height: 1.4; margin-top: 1.4em; }
+        .footnotes p { text-indent: 0; margin: 0.35em 0; }
+        .footnotes hr { margin: 2em 0 1em; opacity: 0.35; }
+        .dropcap { float: left; line-height: 1; margin: 0 0.12em 0 0; }
+        $DROP_CAP_CSS_RULES
         </style>
         </head>
         <body>
@@ -620,8 +961,9 @@ object SharedPdfReflowHtml {
 
     fun buildPageHtml(
         page: SharedPdfReflowPage,
-        headerFooterStrings: Set<String> = emptySet()
-    ): String = emit(page, headerFooterStrings, baseSize = null)
+        headerFooterStrings: Set<String> = emptySet(),
+        buildLines: SharedPdfReflowLineSource? = null
+    ): String = emit(page, headerFooterStrings, baseSize = null, buildLines = buildLines)
 
     /**
      * @param documentBaseSize the passing's body size ([documentBaseSize]); null measures this page
@@ -630,26 +972,32 @@ object SharedPdfReflowHtml {
     fun buildPageHtml(
         page: SharedPdfReflowPage,
         headerFooterStrings: Set<String>,
-        documentBaseSize: Float?
-    ): String = emit(page, headerFooterStrings, baseSize = documentBaseSize)
+        documentBaseSize: Float?,
+        buildLines: SharedPdfReflowLineSource? = null
+    ): String = emit(page, headerFooterStrings, baseSize = documentBaseSize, buildLines = buildLines)
 
     private fun emit(
         page: SharedPdfReflowPage,
         headerFooterStrings: Set<String>,
-        baseSize: Float?
+        baseSize: Float?,
+        buildLines: SharedPdfReflowLineSource?
     ): String {
-        if (page.elements.isEmpty()) return buildEmptyPageSection(page.pageNumber)
-        val lines = page.visibleTextLines(headerFooterStrings)
+        // The page's lines are rebuilt here when a source is given, because cues need the page's body
+        // size and edges, and this is where those are measured. Without a source the caller's lines
+        // read exactly as they always did.
+        val pageIn = resolvedPage(page, buildLines, baseSize)
+        if (pageIn.elements.isEmpty()) return buildEmptyPageSection(pageIn.pageNumber)
+        val lines = pageIn.visibleTextLines(headerFooterStrings)
         if (lines.isEmpty()) {
-            val hasImages = page.elements.any { it is SharedPdfReflowImageElement }
-            if (hasImages) return buildPageBodyHtml(page, emptyList(), baseSize ?: DEFAULT_BASE_SIZE)
-            return buildEmptyPageSection(page.pageNumber)
+            val hasImages = pageIn.elements.any { it is SharedPdfReflowImageElement }
+            if (hasImages) return buildPageBodyHtml(pageIn, emptyList(), baseSize ?: DEFAULT_BASE_SIZE)
+            return buildEmptyPageSection(pageIn.pageNumber)
         }
         val resolvedBase = baseSize
-            ?: documentBaseSize(listOf(page))
+            ?: documentBaseSize(listOf(pageIn))
             ?: lines.maxOfOrNull { it.maxSize }
             ?: DEFAULT_BASE_SIZE
-        return buildPageBodyHtml(page, lines, resolvedBase)
+        return buildPageBodyHtml(pageIn, lines, resolvedBase)
     }
 
     /**
@@ -668,12 +1016,69 @@ object SharedPdfReflowHtml {
         visibleLines: List<SharedPdfReflowTextLine>,
         baseSize: Float
     ): String {
-        val layout = SharedPdfReflowLineLayout.of(visibleLines, baseSize)
         val out = StringBuilder()
         out.append("<section class=\"page-section\">\n")
 
+        // Notes are recognised before the page is measured: a note sits at the foot in small type and
+        // would otherwise move the page's margins, line pitch and column vote. A note is collected from
+        // its marker at the body's left edge below the body; its lines leave reading order here and are
+        // written once after the body, where the note was printed.
+        val noteTypeCeiling = baseSize * FOOTNOTE_CUE_SIZE_RATIO
+        val bodyTypeLines = visibleLines.filter { it.hasGeometry && it.maxSize > noteTypeCeiling }
+        // A page of notes alone has no body line to take the edge from; the page's own leftmost text
+        // still starts its notes flush left.
+        val textLeft = bodyTypeLines.minOfOrNull { it.startX }
+            ?: visibleLines.filter { it.hasGeometry }.minOfOrNull { it.startX }
+            ?: Float.NaN
+        val lowestBodyBaseline = bodyTypeLines.minOfOrNull { it.baselineY } ?: Float.NaN
+        val notes = LinkedHashMap<String, MutableList<SharedPdfReflowTextLine>>()
+        val noteLines = HashSet<SharedPdfReflowTextLine>()
+        run {
+            var current: String? = null
+            var previousNoteLine: SharedPdfReflowTextLine? = null
+            visibleLines.forEach { line ->
+                val marker = if (textLeft.isFinite()) {
+                    noteMarkerLabel(line, baseSize, textLeft, lowestBodyBaseline)
+                } else {
+                    null
+                }
+                val previousNote = previousNoteLine
+                val continuesNote = marker == null && previousNote != null &&
+                    line.hasGeometry && line.maxSize <= noteTypeCeiling &&
+                    line.baselineY < previousNote.baselineY &&
+                    previousNote.baselineY - line.baselineY <= baseSize * 2.5f &&
+                    line.startX - textLeft <= maxOf(baseSize * 2.5f, 8f)
+                when {
+                    marker != null -> {
+                        val body = line.dropLeadingChars(marker.length)
+                        notes.getOrPut(marker) { mutableListOf() } += body
+                        current = marker
+                        previousNoteLine = line
+                        noteLines += line
+                    }
+                    continuesNote -> {
+                        val label = current ?: return@forEach
+                        notes.getValue(label) += line
+                        previousNoteLine = line
+                        noteLines += line
+                    }
+                    else -> previousNoteLine = null
+                }
+            }
+        }
+        val layout = SharedPdfReflowLineLayout.of(visibleLines.filter { it !in noteLines }, baseSize)
+
         var open = OpenBlock.NONE
         var openList = OpenList.NONE
+
+        // Every label the page has a note for gets its target before the body starts, so a reference is
+        // a link from the first line. The page number keeps the ids unique across the whole document: a
+        // note is printed with "1" again on every page, so a bare label would collide.
+        val targets: Map<String, String> = LinkedHashMap<String, String>().apply {
+            notes.keys.forEachIndexed { index, label ->
+                put(label, "reflow-note-${page.pageNumber}-${index + 1}")
+            }
+        }
 
         // The table being emitted: its rows, and how many of them are already out. A row is emitted whole
         // the first time any of its cells is reached, and the remaining cells are then skipped, so the
@@ -694,7 +1099,7 @@ object SharedPdfReflowHtml {
                 out.append("<tr>")
                 row.forEach { cell ->
                     out.append("<td style=\"text-align:left; padding:0.2em 0.6em;\">")
-                    out.append(cell.renderSpans(dropWrapHyphen = false))
+                    out.append(cell.renderSpans(dropWrapHyphen = false, footnoteTargets = targets))
                     out.append("</td>")
                 }
                 out.append("</tr>\n")
@@ -752,6 +1157,28 @@ object SharedPdfReflowHtml {
             placed.sortedBy { layout.columnOf(it.line) } + unplaced
         }
         var previousBody: SharedPdfReflowTextLine? = null
+        /** The line that carried a standalone opening capital, whose following line continues its word. */
+        var lastDropCapLine: SharedPdfReflowTextLine? = null
+
+        /**
+         * The lines continuing the paragraph that opens at [index].
+         *
+         * A capital that holds its own line sits on a baseline of its own, so the paragraph starts at the
+         * line after it and runs on from there; a cap set beside the opening word shares that line's
+         * baseline and the paragraph starts where the line does.
+         */
+        fun paragraphAfter(index: Int): List<SharedPdfReflowTextLine> {
+            val following = mutableListOf<SharedPdfReflowTextLine>()
+            var previous: SharedPdfReflowTextLine? = null
+            for (next in index + 1 until elements.size) {
+                val line = (elements[next] as? SharedPdfReflowTextElement)?.line
+                    ?.takeIf { it in visible && it !in noteLines } ?: continue
+                if (previous != null && !layout.continuesOpenBlock(line, previous)) break
+                following += line
+                previous = line
+            }
+            return following
+        }
 
         /**
          * The next body line on the page in *reading* order, skipping images and suppressed elements: a
@@ -760,7 +1187,9 @@ object SharedPdfReflowHtml {
         fun nextBodyAfter(index: Int): SharedPdfReflowTextLine? {
             for (next in index + 1 until elements.size) {
                 val candidate = elements[next]
-                if (candidate is SharedPdfReflowTextElement && candidate.line in visible) return candidate.line
+                if (candidate is SharedPdfReflowTextElement &&
+                    candidate.line in visible && candidate.line !in noteLines
+                ) return candidate.line
             }
             return null
         }
@@ -794,12 +1223,16 @@ object SharedPdfReflowHtml {
 
                 is SharedPdfReflowTextElement -> {
                     val line = element.line
+                    if (line in noteLines) return@forEachIndexed
                     if (line !in visible) return@forEachIndexed
                     // Markers are matched on the raw line and stripped from its spans: `trim()` drops the
                     // bullet character and the space after it, leaving "alpha" to be read as body text.
                     val bullet = line.text.bulletPrefixLength()
                     val number = NUMBERED_ITEM.find(line.text.trimStart())
-                    val heading = layout.headingLevel(line)
+                    // An opening capital standing alone is as large as a title on purpose: the paragraph
+                    // it opens is body text, measured by the lines that follow it.
+                    val dropCap = layout.dropCapScaleOf(line, paragraphAfter(index))
+                    val heading = if (dropCap > 0f) 0 else layout.headingLevel(line.maxSize)
                     val dropWrapHyphen = layout.joinOf(nextBodyAfter(index) ?: line, line).isHyphenated
 
                     // A table is read row by row, so however the cells are ordered coming in this cell
@@ -828,9 +1261,12 @@ object SharedPdfReflowHtml {
 
                         heading > 0 -> {
                             closeAll()
-                            out.append(
-                                "<h$heading>${line.renderSpans(insideHeading = true, dropWrapHyphen = dropWrapHyphen)}</h$heading>\n"
+                            val rendered = line.renderSpans(
+                                insideHeading = true,
+                                dropWrapHyphen = dropWrapHyphen,
+                                footnoteTargets = targets
                             )
+                            out.append("<h$heading>$rendered</h$heading>\n")
                         }
 
                         bullet > 0 -> {
@@ -840,7 +1276,13 @@ object SharedPdfReflowHtml {
                                 out.append("<ul>\n")
                                 openList = OpenList.UL
                             }
-                            out.append("<li>${line.renderSpans(stripLeading = bullet, dropWrapHyphen = dropWrapHyphen)}")
+                            out.append(
+                                "<li>${line.renderSpans(
+                                    stripLeading = bullet,
+                                    dropWrapHyphen = dropWrapHyphen,
+                                    footnoteTargets = targets
+                                )}"
+                            )
                             open = OpenBlock.LIST_ITEM
                             previousBody = line
                         }
@@ -853,7 +1295,11 @@ object SharedPdfReflowHtml {
                                 openList = OpenList.OL
                             }
                             out.append(
-                                "<li>${line.renderSpans(stripLeading = number.range.last + 1, dropWrapHyphen = dropWrapHyphen)}"
+                                "<li>${line.renderSpans(
+                                    stripLeading = number.range.last + 1,
+                                    dropWrapHyphen = dropWrapHyphen,
+                                    footnoteTargets = targets
+                                )}"
                             )
                             open = OpenBlock.LIST_ITEM
                             previousBody = line
@@ -862,20 +1308,28 @@ object SharedPdfReflowHtml {
                         else -> {
                             // The block that is open *now*, before this line can change it.
                             val openBlock = open
-                                                val continues = openBlock != OpenBlock.NONE &&
+                            val continues = openBlock != OpenBlock.NONE &&
                                 layout.continuesOpenBlock(line, previousBody, isListItem = openBlock == OpenBlock.LIST_ITEM)
+                            val rendered = line.renderSpans(
+                                footnoteTargets = targets,
+                                dropWrapHyphen = dropWrapHyphen,
+                                dropCapScale = if (continues) 0f else dropCap
+                            )
                             if (continues) {
-                                if (layout.joinOf(line, previousBody).needsSpace) out.append(" ")
-                                out.append(line.renderSpans(dropWrapHyphen = dropWrapHyphen))
+                                // A standalone opening capital is the first letter of the next line's word,
+                                // so that line continues the word rather than starting a new one.
+                                val afterStandaloneDropCap = previousBody === lastDropCapLine &&
+                                    previousBody?.text?.trim()?.length == 1
+                                if (layout.joinOf(line, previousBody).needsSpace && !afterStandaloneDropCap) {
+                                    out.append(" ")
+                                }
+                                out.append(rendered)
                             } else {
                                 openParagraph()
-                                out.append(line.renderSpans(dropWrapHyphen = dropWrapHyphen))
+                                out.append(rendered)
                             }
                             previousBody = line
-                            // Only a block that was already open can end on this line: the first line of a
-                            // paragraph is followed by the rest of that paragraph, so it ends nothing even
-                            // when the text sits short of the margin.
-                            if (continues && !layout.isRunIn(line) && layout.endsParagraph(line)) closeAll()
+                            if (dropCap > 0f) lastDropCapLine = line
                         }
                     }
                 }
@@ -883,8 +1337,58 @@ object SharedPdfReflowHtml {
         }
 
         closeAll()
+        writeNotes(out, notes, targets)
         out.append("</section>\n")
         return out.toString()
+    }
+
+    /**
+     * The page with its cues resolved, measuring first whatever the caller needs measured.
+     *
+     * The body size comes from the passing when the caller has it, or from this page when it does not;
+     * the caller's line builder is then asked for the page again with that size so every platform reads
+     * a footnote reference the same way.
+     */
+    private fun resolvedPage(
+        page: SharedPdfReflowPage,
+        buildLines: SharedPdfReflowLineSource?,
+        baseSize: Float?
+    ): SharedPdfReflowPage {
+        if (buildLines == null) return page
+        val probeLines = page.visibleTextLines(emptySet()).filter { it.hasGeometry }
+        // One line is not a page: there is no leading to measure and no body to read anything against,
+        // so the caller's lines stand as they are. Every real page has more than one.
+        if (probeLines.size < 2) return page
+        val bodySize = baseSize ?: documentBaseSize(listOf(page)) ?: DEFAULT_BASE_SIZE
+        val rebuilt = buildLines.linesFor(bodySize)
+        return rebuilt?.let { page.copy(elements = it) } ?: page
+    }
+
+    /**
+     * The page's notes, under a rule, marked so the reader can style them apart from the body.
+     *
+     * The note keeps the label it was printed with: the text's reference links to this marker by its note
+     * id, while the note itself carries the number the page actually shows.
+     */
+    private fun writeNotes(
+        out: StringBuilder,
+        notes: Map<String, List<SharedPdfReflowTextLine>>,
+        targets: Map<String, String>
+    ) {
+        if (notes.isEmpty()) return
+        out.append("<div class=\"footnotes\">\n")
+        out.append("<hr/>\n")
+        notes.forEach { (label, lines) ->
+            out.append("<p id=\"${targets.getValue(label)}\">")
+            out.append("<sup>${label.escapeSharedPdfReflowHtml()}</sup>\u00A0")
+            out.append(
+                lines.map { it.renderSpans(footnoteTargets = targets).trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" ")
+            )
+            out.append("</p>\n")
+        }
+        out.append("</div>\n")
     }
 
     private enum class OpenBlock { NONE, PARAGRAPH, LIST_ITEM }
@@ -914,10 +1418,15 @@ internal fun SharedPdfReflowPage.visibleTextLines(headerFooterStrings: Set<Strin
 private fun SharedPdfReflowTextLine.renderSpans(
     insideHeading: Boolean = false,
     stripLeading: Int = 0,
-    dropWrapHyphen: Boolean = false
+    dropWrapHyphen: Boolean = false,
+    /** Reference targets by note label, once the page's notes are known. */
+    footnoteTargets: Map<String, String> = emptyMap(),
+    /** Scale of an opening capital, or 0 when this line does not open a paragraph. */
+    dropCapScale: Float = 0f
 ): String {
     val out = StringBuilder()
     var remaining = stripLeading
+    var isFirstSpan = true
     spans.forEach { span ->
         var text = span.text
         if (remaining > 0) {
@@ -942,7 +1451,20 @@ private fun SharedPdfReflowTextLine.renderSpans(
             else -> emptyList()
         }
         tags.forEach { out.append("<$it>") }
-        out.append(text.substring(firstNonSpace, lastNonSpace + 1).escapeSharedPdfReflowHtml())
+        val run = text.substring(firstNonSpace, lastNonSpace + 1).escapeSharedPdfReflowHtml()
+        val target = span.cue?.let { footnoteTargets[it.label] }
+        // A drop cap is the paragraph's first letter, set by a class because imported HTML drops inline
+        // styles: the stylesheet in the header carries the size.
+        val opensParagraph = isFirstSpan && dropCapScale > 0f && !insideHeading && stripLeading == 0
+        isFirstSpan = false
+        when {
+            opensParagraph -> out.append(
+                "<span class=\"dropcap dropcap-${dropCapClassSuffix(dropCapScale)}\">$run</span>"
+            )
+            target != null -> out.append("<sup><a href=\"#$target\">$run</a></sup>")
+            span.cue != null -> out.append("<sup>$run</sup>")
+            else -> out.append(run)
+        }
         tags.asReversed().forEach { out.append("</$it>") }
         out.append(text.substring(lastNonSpace + 1).escapeSharedPdfReflowHtml())
     }
@@ -1038,7 +1560,8 @@ internal val LineJoin.isHyphenated: Boolean
  */
 internal class SharedPdfReflowLineLayout(
     private val hasGeometry: Boolean,
-    private val bodyLeft: Float,
+    /** Left edge of the page's text, which is where a line — and so a note's marker — starts. */
+    val bodyLeft: Float,
     private val bodyRight: Float,
     private val linePitch: Float,
     private val widestBodyLine: Float,
@@ -1239,10 +1762,8 @@ internal class SharedPdfReflowLineLayout(
             }
         }
 
-    fun headingLevel(line: SharedPdfReflowTextLine): Int {
-        val size = line.maxSize
-        return HEADING_THRESHOLDS.indexOfFirst { size > baseSize * it } + 1
-    }
+    /** Heading depth of a line set at this [size]; 0 for body text. */
+    fun headingLevel(size: Float): Int = HEADING_THRESHOLDS.indexOfFirst { size > baseSize * it } + 1
 
     fun isRule(line: SharedPdfReflowTextLine): Boolean {
         val trimmed = line.text.trim()
@@ -1269,10 +1790,44 @@ internal class SharedPdfReflowLineLayout(
         // A list item's text is set inside the list indent, so prose that returns to the body margin ends
         // the list instead of being swallowed by its last item.
         if (isListItem && isAtBodyMargin(line)) return false
-        if (previous.baselineY - line.baselineY > linePitch * PARAGRAPH_GAP_PITCH + baseSize * 0.05f) return false
-        if (endsSentence(previous.text)) return false
+        if (bodyLineTop(previous) - bodyLineTop(line) > linePitch * PARAGRAPH_GAP_PITCH + baseSize * 0.05f) return false
+        if (endsParagraphBefore(previous, line)) return false
         return true
     }
+
+    /**
+     * Whether [previous] closed a paragraph before [next], which starts at the body margin with normal
+     * leading.
+     *
+     * A line that stops short of the margin ends a paragraph only when it completes a sentence, and only
+     * when the first word of the next line would have fitted on it: ragged-right prose wraps where the
+     * next word no longer fits, so a short line there is a wrap and not a paragraph end. A full-width line
+     * ending a sentence is the same paragraph continuing — punctuation alone is no proof of a break.
+     */
+    private fun endsParagraphBefore(
+        previous: SharedPdfReflowTextLine,
+        next: SharedPdfReflowTextLine
+    ): Boolean {
+        if (isRunIn(previous)) return false
+        val right = columnRightOf(previous)
+        if (previous.endX >= right - SHORT_LINE_EM * baseSize) return false
+        if (!endsSentence(previous.text)) return false
+        val firstWord = next.text.trimStart().takeWhile { !it.isWhitespace() }
+        if (firstWord.isEmpty()) return true
+        val glyphs = next.text.count { !it.isWhitespace() }.coerceAtLeast(1)
+        val charWidth = (next.endX - next.startX) / glyphs
+        val needed = previous.endX + charWidth * 0.5f + charWidth * firstWord.length
+        return needed <= right + baseSize * 0.25f
+    }
+
+    /**
+     * A line's top as its body text sees it.
+     *
+     * A line carrying a large opening capital keys on that capital's taller top, which would otherwise
+     * read as extra leading before the next body line and split the paragraph under its own drop cap.
+     */
+    private fun bodyLineTop(line: SharedPdfReflowTextLine): Float =
+        line.baselineY - maxOf(0f, line.maxSize - baseSize) * ASCENDER_EM
 
     /** Whether the line starts inside an indent rather than at the body's left edge. */
     fun isIndented(line: SharedPdfReflowTextLine): Boolean =
@@ -1295,19 +1850,10 @@ internal class SharedPdfReflowLineLayout(
      * A column is its own measure: measured against the page's widest line every line in a column looks
      * like a run-in heading, and each one then starts a paragraph of its own.
      */
-    private fun columnWidthOf(line: SharedPdfReflowTextLine): Float {
+    fun columnWidthOf(line: SharedPdfReflowTextLine): Float {
         if (columnStarts.size < 2) return widestBodyLine
         val left = columnStarts[columnOf(line)]
         return columnRightOf(line) - left
-    }
-
-    /** A short last line (or a run-in heading) closes the paragraph. */
-    fun endsParagraph(line: SharedPdfReflowTextLine): Boolean {
-        if (!hasGeometry || !line.hasGeometry) return true
-        if (isRunIn(line)) return false
-        // A column is a measure of its own: its last line is short against its own right edge, which for
-        // every column but the last sits well inside the page's.
-        return line.endX < columnRightOf(line) - SHORT_LINE_EM * baseSize
     }
 
     /**
@@ -1327,6 +1873,44 @@ internal class SharedPdfReflowLineLayout(
         // gutter between them is not part of either, and counting it made every line of a column look
         // short of its margin and so end a paragraph on its own.
         return columnExtents.getOrElse(columnOf(line)) { bodyRight }
+    }
+
+    /**
+     * How much larger this paragraph's opening capital is than the paragraph, or 0 when it opens
+     * straight into the text.
+     *
+     * A drop cap is a paragraph's first glyph set at two or more times the line it belongs to. A capital
+     * followed directly by more capitals ("A" + "PPLE") is a word set in caps with a large initial, not a
+     * drop cap; a drop cap's next letter is lowercase ("T" + "his") or its word is a space away ("A
+     * paragraph"). Only a paragraph's first line is offered here, so no lookbehind is needed.
+     */
+    fun dropCapScaleOf(
+        line: SharedPdfReflowTextLine,
+        continuation: List<SharedPdfReflowTextLine>
+    ): Float {
+        if (!hasGeometry || !line.hasGeometry) return 0f
+        val firstSpan = line.spans.firstOrNull { it.text.isNotBlank() } ?: return 0f
+        val glyph = firstSpan.text.firstOrNull { !it.isWhitespace() } ?: return 0f
+        if (!glyph.isLetter()) return 0f
+        val afterGlyph = firstSpan.text.drop(firstSpan.text.indexOf(glyph) + 1)
+        if (afterGlyph.any { !it.isWhitespace() }) return 0f
+        val afterLetter = line.text.trim().drop(1)
+        val adjacent = afterLetter.isNotEmpty() && !afterLetter.first().isWhitespace()
+        val nextCharacter = afterLetter.firstOrNull { !it.isWhitespace() }
+            ?: continuation.firstOrNull { it.text.isNotBlank() }?.text?.trim()?.firstOrNull()
+        if (adjacent && nextCharacter?.isUpperCase() == true) return 0f
+        // A cap wide enough to hold its own line often is its own line, so the size it is measured
+        // against comes from the paragraph it opens rather than from its own line.
+        val paragraphSize = line.spans
+            .dropWhile { it !== firstSpan }
+            .drop(1)
+            .filter { it.text.isNotBlank() }
+            .maxOfOrNull { it.size }
+            ?: continuation.firstOrNull { it.maxSize <= baseSize * 1.001f }?.maxSize
+            ?: return 0f
+        if (paragraphSize <= 0f) return 0f
+        val scale = firstSpan.size / paragraphSize
+        return if (scale >= DROP_CAP_MIN_SCALE) scale else 0f
     }
 
     /**

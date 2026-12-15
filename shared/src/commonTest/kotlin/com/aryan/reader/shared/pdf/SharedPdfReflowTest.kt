@@ -78,10 +78,15 @@ class SharedPdfReflowTest {
     fun `a wide gap between glyphs ends a table cell`() {
         // Gaps measured on a real table page: 76.6 and 97.1 pt inside one row set at 10 pt type.
         val text = "Region Q1 Q2"
-        // The run's own left edges: pdfium reports the cell separators, not the words.
-        val lefts = floatArrayOf(72.76f, 78.2f, 84.1f, 89.9f, 95.4f, 101.2f, 177.0f, 182.4f, 188.1f)
-        // Each glyph ends just before the next one begins, except where a cell gap opens.
-        val rights = FloatArray(lefts.size) { i -> if (i + 1 < lefts.size) lefts[i + 1] - 2.8f else lefts[i] + 4f }
+        // Per-glyph left edges: the space between cells is a very wide advance, not a word space.
+        val lefts = floatArrayOf(
+            72f, 77f, 82f, 87f, 92f, 97f,
+            101f,
+            177f, 182f,
+            187f,
+            260f, 265f
+        )
+        val rights = FloatArray(lefts.size) { i -> lefts[i] + if (text[i] == ' ') 2f else 4.5f }
 
         val lines = buildReaderReflowTextLines(
             count = text.length,
@@ -89,10 +94,10 @@ class SharedPdfReflowTest {
             sizeAt = { 10f },
             boldAt = { false },
             italicAt = { false },
-            penXAt = { i -> lefts[i.coerceIn(0, lefts.lastIndex)] },
+            penXAt = { i -> lefts[i] },
             glyphTopAt = { 700f },
             isWrapped = true,
-            glyphRightAt = { i -> rights[i.coerceIn(0, rights.lastIndex)] }
+            glyphRightAt = { i -> rights[i] }
         )
 
         assertTrue(lines.size > 1, "a 76 pt gap must end a cell: ${lines.map { it.text }}")
@@ -448,7 +453,12 @@ class SharedPdfReflowTest {
     @Test
     fun `heading levels are relative to the document, not to the page`() {
         // Page 3 is mostly footnotes at 8 pt; page 4 is all headings at 14 pt over 10 pt body.
-        val footnoted = pageOf(line("Body text on the page", size = 10f), line("a footnote", size = 8f), line("another note", size = 8f))
+        val footnoted = pageOf(
+            line("Body text on the page", size = 10f),
+            line("body text that runs on to the margin of the page", size = 10f),
+            line("a footnote", size = 8f),
+            line("another note", size = 8f)
+        )
         val headingHeavy = pageOf(
             line("Heading text", size = 14f),
             line("body that runs on", size = 10f),
@@ -462,7 +472,7 @@ class SharedPdfReflowTest {
         val footnoteHtml = SharedPdfReflowHtml.buildPageHtml(footnoted, emptySet(), base)
 
         assertTrue("<h2>Heading text</h2>" in headingHtml, headingHtml)
-        assertFalse("<h" in footnoteHtml, footnoteHtml)
+        assertFalse(Regex("<h[1-6]>").containsMatchIn(footnoteHtml), footnoteHtml)
     }
 
     @Test
@@ -519,6 +529,81 @@ class SharedPdfReflowTest {
         ).buildHtml()
 
         assertTrue("<p>Run-in heading and the text that follows it on a fresh indented line.</p>" in html, html)
+    }
+
+    @Test
+    fun `a full line ending a sentence does not split the paragraph`() {
+        val page = pageOf(
+            geometryLine(
+                "The first sentence ends here. The next sentence starts on",
+                x = BODY_LEFT, baseline = 700f, endX = BODY_LEFT + BODY_WIDTH
+            ),
+            geometryLine(
+                "this line and the paragraph carries on to the margin here",
+                x = BODY_LEFT, baseline = 684f, endX = BODY_LEFT + BODY_WIDTH
+            ),
+            geometryLine(
+                "until its last short line ends it.",
+                x = BODY_LEFT, baseline = 668f, endX = BODY_LEFT + 180f
+            )
+        )
+
+        val html = page.buildHtml()
+
+        assertTrue(
+            "<p>The first sentence ends here. The next sentence starts on this line and the paragraph " +
+                "carries on to the margin here until its last short line ends it.</p>" in html,
+            html
+        )
+    }
+
+    @Test
+    fun `a ragged short line is a wrap when the next word would not fit`() {
+        val page = pageOf(
+            geometryLine(
+                "A short line that ends its sentence here.",
+                x = BODY_LEFT, baseline = 700f, endX = BODY_LEFT + 300f
+            ),
+            geometryLine(
+                "extraordinarily long word starts the next line of this paragraph",
+                x = BODY_LEFT, baseline = 684f, endX = BODY_LEFT + BODY_WIDTH
+            ),
+            geometryLine(
+                "and the paragraph continues down the page to its own end.",
+                x = BODY_LEFT, baseline = 668f, endX = BODY_LEFT + 360f
+            )
+        )
+
+        val html = page.buildHtml()
+
+        assertTrue(
+            "<p>A short line that ends its sentence here. extraordinarily long word starts the next line " +
+                "of this paragraph and the paragraph continues down the page to its own end.</p>" in html,
+            html
+        )
+    }
+
+    @Test
+    fun `a short sentence-ending line ends the paragraph when the next word would fit`() {
+        val page = pageOf(
+            geometryLine(
+                "A paragraph ends on this short line.",
+                x = BODY_LEFT, baseline = 700f, endX = BODY_LEFT + 200f
+            ),
+            geometryLine(
+                "A new paragraph starts at the margin and runs to the edge of the page here",
+                x = BODY_LEFT, baseline = 684f, endX = BODY_LEFT + BODY_WIDTH
+            ),
+            geometryLine(
+                "and continues to the end of the page with some more words",
+                x = BODY_LEFT, baseline = 668f, endX = BODY_LEFT + BODY_WIDTH
+            )
+        )
+
+        val html = page.buildHtml()
+
+        assertTrue("<p>A paragraph ends on this short line.</p>" in html, html)
+        assertTrue(html.contains("<p>A new paragraph starts at the margin"), html)
     }
 
     // --- Ordering --------------------------------------------------------------------------------
@@ -639,6 +724,9 @@ class SharedPdfReflowTest {
         /** Left edge of a list's item text. */
         const val LIST_LEFT = BODY_LEFT + 18f
         const val LINE_PITCH = 16
+
+        /** Width one character takes on the character-laid-out pages. */
+        const val WIDTH_PER_CHAR = 6f
         const val FIRST_BASELINE = 700
     }
 
@@ -671,6 +759,97 @@ class SharedPdfReflowTest {
         endX = endX
     )
 
+    // --- Footnotes and drop caps ----------------------------------------------------------------
+
+    @Test
+    fun `a raised reference points at the note printed at the foot of the page`() {
+        // Measured on a real page: body at 11, the reference at 7 raised, the note at 8 at the foot.
+        val chars = charsOf(
+            glyphs("A body line that mentions a source", baseline = 268f, size = 11f),
+            glyphs("1", baseline = 268f, top = 276.5f, size = 7f),
+            whitespace(baseline = 268f),
+            glyphs("A second body line carries the paragraph on to the margin and further", baseline = 250f, size = 11f),
+            glyphs("1  The first note", baseline = 79.6f, size = 8f)
+        )
+        val html = chars.buildHtml(bodySize = 11f)
+
+        assertTrue("<sup><a href=\"#reflow-note-1-1\">1</a></sup>" in html, html)
+        assertTrue("<div class=\"footnotes\"" in html, "the note is set apart at the foot")
+        assertTrue("<sup>1</sup>\u00A0The first note" in html, "the note keeps its printed marker")
+        assertTrue(html.indexOf("The first note") > html.indexOf("footnotes"), "the note is not body text")
+    }
+
+    @Test
+    fun `a number in the text is not a reference when it is not raised`() {
+        val chars = charsOf(
+            glyphs("One of the 2 sources cited here", baseline = 196f, size = 11f),
+            glyphs("1  The first note", baseline = 79.6f, size = 8f)
+        )
+        val html = chars.buildHtml(bodySize = 11f)
+
+        assertFalse("<sup><a href" in html, "a body-size digit is body text")
+    }
+
+    @Test
+    fun `a bare marker at the foot of the page is not a note`() {
+        val chars = charsOf(
+            glyphs("A body line", baseline = 196f, size = 11f),
+            glyphs("1", baseline = 79.6f, size = 8f)
+        )
+        val html = chars.buildHtml(bodySize = 11f)
+
+        assertFalse("<div class=\"footnotes\"" in html, "a reference that wrapped opens no note")
+    }
+
+    @Test
+    fun `a paragraph opening with a large capital is not a heading`() {
+        val chars = charsOf(
+            glyphs("T", baseline = 149.3f, top = 180.1f, size = 44f),
+            glyphs("his paragraph opens with a drop cap, and the lines that follow run full width",
+                baseline = 149.3f, size = 11f),
+            glyphs("and carry on to the next line of the page, as body text does", baseline = 131.3f, size = 11f),
+            glyphs("A second paragraph follows further down the page", baseline = 113.3f, size = 11f),
+            glyphs("and it too runs to the margin, so the page has a body", baseline = 95.3f, size = 11f)
+        )
+        val html = chars.buildHtml(bodySize = 11f)
+
+        assertFalse("<h1>" in html, "a drop cap does not make a heading")
+        assertTrue("<span class=\"dropcap dropcap-4\">T</span>" in html, html)
+        assertTrue(html.indexOf("his paragraph") > html.indexOf("</span>"), "the paragraph follows the capital")
+    }
+
+    @Test
+    fun `a word starting with a large letter is not a drop cap`() {
+        val chars = charsOf(
+            glyphs("A", baseline = 149.3f, top = 180.1f, size = 44f),
+            glyphs("PPLE", baseline = 149.3f, size = 11f),
+            glyphs("and this is a body line that follows on the page", baseline = 131.3f, size = 11f),
+            glyphs("and another body line continues the paragraph below", baseline = 113.3f, size = 11f)
+        )
+        val html = chars.buildHtml(bodySize = 11f)
+
+        assertFalse("class=\"dropcap" in html, "the rest of the word is set in capitals, not a drop cap")
+    }
+
+    @Test
+    fun `footnote ids are scoped to their page and drop caps are styled by the header`() {
+        val header = SharedPdfReflowHtml.buildGlobalHtmlHeader()
+        assertTrue(".footnotes" in header, header)
+        assertTrue(".dropcap-4 { font-size: 4em; }" in header, header)
+
+        val noted = pageOf(
+            line("Body line that runs to the margin of the page", size = 11f),
+            line("A second body line carries the paragraph on", size = 11f),
+            line("1  The first note", size = 8f)
+        )
+        val pageOne = SharedPdfReflowHtml.buildPageHtml(noted.copy(pageNumber = 1), emptySet(), 11f)
+        val pageTwo = SharedPdfReflowHtml.buildPageHtml(noted.copy(pageNumber = 2), emptySet(), 11f)
+
+        assertTrue("id=\"reflow-note-1-1\"" in pageOne, pageOne)
+        assertTrue("id=\"reflow-note-2-1\"" in pageTwo, pageTwo)
+    }
+
+    /** One character as a page would report it: its text, size, and where its ink starts. */
     private fun line(
         text: String,
         size: Float = 12f,
@@ -687,11 +866,78 @@ class SharedPdfReflowTest {
         endX = endX
     )
 
+    private class Glyph(val text: String, val size: Float, val top: Float, val baseline: Float) {
+        val isSpace: Boolean get() = text.isBlank()
+    }
+
+    private fun glyphs(
+        text: String,
+        baseline: Float,
+        size: Float = 11f,
+        /** Ink top; defaults to a full ascender above the baseline. */
+        top: Float = baseline + size * 0.7f
+    ): List<Glyph> = text.map { Glyph(it.toString(), size, top, baseline) }
+
+    private fun whitespace(baseline: Float, size: Float = 11f): List<Glyph> =
+        listOf(Glyph(" ", size, baseline, baseline))
+
     /**
-     * A page whose lines sit on their own baselines and whose width follows their text, so the paragraph
-     * rules see the geometry a real page has: a line that runs to the edge, or a short one that does not.
-     * Lines built with [line] carry no box; this supplies one. Pass [startX]/[endX] to override.
+     * Characters in reading order, laid out as a page through the same path the platforms use: the
+     * shared builder, the shared cue policy, and the emitter — nothing re-implemented for the test.
      */
+    private class LaidOutChars(parts: List<List<Glyph>>) {
+        private val glyphs = parts.flatten()
+        private val characters = glyphs.map { it.text }
+        private val lefts: FloatArray
+
+        init {
+            // The pen starts at the body margin on each new line (a changed baseline), which is how a
+            // page wraps: continuing on one baseline keeps the pen, a new baseline resets it left.
+            val left = FloatArray(glyphs.size)
+            var pen = BODY_LEFT
+            var currentBaseline = Float.NaN
+            glyphs.forEachIndexed { index, glyph ->
+                if (glyph.baseline != currentBaseline) {
+                    currentBaseline = glyph.baseline
+                    pen = BODY_LEFT
+                }
+                left[index] = pen
+                pen += WIDTH_PER_CHAR * characters[index].length
+            }
+            lefts = left
+        }
+
+        private fun textAt(index: Int): String = characters[index]
+        private fun sizeAt(index: Int): Float = glyphs[index].size
+        private fun topAt(index: Int): Float = glyphs[index].top
+        private fun leftAt(index: Int): Float = lefts[index]
+        private fun widthAt(index: Int): Float = WIDTH_PER_CHAR * characters[index].length
+
+        private fun lines(cues: Boolean, bodySize: Float) = buildReaderReflowTextLines(
+            count = characters.size,
+            textAt = ::textAt,
+            sizeAt = ::sizeAt,
+            boldAt = { false },
+            italicAt = { false },
+            penXAt = ::leftAt,
+            glyphTopAt = ::topAt,
+            isWrapped = true,
+            glyphRightAt = { index -> leftAt(index) + widthAt(index) },
+            spanCueAt = if (cues) sharedPdfReflowSpanCueResolver(
+                characters.size, ::textAt, ::sizeAt, ::topAt, ::leftAt, bodySize
+            ) else null
+        ).map(::SharedPdfReflowTextElement)
+
+        fun buildHtml(bodySize: Float): String = SharedPdfReflowHtml.buildPageHtml(
+            page = SharedPdfReflowPage(pageNumber = 1, elements = lines(cues = false, bodySize)),
+            headerFooterStrings = emptySet(),
+            // The emitter measures the page and asks for it again, which is what a platform does.
+            buildLines = { size -> lines(cues = true, size) }
+        )
+    }
+
+    private fun charsOf(vararg parts: List<Glyph>): LaidOutChars = LaidOutChars(parts.toList())
+
     private fun pageOf(vararg lines: SharedPdfReflowTextLine): SharedPdfReflowPage {
         val bodyWidth = lines.maxOfOrNull { it.text.trim().length }?.coerceAtLeast(1) ?: 1
         val laid = lines.mapIndexed { index, line ->

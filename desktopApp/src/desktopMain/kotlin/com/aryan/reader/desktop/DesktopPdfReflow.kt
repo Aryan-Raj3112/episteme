@@ -34,8 +34,9 @@ internal object DesktopPdfReflowGenerator {
                     if (pageIndex > firstPageIndex) {
                         writer.write("\n<page-break></page-break>\n")
                     }
-                    val page = DesktopPdfium.loadReflowPage(document, pageIndex)
-                    writer.write(SharedPdfReflowHtml.buildPageHtml(page, headerFooterStrings, documentBaseSize))
+                    writer.write(
+                        DesktopPdfium.buildReflowPageHtml(document, pageIndex, headerFooterStrings, documentBaseSize)
+                    )
                     if (pageIndex % 5 == 0 || pageIndex == document.pageCount - 1) {
                         val completedPages = pageIndex - firstPageIndex + 1
                         onProgress(completedPages.toFloat() / totalPagesToGenerate.toFloat())

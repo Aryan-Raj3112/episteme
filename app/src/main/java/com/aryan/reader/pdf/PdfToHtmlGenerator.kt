@@ -14,6 +14,7 @@ import com.aryan.reader.shared.pdf.isReflowJunkCode
 import com.aryan.reader.shared.pdf.isSharedPdfReflowStale
 import com.aryan.reader.shared.pdf.sharedPdfReflowElementOrder
 import com.aryan.reader.shared.pdf.sharedPdfReflowImagePlan
+import com.aryan.reader.shared.pdf.sharedPdfReflowSpanCueResolver
 import io.legere.pdfiumandroid.suspend.PdfDocumentKt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -136,28 +137,22 @@ object PdfToHtmlGenerator {
                         return@use SharedPdfReflowHtml.buildFallbackPageSection(pageNumber, rawText)
                     }
 
-                    val textLines = buildReaderReflowTextLines(
-                        count = actualCount,
-                        textAt = { index -> reflowCharText(rawText, index) },
-                        sizeAt = sizes::get,
-                        boldAt = { index -> weights[index] > 600 },
-                        italicAt = { index -> (flags[index] and PDFIUM_ITALIC_FLAG) != 0 },
-                        penXAt = { index -> SharedPdfReflowCharBox(charBoxes, index).left },
-                        glyphTopAt = { index -> SharedPdfReflowCharBox(charBoxes, index).top },
-                        isWrapped = charBoxes != null,
-                        glyphRightAt = charBoxes?.let { boxes ->
-                            { index: Int -> SharedPdfReflowCharBox(boxes, index).right }
-                        }
+                    val chars = PageChars(rawText, actualCount, sizes, weights, flags, charBoxes)
+                    val page = SharedPdfReflowPage(
+                        pageNumber = pageNumber,
+                        elements = sharedPdfReflowElementOrder(chars.lines() + images)
                     )
-                    val textElements = textLines.map(::SharedPdfReflowTextElement)
 
                     SharedPdfReflowHtml.buildPageHtml(
-                        page = SharedPdfReflowPage(
-                            pageNumber = pageNumber,
-                            elements = sharedPdfReflowElementOrder(textElements + images)
-                        ),
+                        page = page,
                         headerFooterStrings = repeatingHeadersAndFooters,
-                        documentBaseSize = documentBaseSize
+                        documentBaseSize = documentBaseSize,
+                        // The emitter knows the document's body size and a raised reference is defined
+                        // against it: it asks for the page again with that one extra fact.
+                        buildLines = { bodySize ->
+                            val images = page.elements.filter { it is SharedPdfReflowImageElement }
+                            sharedPdfReflowElementOrder(chars.lines(bodySize) + images)
+                        }
                     )
                 }
             } ?: SharedPdfReflowHtml.buildEmptyPageSection(pageIndex + 1)
@@ -165,6 +160,52 @@ object PdfToHtmlGenerator {
     } catch (error: Throwable) {
         Timber.tag(TAG).w(error, "Error extracting page $pageIndex")
         SharedPdfReflowHtml.buildEmptyPageSection(pageIndex + 1)
+    }
+
+    /**
+     * One page's characters, and the one way they become lines.
+     *
+     * Both passes need this — the page as it stands, and the page again once the emitter measures its
+     * text edges — and a footnote cue is the only difference between them.
+     */
+    private class PageChars(
+        private val rawText: String,
+        private val count: Int,
+        private val sizes: FloatArray,
+        private val weights: IntArray,
+        private val flags: IntArray,
+        private val boxes: FloatArray?
+    ) {
+        private fun textAt(index: Int): String = reflowCharText(rawText, index)
+        private fun sizeAt(index: Int): Float = sizes[index]
+        private fun topAt(index: Int): Float = SharedPdfReflowCharBox(boxes, index).top
+        private fun leftAt(index: Int): Float = SharedPdfReflowCharBox(boxes, index).left
+
+        /**
+         * This page's lines.
+         *
+         * @param bodySize the document's body size once the emitter has it; null resolves the lines as
+         * they are, with no footnote cues.
+         */
+        fun lines(bodySize: Float? = null): List<SharedPdfReflowTextElement> =
+            buildReaderReflowTextLines(
+                count = count,
+                textAt = ::textAt,
+                sizeAt = ::sizeAt,
+                boldAt = { index -> weights[index] > 600 },
+                italicAt = { index -> (flags[index] and PDFIUM_ITALIC_FLAG) != 0 },
+                penXAt = ::leftAt,
+                glyphTopAt = ::topAt,
+                isWrapped = boxes != null,
+                glyphRightAt = boxes?.let { boxes ->
+                    { index: Int -> SharedPdfReflowCharBox(boxes, index).right }
+                },
+                spanCueAt = if (bodySize == null || boxes == null) {
+                    null
+                } else {
+                    sharedPdfReflowSpanCueResolver(count, ::textAt, ::sizeAt, ::topAt, ::leftAt, bodySize)
+                }
+            ).map(::SharedPdfReflowTextElement)
     }
 
     private fun extractImages(

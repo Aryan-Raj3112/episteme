@@ -224,6 +224,7 @@ private fun extractIosReflowPage(
                 )
             }
 
+            val texts = Array(actualCount) { index -> reflowCharText(textPage, index) }
             val sizes = FloatArray(actualCount)
             val weights = IntArray(actualCount)
             val italicFlags = IntArray(actualCount)
@@ -246,27 +247,20 @@ private fun extractIosReflowPage(
                 }
             }
 
-            val textLines = buildReaderReflowTextLines(
-                count = actualCount,
-                textAt = { index -> reflowCharText(textPage, index) },
-                sizeAt = { index -> sizes[index] },
-                boldAt = { index -> weights[index] > 600 },
-                italicAt = { index -> (italicFlags[index] and 64) != 0 },
-                penXAt = { index -> SharedPdfReflowCharBox(boxes, index).left },
-                glyphTopAt = { index -> SharedPdfReflowCharBox(boxes, index).top },
-                isWrapped = true,
-                glyphRightAt = { index: Int -> SharedPdfReflowCharBox(boxes, index).right }
+            val chars = IosReflowChars(texts, sizes, weights, italicFlags, boxes)
+            val page = SharedPdfReflowPage(
+                pageNumber,
+                sharedPdfReflowElementOrder(chars.lines() + imageElements)
             )
-
-            val elements = sharedPdfReflowElementOrder(
-                imageElements + textLines.map { line -> SharedPdfReflowTextElement(line) }
-            )
-
+            // The emitter knows the document's body size and a raised reference is defined against it:
+            // it asks for the page again with that one extra fact, as Android does.
             return SharedPdfReflowHtml.buildPageHtml(
-                SharedPdfReflowPage(pageNumber, elements),
+                page,
                 headerFooterStrings,
-                documentBaseSize,
-            )
+                documentBaseSize
+            ) { bodySize ->
+                sharedPdfReflowElementOrder(chars.lines(bodySize) + imageElements)
+            }
         } finally {
             com.aryan.reader.shared.pdfium.c.FPDFText_ClosePage(textPage)
         }
@@ -275,6 +269,41 @@ private fun extractIosReflowPage(
     } finally {
         FPDF_ClosePage(page)
     }
+}
+
+private class IosReflowChars(
+    private val texts: Array<String>,
+    private val sizes: FloatArray,
+    private val weights: IntArray,
+    private val italicFlags: IntArray,
+    private val boxes: FloatArray
+) {
+    private fun textAt(index: Int): String = texts[index]
+    private fun sizeAt(index: Int): Float = sizes[index]
+    private fun topAt(index: Int): Float = SharedPdfReflowCharBox(boxes, index).top
+    private fun leftAt(index: Int): Float = SharedPdfReflowCharBox(boxes, index).left
+
+    /**
+     * This page's lines.
+     *
+     * @param bodySize the document's body size once the emitter has it; null resolves the lines as
+     * they are, with no footnote cues.
+     */
+    fun lines(bodySize: Float? = null): List<SharedPdfReflowTextElement> =
+        buildReaderReflowTextLines(
+            count = texts.size,
+            textAt = ::textAt,
+            sizeAt = ::sizeAt,
+            boldAt = { index -> weights[index] > 600 },
+            italicAt = { index -> (italicFlags[index] and 64) != 0 },
+            penXAt = ::leftAt,
+            glyphTopAt = ::topAt,
+            isWrapped = true,
+            glyphRightAt = { index: Int -> SharedPdfReflowCharBox(boxes, index).right },
+            spanCueAt = bodySize?.let { size ->
+                sharedPdfReflowSpanCueResolver(texts.size, ::textAt, ::sizeAt, ::topAt, ::leftAt, size)
+            }
+        ).map(::SharedPdfReflowTextElement)
 }
 
 private fun reflowItalicFlag(textPage: com.aryan.reader.shared.pdfium.c.FPDF_TEXTPAGE, index: Int): Int {
