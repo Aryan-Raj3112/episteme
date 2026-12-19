@@ -105,6 +105,36 @@ class IosReaderAiAdaptersTest {
         assertEquals("This action needs credits.", adapter.recap("context").error)
     }
 
+    @Test
+    fun proAccountSummarizesFreeButStillPaysForRecaps() = runTest {
+        val adapter = IosReaderAiAdapter(
+            settingsProvider = { ReaderAiByokSettings(modelForAll = "gemini:gemini-flash-lite-latest") },
+            accountStateProvider = {
+                IosReaderAiAccountState(
+                    isSignedIn = true,
+                    isProUser = true,
+                    credits = 0,
+                    walletMicros = 0L,
+                    walletMigrated = true,
+                )
+            },
+            authTokenProvider = { null },
+            workerUrlProvider = { "" },
+        )
+
+        // Pro passes the credit gate for summaries even with an empty wallet;
+        // without a worker URL it falls through to BYOK and asks for a key.
+        assertEquals(
+            "Add a gemini API key in AI settings.",
+            adapter.summarize("text").error,
+        )
+        // Story Recaps remain paid for everyone, Pro included (Android benchmark).
+        assertEquals(
+            "This action needs balance. Top up your wallet to continue.",
+            adapter.recap("context").error,
+        )
+    }
+
     private class FakeRecapCacheStorage : SharedSummaryCacheStorage {
         val files = mutableMapOf<String, String>()
         override fun read(fileName: String): String? = files[fileName]

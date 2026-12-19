@@ -246,6 +246,8 @@ import com.aryan.reader.shared.readerTabKind
 import com.aryan.reader.shared.SummarizationResult
 import com.aryan.reader.shared.formatSpendGuardCountdown
 import com.aryan.reader.shared.hasSpendableBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresCreditBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresPro
 import com.aryan.reader.shared.parseSpendGuardSentinel
 import com.aryan.reader.shared.spendableDisplayText
 import com.aryan.reader.shared.ui.animatedPadding
@@ -2934,7 +2936,7 @@ private fun PdfViewerScreenContent(
                         // too). No upsell when the user's own key covers
                         // definitions: the request routes through BYOK and
                         // never touches credits.
-                        if (BuildConfig.FLAVOR != "oss" && !isProUser && !isByokModelReady(context, AiFeature.DEFINE)) {
+                        if (BuildConfig.FLAVOR != "oss" && readerAiFeatureRequiresPro(AiFeature.DEFINE) && !isProUser && !isByokModelReady(context, AiFeature.DEFINE)) {
                             showDictionaryUpsellDialog = true
                         } else {
                             selectedTextForAi = text
@@ -5039,7 +5041,7 @@ private fun PdfViewerScreenOverlays(surfaceState: PdfViewerSurfaceState) {
             onGenerateSummary = { force ->
                 // No upsell when the user's own key covers summaries: the
                 // request routes through BYOK and never touches credits.
-                if (BuildConfig.FLAVOR != "oss" && !isProUser && !hasSpendableBalance(uiState.credits, uiState.walletMicros) && !isByokModelReady(context, AiFeature.SUMMARIZE)) {
+                if (BuildConfig.FLAVOR != "oss" && readerAiFeatureRequiresCreditBalance(AiFeature.SUMMARIZE, isProUser, uiState.credits, uiState.walletMicros) && !isByokModelReady(context, AiFeature.SUMMARIZE)) {
                     showInsufficientCreditsDialog = true
                     showAiHubSheet = false
                 } else {

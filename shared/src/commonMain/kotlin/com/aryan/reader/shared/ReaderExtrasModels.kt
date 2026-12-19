@@ -385,6 +385,32 @@ fun hasSpendableBalance(credits: Int, walletMicros: Long): Boolean {
 }
 
 /**
+ * Paid reader AI feature rules (Android benchmark, mirrored by the AI worker):
+ * - Smart Dictionary (`DEFINE`) is Pro-only and free for Pro.
+ * - Summaries are free for Pro (10 per day, enforced by the worker); everyone
+ *   else spends credits or the USD wallet.
+ * - Story Recap always spends credits or the USD wallet, Pro included.
+ * BYOK calls bypass these gates entirely at the call sites.
+ */
+fun readerAiFeatureRequiresPro(feature: ReaderAiFeature): Boolean =
+    feature == ReaderAiFeature.DEFINE
+
+fun readerAiFeatureRequiresCreditBalance(feature: ReaderAiFeature, isProUser: Boolean): Boolean =
+    when (feature) {
+        ReaderAiFeature.DEFINE -> false
+        ReaderAiFeature.SUMMARIZE -> !isProUser
+        ReaderAiFeature.RECAP -> true
+    }
+
+fun readerAiFeatureRequiresCreditBalance(
+    feature: ReaderAiFeature,
+    isProUser: Boolean,
+    credits: Int,
+    walletMicros: Long,
+): Boolean = readerAiFeatureRequiresCreditBalance(feature, isProUser) &&
+    !hasSpendableBalance(credits, walletMicros)
+
+/**
  * Balance chip text: USD wallet once migrated, legacy "⭐ N" otherwise.
  */
 fun spendableDisplayText(credits: Int, walletMicros: Long, walletMigrated: Boolean): String {

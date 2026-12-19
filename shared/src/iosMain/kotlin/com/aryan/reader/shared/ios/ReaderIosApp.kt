@@ -201,7 +201,8 @@ import com.aryan.reader.shared.sharedListeningSurfaceForTag
 import com.aryan.reader.shared.SHARED_TTS_PLAYBACK_SOURCE_AUDIOBOOK
 import com.aryan.reader.shared.isCloudTtsModelEnabled
 import com.aryan.reader.shared.readerAiModelById
-import com.aryan.reader.shared.hasSpendableBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresCreditBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresPro
 import com.aryan.reader.shared.parseSpendGuardSentinel
 import com.aryan.reader.shared.formatSpendGuardCountdown
 import com.aryan.reader.shared.formatMicrosUsd
@@ -4722,19 +4723,17 @@ private fun ReaderIosApp(
         // EpubReaderScreen.onDictionaryLookup): smart dictionary without Pro
         // shows the upsell popup instead of fetching. BYOK bypasses the
         // worker gate exactly like Android.
-        if (feature == ReaderAiFeature.DEFINE && !state.isProUser) {
-            if (!hasReaderAiByokFor(ReaderAiFeature.DEFINE)) {
+        if (readerAiFeatureRequiresPro(feature) && !state.isProUser) {
+            if (!hasReaderAiByokFor(feature)) {
                 showDictionaryUpsellDialog = true
                 return
             }
         }
-        // Android parity (EpubReaderScreen handleGenerateSummary): summaries
-        // and recaps without Pro, spendable balance, or BYOK show the
-        // out-of-balance dialog instead of fetching. Pro users pass via the
-        // free tier even with an empty wallet.
-        if ((feature == ReaderAiFeature.SUMMARIZE || feature == ReaderAiFeature.RECAP) &&
-            !state.isProUser &&
-            !hasSpendableBalance(state.credits, state.walletMicros) &&
+        // Android parity (EpubReaderScreen handleGenerateSummary): Pro gets
+        // free summaries (10/day enforced by the worker) even with an empty
+        // wallet; recaps and non-Pro summaries need spendable balance. BYOK
+        // bypasses the worker gate.
+        if (readerAiFeatureRequiresCreditBalance(feature, state.isProUser, state.credits, state.walletMicros) &&
             !hasReaderAiByokFor(feature)
         ) {
             showOutOfBalanceDialog = true
@@ -4829,8 +4828,7 @@ private fun ReaderIosApp(
             )
             return
         }
-        if (!state.isProUser &&
-            !hasSpendableBalance(state.credits, state.walletMicros) &&
+        if (readerAiFeatureRequiresCreditBalance(ReaderAiFeature.RECAP, state.isProUser, state.credits, state.walletMicros) &&
             !hasReaderAiByokFor(ReaderAiFeature.RECAP)
         ) {
             showOutOfBalanceDialog = true

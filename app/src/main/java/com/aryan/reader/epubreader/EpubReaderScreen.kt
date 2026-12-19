@@ -172,6 +172,8 @@ import com.aryan.reader.shared.AnnotationExportFormat
 import com.aryan.reader.shared.AnnotationExportFormatter
 import com.aryan.reader.shared.FileType
 import com.aryan.reader.shared.hasSpendableBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresCreditBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresPro
 import com.aryan.reader.shared.spendableDisplayText
 import com.aryan.reader.shared.parseSpendGuardSentinel
 import com.aryan.reader.shared.formatSpendGuardCountdown
@@ -675,7 +677,7 @@ fun EpubReaderHost(
             // Smart Dictionary is Pro-only (worker enforces it too). No
             // upsell when the user's own key covers definitions: the request
             // routes through BYOK and never touches credits.
-            if (BuildConfig.FLAVOR != "oss" && !isProUser && !isByokModelReady(context, AiFeature.DEFINE)) {
+            if (BuildConfig.FLAVOR != "oss" && readerAiFeatureRequiresPro(AiFeature.DEFINE) && !isProUser && !isByokModelReady(context, AiFeature.DEFINE)) {
                 showDictionaryUpsellDialog = true
             } else {
                 dictTools.selectedTextForAi = word
@@ -4938,7 +4940,7 @@ fun EpubReaderHost(
         val handleGenerateSummary: (Boolean) -> Unit = { force ->
             // No upsell when the user's own key covers summaries: the
             // request routes through BYOK and never touches credits.
-            if (BuildConfig.FLAVOR != "oss" && !isProUser && !hasSpendableBalance(credits, walletMicros) && !isByokModelReady(context, AiFeature.SUMMARIZE)) {
+            if (BuildConfig.FLAVOR != "oss" && readerAiFeatureRequiresCreditBalance(AiFeature.SUMMARIZE, isProUser, credits, walletMicros) && !isByokModelReady(context, AiFeature.SUMMARIZE)) {
                 navigation.showInsufficientCreditsDialog = true
                 showAiHubSheet = false
             } else {
@@ -5076,7 +5078,7 @@ fun EpubReaderHost(
         val handleGenerateRecap: () -> Unit = {
             // No upsell when the user's own key covers recaps: the request
             // routes through BYOK and never touches credits.
-            if (BuildConfig.FLAVOR != "oss" && !hasSpendableBalance(credits, walletMicros) && !isByokModelReady(context, AiFeature.RECAP)) {
+            if (BuildConfig.FLAVOR != "oss" && readerAiFeatureRequiresCreditBalance(AiFeature.RECAP, isProUser, credits, walletMicros) && !isByokModelReady(context, AiFeature.RECAP)) {
                 navigation.showInsufficientCreditsDialog = true
                 showAiHubSheet = false
             } else {

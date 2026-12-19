@@ -69,6 +69,9 @@ import com.aryan.reader.shared.LibraryAction
 import com.aryan.reader.shared.ReaderAiByokSettings
 import com.aryan.reader.shared.ReaderAiFeature
 import com.aryan.reader.shared.ReaderAiResultState
+import com.aryan.reader.shared.hasSpendableBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresCreditBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresPro
 import com.aryan.reader.shared.ReaderCloudTtsState
 import com.aryan.reader.shared.ReaderTabKind
 import com.aryan.reader.shared.readerTabKind
@@ -314,6 +317,8 @@ internal fun EpistemeDesktopApp(
             currentUser = initialDesktopAccountSession?.user,
             isProUser = initialDesktopAccountProfile?.isProUser == true,
             credits = initialDesktopAccountProfile?.credits ?: 0,
+            walletMicros = initialDesktopAccountProfile?.walletMicros ?: 0L,
+            walletMigrated = initialDesktopAccountProfile?.walletMigrated == true,
             isSyncEnabled = initialDesktopCloudSyncSettings.isSyncEnabled,
             isFolderSyncEnabled = initialDesktopCloudSyncSettings.isFolderSyncEnabled
         )
@@ -338,10 +343,19 @@ internal fun EpistemeDesktopApp(
     fun requestDesktopAccountRefreshAfterUsage(usage: DesktopPaidAiUsage = DesktopPaidAiUsage()) {
         if (!featurePolicy.aiAndCloud || desktopBuildProfile.byokAiAvailable) return
         scope.launch {
-            val nextCredits = desktopCreditsAfterPaidAiUsage(state.credits, usage.cost)
-            if (nextCredits != state.credits) {
+            // Migrated accounts spend the USD wallet; legacy accounts keep
+            // spending credits (Android benchmark parity).
+            val nextCredits = if (state.walletMigrated) state.credits else {
+                desktopCreditsAfterPaidAiUsage(state.credits, usage.cost)
+            }
+            val nextWalletMicros = if (state.walletMigrated) {
+                desktopWalletMicrosAfterPaidAiUsage(state.walletMicros, usage.cost)
+            } else {
+                state.walletMicros
+            }
+            if (nextCredits != state.credits || nextWalletMicros != state.walletMicros) {
                 state = libraryProjector.projectDesktopLibraryState(
-                    state = state.copy(credits = nextCredits),
+                    state = state.copy(credits = nextCredits, walletMicros = nextWalletMicros),
                     shelfRecords = shelfRecords,
                     shelfRefs = shelfRefs
                 )
@@ -366,7 +380,7 @@ internal fun EpistemeDesktopApp(
                 serverBackedCloudTts = !byokCloudTtsAvailable &&
                     desktopCreditCloudTtsControlsAvailable &&
                     state.currentUser != null &&
-                    state.credits > 0
+                    hasSpendableBalance(state.credits, state.walletMicros)
             )
         }
     }
@@ -385,6 +399,8 @@ internal fun EpistemeDesktopApp(
                 currentSignedIn = { state.currentUser != null },
                 currentIsProUser = { state.isProUser },
                 currentCredits = { state.credits },
+                currentWalletMicros = { state.walletMicros },
+                currentWalletMigrated = { state.walletMigrated },
                 onUsageReported = ::requestDesktopAccountRefreshAfterUsage
             )
         }
@@ -888,14 +904,14 @@ internal fun EpistemeDesktopApp(
         val session = desktopAuthRepository.restoreSavedSession()
         if (session == null) {
             if (state.isSyncEnabled) saveDesktopCloudSyncSettings(syncEnabled = false)
-            updateState(state.copy(currentUser = null, isProUser = false, credits = 0, isSyncEnabled = false))
+            updateState(state.copy(currentUser = null, isProUser = false, credits = 0, walletMicros = 0L, walletMigrated = false, isSyncEnabled = false))
             desktopAccountProfileRefreshCompleted = true
             return
         }
         val token = desktopAuthRepository.freshIdToken()
         if (token.isNullOrBlank()) {
             if (state.isSyncEnabled) saveDesktopCloudSyncSettings(syncEnabled = false)
-            updateState(state.copy(currentUser = null, isProUser = false, credits = 0, isSyncEnabled = false))
+            updateState(state.copy(currentUser = null, isProUser = false, credits = 0, walletMicros = 0L, walletMigrated = false, isSyncEnabled = false))
             desktopAccountProfileRefreshCompleted = true
             return
         }
@@ -913,6 +929,8 @@ internal fun EpistemeDesktopApp(
                         currentUser = session.user,
                         isProUser = profile.isProUser,
                         credits = profile.credits,
+                        walletMicros = profile.walletMicros,
+                        walletMigrated = profile.walletMigrated,
                         isSyncEnabled = nextSyncEnabled
                     )
                 )
@@ -943,7 +961,7 @@ internal fun EpistemeDesktopApp(
             runCatching {
                 desktopAuthRepository.signIn(::openExternalUrl)
             }.onSuccess { session ->
-                updateState(state.copy(currentUser = session.user, isProUser = false, credits = 0))
+                updateState(state.copy(currentUser = session.user, isProUser = false, credits = 0, walletMicros = 0L, walletMigrated = false))
                 accountStatusMessage = "Signed in. Checking account and credits..."
                 desktopAccountProfileRefreshCompleted = false
                 refreshDesktopAccountProfile()
@@ -1713,7 +1731,7 @@ internal fun EpistemeDesktopApp(
             )
         } else if (state.currentUser == null) {
             desktopString("desktop_cloud_tts_sign_in_required_desc", "Sign in with Google to use cloud TTS.")
-        } else if (state.credits <= 0) {
+        } else if (!hasSpendableBalance(state.credits, state.walletMicros)) {
             desktopString(
                 "desktop_out_of_credits_android_purchase_desc",
                 "Out of credits. Pro and credits can only be purchased from the Android app."
@@ -1751,7 +1769,7 @@ internal fun EpistemeDesktopApp(
                 messageFallback = "Sign in with Google to use smart dictionary on desktop."
             )
         }
-        if (feature == ReaderAiFeature.DEFINE && !state.isProUser) {
+        if (readerAiFeatureRequiresPro(feature) && !state.isProUser) {
             return desktopProRequiredNotice(
                 messageKey = "desktop_pro_required_multi_word_dictionary_desc",
                 messageFallback = "Smart dictionary requires Pro. Pro can only be purchased from the Android app, then desktop will use the upgraded account after sign-in."
@@ -1763,22 +1781,24 @@ internal fun EpistemeDesktopApp(
                 messageFallback = "Sign in with Google to use summaries on desktop."
             )
         }
-        if (feature == ReaderAiFeature.SUMMARIZE && !state.isProUser && state.credits <= 0) {
-            return desktopOutOfCreditsNotice(
-                messageKey = "desktop_out_of_credits_summaries_desc",
-                messageFallback = "Using summaries needs credits on desktop. Pro and credits can only be purchased from the Android app."
-            )
-        }
         if (feature == ReaderAiFeature.RECAP && state.currentUser == null) {
             return desktopSignInRequiredNotice(
                 messageKey = "desktop_sign_in_required_recaps_desc",
                 messageFallback = "Sign in with Google to use recaps on desktop."
             )
         }
-        if (feature == ReaderAiFeature.RECAP && state.credits <= 0) {
+        if (readerAiFeatureRequiresCreditBalance(feature, state.isProUser, state.credits, state.walletMicros)) {
             return desktopOutOfCreditsNotice(
-                messageKey = "desktop_out_of_credits_recaps_desc",
-                messageFallback = "Using recaps needs credits on desktop. Pro and credits can only be purchased from the Android app."
+                messageKey = if (feature == ReaderAiFeature.RECAP) {
+                    "desktop_out_of_credits_recaps_desc"
+                } else {
+                    "desktop_out_of_credits_summaries_desc"
+                },
+                messageFallback = if (feature == ReaderAiFeature.RECAP) {
+                    "Using recaps needs credits on desktop. Pro and credits can only be purchased from the Android app."
+                } else {
+                    "Using summaries needs credits on desktop. Pro and credits can only be purchased from the Android app."
+                }
             )
         }
         return null
@@ -1804,7 +1824,7 @@ internal fun EpistemeDesktopApp(
                 messageFallback = "Sign in with Google to use cloud TTS."
             )
         }
-        if (state.credits <= 0) {
+        if (!hasSpendableBalance(state.credits, state.walletMicros)) {
             return desktopOutOfCreditsNotice(
                 messageKey = "desktop_out_of_credits_cloud_tts_desc",
                 messageFallback = "Using cloud TTS needs credits on desktop. Pro and credits can only be purchased from the Android app."
@@ -2487,7 +2507,7 @@ internal fun EpistemeDesktopApp(
         desktopAccountProfileRefreshCompleted = true
         stopReaderCloudTts()
         saveDesktopCloudSyncSettings(syncEnabled = false)
-        updateState(state.copy(currentUser = null, isProUser = false, credits = 0, isSyncEnabled = false))
+        updateState(state.copy(currentUser = null, isProUser = false, credits = 0, walletMicros = 0L, walletMigrated = false, isSyncEnabled = false))
         accountStatusMessage = "Signed out."
     }
 
@@ -4279,7 +4299,7 @@ internal fun EpistemeDesktopApp(
         }
     }
 
-    LaunchedEffect(aiByokSettings, state.currentUser, state.credits) {
+    LaunchedEffect(aiByokSettings, state.currentUser, state.credits, state.walletMicros) {
         readerWindows = readerWindows.replaceAllDesktopTextReaderContent { content ->
             content.copy(
                 extrasState = content.extrasState.copy(
@@ -5886,7 +5906,8 @@ private fun desktopFeatureNoticeForError(errorMessage: String?): DesktopFeatureN
             message.contains("SUMMARY_LIMIT", ignoreCase = true) ||
             (message.contains("free summar", ignoreCase = true) && message.contains("limit", ignoreCase = true)) ||
             message.contains("needs credits", ignoreCase = true) ||
-            message.contains("This action needs credits", ignoreCase = true) ->
+            message.contains("This action needs credits", ignoreCase = true) ||
+            message.contains("needs balance", ignoreCase = true) ->
             desktopOutOfCreditsNotice(
                 messageKey = "desktop_out_of_credits_generic_feature_desc",
                 messageFallback = "Using this feature needs credits on desktop. Pro and credits can only be purchased from the Android app."

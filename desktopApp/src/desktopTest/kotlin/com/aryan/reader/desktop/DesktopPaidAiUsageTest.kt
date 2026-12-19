@@ -12,4 +12,12 @@ class DesktopPaidAiUsageTest {
         assertEquals(10, desktopCreditsAfterPaidAiUsage(currentCredits = 10, cost = null))
         assertEquals(0, desktopCreditsAfterPaidAiUsage(currentCredits = 1, cost = 4.0))
     }
+
+    @Test
+    fun `desktop usd wallet usage decrements micros and never goes negative`() {
+        assertEquals(4_250_000L, desktopWalletMicrosAfterPaidAiUsage(5_000_000L, 0.75))
+        assertEquals(5_000_000L, desktopWalletMicrosAfterPaidAiUsage(5_000_000L, 0.0))
+        assertEquals(5_000_000L, desktopWalletMicrosAfterPaidAiUsage(5_000_000L, null))
+        assertEquals(0L, desktopWalletMicrosAfterPaidAiUsage(1_000L, 0.5))
+    }
 }

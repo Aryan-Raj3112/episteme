@@ -338,6 +338,34 @@ class ReaderExtrasModelsTest {
     }
 
     @Test
+    fun `pro summaries are free while recaps need balance and dictionary needs pro`() {
+        assertTrue(readerAiFeatureRequiresPro(ReaderAiFeature.DEFINE))
+        assertFalse(readerAiFeatureRequiresPro(ReaderAiFeature.SUMMARIZE))
+        assertFalse(readerAiFeatureRequiresPro(ReaderAiFeature.RECAP))
+
+        // Pro users summarize free even with an empty wallet (10/day is
+        // enforced by the worker), but still pay for recaps.
+        assertFalse(
+            readerAiFeatureRequiresCreditBalance(ReaderAiFeature.SUMMARIZE, isProUser = true, credits = 0, walletMicros = 0L)
+        )
+        assertTrue(
+            readerAiFeatureRequiresCreditBalance(ReaderAiFeature.SUMMARIZE, isProUser = false, credits = 0, walletMicros = 0L)
+        )
+        assertFalse(
+            readerAiFeatureRequiresCreditBalance(ReaderAiFeature.SUMMARIZE, isProUser = false, credits = 0, walletMicros = 5_000L)
+        )
+        assertTrue(
+            readerAiFeatureRequiresCreditBalance(ReaderAiFeature.RECAP, isProUser = true, credits = 0, walletMicros = 0L)
+        )
+        assertFalse(
+            readerAiFeatureRequiresCreditBalance(ReaderAiFeature.RECAP, isProUser = true, credits = 0, walletMicros = 5_000L)
+        )
+        assertFalse(
+            readerAiFeatureRequiresCreditBalance(ReaderAiFeature.DEFINE, isProUser = false, credits = 0, walletMicros = 0L)
+        )
+    }
+
+    @Test
     fun `cloud tts mode and voice settings keep canonical android ids`() {
         val settings = ReaderAiByokSettings(
             ttsModel = GEMINI_CLOUD_TTS_MODEL_ID,

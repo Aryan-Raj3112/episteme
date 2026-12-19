@@ -441,7 +441,10 @@ final class LocalStoreKitController: ObservableObject {
     /// haven't migrated yet (Android `MainViewModel.runLegacyMigration`).
     private func applyEntitlementSnapshot(_ data: [String: Any], missingDocument: Bool = false) {
         let sources = data["proEntitlements"] as? [String: Any] ?? [:]
+        // Same union the shared StoreEntitlementSnapshot and the AI worker
+        // resolve: legacy isPro or any active source keeps Pro on.
         let pro = (data["isPro"] as? Bool ?? false)
+            || (sources["legacy"] as? String) == "active"
             || (sources["appStoreLifetime"] as? String) == "active"
             || (sources["googlePlayLifetime"] as? String) == "active"
         let credits = max((data["credits"] as? NSNumber)?.intValue ?? 0, 0)
@@ -482,11 +485,21 @@ final class LocalStoreKitController: ObservableObject {
         entitlementListener = Firestore.firestore()
             .collection("users")
             .document(uid)
-            .addSnapshotListener { [weak self] snapshot, _ in
+            .addSnapshotListener { [weak self] snapshot, error in
                 Task { @MainActor in
                     guard let self else { return }
-                    let data = snapshot?.data() ?? [:]
-                    self.applyEntitlementSnapshot(data, missingDocument: !(snapshot?.exists ?? true))
+                    // A transient listener failure must keep the last known
+                    // Pro/credits snapshot. Treating it as a missing document
+                    // cleared Pro and made a Pro account hit the out-of-balance
+                    // popup on the next summary/recap.
+                    guard let snapshot else {
+                        if let error {
+                            self.status = "Could not refresh account entitlements."
+                        }
+                        return
+                    }
+                    let data = snapshot.data() ?? [:]
+                    self.applyEntitlementSnapshot(data, missingDocument: !snapshot.exists)
                 }
             }
 #endif

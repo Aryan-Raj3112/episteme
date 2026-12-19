@@ -31,7 +31,8 @@ import com.aryan.reader.shared.RecapResult
 import com.aryan.reader.shared.SummarizationResult
 import com.aryan.reader.shared.mapSpendGuardHttpError
 import com.aryan.reader.shared.mapSpendGuardStreamError
-import com.aryan.reader.shared.hasSpendableBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresCreditBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresPro
 import com.aryan.reader.shared.isFishVoiceListCacheFresh
 import com.aryan.reader.shared.maskedReaderAiKey
 import com.aryan.reader.shared.textProviders
@@ -565,7 +566,7 @@ internal class IosReaderAiAdapter(
         // BYOK bypasses the worker gate exactly like Android, so a
         // configured define model allows definitions without Pro.
         val account = accountStateProvider()
-        if (!account.isProUser && !hasByokModel(ReaderAiFeature.DEFINE)) {
+        if (readerAiFeatureRequiresPro(ReaderAiFeature.DEFINE) && !account.isProUser && !hasByokModel(ReaderAiFeature.DEFINE)) {
             return AiDefinitionResult(error = "Smart dictionary requires Pro.")
         }
         return textRequest(ReaderAiFeature.DEFINE, trimmed.take(2400), context, onUpdate).let { result ->
@@ -584,7 +585,7 @@ internal class IosReaderAiAdapter(
     ): SummarizationResult {
         val trimmed = text.trim()
         if (trimmed.isBlank()) return SummarizationResult(error = "There is no text to summarize.")
-        val gate = paidGenerationGate(freeProSummaryAllowed = true, feature = ReaderAiFeature.SUMMARIZE)
+        val gate = paidGenerationGate(ReaderAiFeature.SUMMARIZE)
         if (gate != null) return SummarizationResult(error = gate)
         val result = textRequest(ReaderAiFeature.SUMMARIZE, trimmed, null, onUpdate, onUsageReceived)
         return SummarizationResult(
@@ -606,7 +607,7 @@ internal class IosReaderAiAdapter(
     ): RecapResult {
         val trimmed = currentText.trim()
         if (trimmed.isBlank()) return RecapResult(error = "There is no reading context for a recap.")
-        val gate = paidGenerationGate(freeProSummaryAllowed = false, feature = ReaderAiFeature.RECAP)
+        val gate = paidGenerationGate(ReaderAiFeature.RECAP)
         if (gate != null) return RecapResult(error = gate)
         val result = textRequest(
             feature = ReaderAiFeature.RECAP,
@@ -684,15 +685,18 @@ internal class IosReaderAiAdapter(
         return settings.apiKeyFor(model.provider).isNotBlank()
     }
 
-    private fun paidGenerationGate(freeProSummaryAllowed: Boolean, feature: ReaderAiFeature): String? {
+    private fun paidGenerationGate(feature: ReaderAiFeature): String? {
         val settings = settingsProvider().sanitized()
         val account = accountStateProvider()
         if (settings.hideReaderAiFeatures) return "Reader AI features are hidden."
         if (!networkAccess()) return "AI features are unavailable while offline."
         if (!account.isSignedIn && !hasByokModel(feature)) return "Sign in to use this AI feature."
-        // Android benchmark parity: migrated users spend the USD wallet,
-        // legacy users spend credits.
-        if (!hasByokModel(feature) && !(freeProSummaryAllowed && account.isProUser) && !hasSpendableBalance(account.credits, account.walletMicros)) {
+        // Android benchmark parity: Pro gets free summaries (10/day enforced
+        // by the worker) but still spends balance for recaps; migrated users
+        // spend the USD wallet, legacy users spend credits.
+        if (!hasByokModel(feature) &&
+            readerAiFeatureRequiresCreditBalance(feature, account.isProUser, account.credits, account.walletMicros)
+        ) {
             return if (account.walletMigrated) "This action needs balance. Top up your wallet to continue."
             else "This action needs credits."
         }
