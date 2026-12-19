@@ -343,9 +343,11 @@ import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockSticky
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationDockCompactSize
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationDockHeight
 import com.aryan.reader.shared.pdf.SharedPdfDockSnapLeaveMargin
+import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockHiddenWhileDrawing
 import com.aryan.reader.shared.pdf.SharedPdfFloatingDockHeight
 import com.aryan.reader.shared.pdf.SharedPdfFloatingDockWidth
 import com.aryan.reader.shared.pdf.launchSharedPdfDockGlide
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationSideRailWidth
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelWidth
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelHeight
 import com.aryan.reader.shared.pdf.shouldRefinePdfPageAspectRatios
@@ -8076,6 +8078,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                                         val effectiveTool = if (isEraserOverride) InkType.ERASER else currentSelectedTool
                                         if (effectiveTool == InkType.TEXT || effectiveTool == InkType.SELECT) {
                                         } else if (effectiveTool == InkType.ERASER) {
+                                            drawingState.onEraserStrokeStart()
                                             lastEraserPoint = point
                                             erasedAnnotationsFromStroke.clear()
                                             val eraserStrokeWidth = resolveEraserStrokeWidth(
@@ -10093,7 +10096,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         val textGlide = surfaceState.textDockGlide
         // Overlap gap between two docks (stacking / nudges).
         val dockOverlapGapPx = with(density) { 8.dp.toPx() }
-        val annotationWheelWidthPx = with(density) { SharedPdfSideWheelWidth.toPx() }
+        val annotationWheelWidthPx = with(density) { SharedPdfAnnotationSideRailWidth.toPx() }
         val annotationWheelHeightPx = with(density) { SharedPdfSideWheelHeight.toPx() }
         val annotationCompactSizePx = with(density) { SharedPdfAnnotationDockCompactSize.toPx() }
         val annotationSnapLeaveMarginPx = with(density) { SharedPdfDockSnapLeaveMargin.toPx() }
@@ -10124,7 +10127,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         )
         val annotationWheelInBottomHalf =
             annotationWheelYpx + annotationWheelHeightPx / 2f > boxMaxHeightFloat / 2f
-        val popupSidePad = if (isAnnotationSideDocked) SharedPdfSideWheelWidth + 16.dp else 0.dp
+        val popupSidePad = if (isAnnotationSideDocked) SharedPdfAnnotationSideRailWidth + 16.dp else 0.dp
         // Popup pads are clamped in the shared policy: the wheel is a fixed
         // 192dp tall, so when it outlives the box (IME open, split screen)
         // "space below the wheel" goes negative and padding throws.
@@ -10215,14 +10218,14 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                     DockLocation.LEFT -> Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .width(SharedPdfSideWheelWidth)
+                            .width(SharedPdfAnnotationSideRailWidth)
                             .align(Alignment.CenterStart)
                             .background(previewColor)
                     )
                     DockLocation.RIGHT -> Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .width(SharedPdfSideWheelWidth)
+                            .width(SharedPdfAnnotationSideRailWidth)
                             .align(Alignment.CenterEnd)
                             .background(previewColor)
                     )
@@ -10333,6 +10336,15 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
 
                 val isSticky = isSharedPdfAnnotationDockSticky(dockLocation, isDockDragging)
 
+                // Hide the dock while a pen/highlighter/eraser stroke is being
+                // drawn so it never covers the annotation area; it returns on
+                // lift/cancel.
+                val hideAnnotationDockWhileDrawing = isSharedPdfAnnotationDockHiddenWhileDrawing(
+                    isEditMode = isEditMode,
+                    isStrokeInProgress = surfaceState.drawingState.isStrokeInProgress,
+                )
+
+                if (!hideAnnotationDockWhileDrawing) {
                 Box(
                     modifier = Modifier
                         .then(alignModifier)
@@ -10809,6 +10821,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                         },
                         dockLocation = if (isDockDragging) DockLocation.FLOATING else dockLocation,
                     )
+                }
                 }
             }
         }
@@ -12664,6 +12677,7 @@ private fun PdfViewerPaginationPage(
                     val effectiveTool = if (isEraserOverride) InkType.ERASER else currentSelectedTool
                     if (effectiveTool == InkType.TEXT || effectiveTool == InkType.SELECT) {
                     } else if (effectiveTool == InkType.ERASER) {
+                        drawingState.onEraserStrokeStart()
                         lastEraserPoint = point
                         erasedAnnotationsFromStroke.clear()
                         val eraserStrokeWidth = resolveEraserStrokeWidth(

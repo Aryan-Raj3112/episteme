@@ -22,6 +22,13 @@ import kotlin.math.roundToInt
 
 val SharedPdfAnnotationDockHeight: Dp = 56.dp
 val SharedPdfAnnotationDockCompactSize: Dp = 48.dp
+/**
+ * Slim vertical rail that replaces the side arc wheel for the annotation
+ * dock: a straight 44dp-wide rail flush to the edge (less than half the
+ * 96dp arc's protrusion) with the same 192dp height and a scrollable
+ * column of tools.
+ */
+val SharedPdfAnnotationSideRailWidth: Dp = 44.dp
 /** Extra distance past a snap threshold before a preview lets go of an edge. */
 val SharedPdfDockSnapLeaveMargin: Dp = 24.dp
 
@@ -60,6 +67,16 @@ val SharedPdfAnnotationHighlighterTools: Set<PdfInkTool> = setOf(
 fun isSharedPdfAnnotationDockFullBar(
     isMinimized: Boolean,
 ): Boolean = !isMinimized
+
+/**
+ * Whether the annotation dock should be hidden because a stroke is being
+ * drawn. The toolbar gets out of the way while the pen/highlighter/eraser is
+ * down so it never covers the area being annotated, then returns on lift.
+ */
+fun isSharedPdfAnnotationDockHiddenWhileDrawing(
+    isEditMode: Boolean,
+    isStrokeInProgress: Boolean,
+): Boolean = isEditMode && isStrokeInProgress
 
 fun isSharedPdfAnnotationDockSticky(
     dockLocation: DockLocation,

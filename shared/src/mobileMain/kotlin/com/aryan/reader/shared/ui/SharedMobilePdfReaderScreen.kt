@@ -260,10 +260,12 @@ import com.aryan.reader.shared.pdf.SharedPdfFloatingDockWidth
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationHighlighterTools
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationPenTools
 import com.aryan.reader.shared.pdf.SharedPdfDockSnapLeaveMargin
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationSideRailWidth
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelWidth
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelHeight
 import com.aryan.reader.shared.pdf.isPdfTextDockSideDocked
 import com.aryan.reader.shared.pdf.isPdfTextDockTopAnchored
+import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockHiddenWhileDrawing
 import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockInBottomHalf
 import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockSide
 import com.aryan.reader.shared.pdf.resolveSharedPdfBarDropX
@@ -1251,6 +1253,10 @@ fun SharedMobilePdfReaderHost(
     // allows free drawing like Android; a second concurrent claim is
     // rejected so points from two pages can never interleave in one stroke.
     var activeStrokeOwnerPdfPage by remember(readerSessionKey) { mutableStateOf<Int?>(null) }
+    // True while a pen/highlighter/eraser stroke is down: the annotation dock
+    // hides out of the page's way (Android parity: PdfDrawingState.
+    // isStrokeInProgress) and returns on lift/cancel.
+    var isAnnotationStrokeInProgress by remember(readerSessionKey) { mutableStateOf(false) }
     // Android parity (PdfViewerScreen erasedAnnotationsFromStroke): ink hit by
     // the current erase drag, grouped per page. Live-removed immediately for
     // eraser feedback; recorded as ONE undo step on stroke end.
@@ -1860,6 +1866,7 @@ fun SharedMobilePdfReaderHost(
     fun closeAnnotationDock() {
         showAnnotationToolSettings = false
         isAnnotationDockMinimized = false
+        isAnnotationStrokeInProgress = false
         setTool(PdfInkTool.NONE)
         showChrome = true
     }
@@ -1899,6 +1906,7 @@ fun SharedMobilePdfReaderHost(
     fun finishInkStroke(pageIndex: Int, eraserOverride: Boolean = false) {
         // The gesture is over: release stroke ownership on every path below.
         activeStrokeOwnerPdfPage = null
+        isAnnotationStrokeInProgress = false
         // Android parity: minimized dock stops drawing
         // (isDrawingActive = isEditMode && !isDockMinimized).
         if (isAnnotationDockMinimized && !eraserOverride) {
@@ -1947,12 +1955,16 @@ fun SharedMobilePdfReaderHost(
             showAnnotationToolSettings = false
             activeStroke.clear()
             activeStrokeOwnerPdfPage = null
+            isAnnotationStrokeInProgress = false
             return true
         }
         if (sharedPdfResolveInkStrokeOwner(activeStrokeOwnerPdfPage, pageIndex) != pageIndex) {
             return true
         }
         activeStrokeOwnerPdfPage = pageIndex
+        isAnnotationStrokeInProgress = readerState.selectedTool != PdfInkTool.TEXT &&
+            readerState.selectedTool != PdfInkTool.SELECT &&
+            readerState.selectedTool != PdfInkTool.NONE
         return false
     }
 
@@ -1960,7 +1972,10 @@ fun SharedMobilePdfReaderHost(
     // without [finishInkStroke] (cancelled or swallowed), so a stale owner
     // can never block later strokes.
     fun onInkStrokeEnd(pageIndex: Int) {
-        if (activeStrokeOwnerPdfPage == pageIndex) activeStrokeOwnerPdfPage = null
+        if (activeStrokeOwnerPdfPage == pageIndex) {
+            activeStrokeOwnerPdfPage = null
+            isAnnotationStrokeInProgress = false
+        }
     }
 
     // Android parity (onDrawStable eraser branch): live-removes hit ink and
@@ -2186,6 +2201,7 @@ fun SharedMobilePdfReaderHost(
     // eraser. Exiting edit mode or switching to TEXT always dismisses it, and
     // minimizing dismisses it so a dimmed dock never sits under an open popup.
     LaunchedEffect(readerSessionKey, readerState.selectedTool, isAnnotationDockMinimized) {
+        isAnnotationStrokeInProgress = false
         if (readerState.selectedTool == PdfInkTool.NONE ||
             readerState.selectedTool == PdfInkTool.TEXT ||
             isAnnotationDockMinimized
@@ -2202,6 +2218,7 @@ fun SharedMobilePdfReaderHost(
     // it; the owner must reset together or later strokes stay blocked.
     LaunchedEffect(readerSessionKey, readerState.pageIndex) {
         activeStrokeOwnerPdfPage = null
+        isAnnotationStrokeInProgress = false
     }
 
     // Android parity (PdfViewerScreen LaunchedEffect(isEditMode)): leaving
@@ -3833,8 +3850,8 @@ fun SharedMobilePdfReaderHost(
                         val boxMaxHeightPx = with(density) { maxHeight.toPx() }
                         val annotationDockHeight = SharedPdfAnnotationDockHeight
                         val annotationDockHeightPx = with(density) { annotationDockHeight.toPx() }
-                        val annotationDockWidth = SharedPdfSideWheelWidth
-                        val annotationWheelWidthPx = with(density) { SharedPdfSideWheelWidth.toPx() }
+                        val annotationDockWidth = SharedPdfAnnotationSideRailWidth
+                        val annotationWheelWidthPx = with(density) { SharedPdfAnnotationSideRailWidth.toPx() }
                         val annotationWheelHeightPx = with(density) { SharedPdfSideWheelHeight.toPx() }
                         val annotationCompactSizePx = with(density) { SharedPdfAnnotationDockCompactSize.toPx() }
                         val annotationSnapLeaveMarginPx = with(density) { SharedPdfDockSnapLeaveMargin.toPx() }
@@ -4138,6 +4155,11 @@ fun SharedMobilePdfReaderHost(
                                     )
                                     else -> Modifier
                                 }
+                                val hideAnnotationDockWhileDrawing = isSharedPdfAnnotationDockHiddenWhileDrawing(
+                                    isEditMode = isPdfEditMode,
+                                    isStrokeInProgress = isAnnotationStrokeInProgress,
+                                )
+                                if (!hideAnnotationDockWhileDrawing) {
                                 Box(
                                     modifier = Modifier
                                         .then(alignModifier)
@@ -4473,6 +4495,7 @@ fun SharedMobilePdfReaderHost(
                                         },
                                         dockLocation = if (isAnnotationDockDragging) DockLocation.FLOATING else annotationDockLocation,
                                     )
+                                }
                                 }
                             }
                         }

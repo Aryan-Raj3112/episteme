@@ -17,6 +17,18 @@ class SharedPdfAnnotationDockPolicyTest {
     }
 
     @Test
+    fun `dock hides only while a stroke is drawn in edit mode`() {
+        assertTrue(isSharedPdfAnnotationDockHiddenWhileDrawing(isEditMode = true, isStrokeInProgress = true))
+        assertFalse(isSharedPdfAnnotationDockHiddenWhileDrawing(isEditMode = true, isStrokeInProgress = false))
+        assertFalse(isSharedPdfAnnotationDockHiddenWhileDrawing(isEditMode = false, isStrokeInProgress = true))
+    }
+
+    @Test
+    fun `side rail is slimmer than the side wheel`() {
+        assertTrue(SharedPdfAnnotationSideRailWidth < SharedPdfSideWheelWidth)
+    }
+
+    @Test
     fun `sticky only for docked locations when not dragging`() {
         assertTrue(isSharedPdfAnnotationDockSticky(DockLocation.TOP, isDragging = false))
         assertTrue(isSharedPdfAnnotationDockSticky(DockLocation.BOTTOM, isDragging = false))

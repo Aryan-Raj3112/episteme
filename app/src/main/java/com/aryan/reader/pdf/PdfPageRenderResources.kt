@@ -559,7 +559,16 @@ class PdfDrawingState {
     var currentAnnotation by mutableStateOf<PdfAnnotation?>(null)
         private set
 
+    /**
+     * True while a stroke (ink, highlighter or eraser) is being drawn. Read by
+     * the reader chrome to hide the annotation dock out of the way. Cleared by
+     * [onDrawEnd] / [onDrawCancel] on every exit path.
+     */
+    var isStrokeInProgress by mutableStateOf(false)
+        private set
+
     fun onDrawStart(pageIndex: Int, point: PdfPoint, type: InkType, color: Color, width: Float) {
+        isStrokeInProgress = true
         currentPoints.clear()
         currentPoints.add(point)
         currentAnnotation = PdfAnnotation(
@@ -578,12 +587,19 @@ class PdfDrawingState {
         currentAnnotation = annotation.copy(points = currentPoints)
     }
 
+    /** Eraser strokes never create a [currentAnnotation] but still count as drawing. */
+    fun onEraserStrokeStart() {
+        isStrokeInProgress = true
+    }
+
     fun onDrawCancel() {
+        isStrokeInProgress = false
         currentAnnotation = null
         currentPoints.clear()
     }
 
     fun onDrawEnd(): PdfAnnotation? {
+        isStrokeInProgress = false
         val annotation = currentAnnotation ?: return null
         val finalAnnot = if (annotation.points === currentPoints) {
             annotation.copy(points = currentPoints.toList())
