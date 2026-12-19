@@ -35,14 +35,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.DockLocation
 import com.aryan.reader.shared.pdf.PdfInkTool
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationDockCompactSize
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationDockHeight
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationHighlighterTools
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationPenTools
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockButtonSize
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockHeight
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockIconSize
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockPadding
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockSpacing
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockWidth
 import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockFullBar
 import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockSide
 import com.aryan.reader.shared.pdf.isSharedPdfAnnotationEraserActive
@@ -59,9 +69,14 @@ import com.aryan.reader.shared.pdf.resolveSharedPdfAnnotationDockToolClick
  * Shared-first so iOS renders the same toolbar as Android:
  * close, minimize, stylus-only, select / pen / highlighter / text / eraser,
  * undo + redo. Sticky (TOP/BOTTOM) renders full-width rectangular with no
- * shadow; floating renders as a pill; floating + minimized collapses to the
- * 48dp circle. Minimized dims tools to 30% and disables them, matching
- * Android's `toolsAlpha` + `enabled = canX && !isMinimized` + drawing gate.
+ * shadow; floating renders as a compact 5 × 2 palette (tools / controls)
+ * instead of the full 10-button bar, so it fits at the center of a phone
+ * without reaching the side snap zones. Minimized collapses to the 48dp
+ * handle at every location (sticky TOP/BOTTOM/LEFT/RIGHT included), so a
+ * docked dock stops occupying a full-width band or the side wheel while
+ * hidden. Floating + minimized collapses to the same 48dp circle. Minimized
+ * dims tools to 30% and disables them, matching Android's `toolsAlpha` +
+ * `enabled = canX && !isMinimized` + drawing gate.
  *
  * Side docks (LEFT/RIGHT) render as a vertical bar flush to the edge with
  * semi-circle caps (half-pill: flat on the edge side, fully rounded on the
@@ -88,10 +103,10 @@ fun SharedPdfAndroidAnnotationDock(
     onToggleStylusOnlyMode: () -> Unit,
     dockLocation: DockLocation = DockLocation.BOTTOM,
 ) {
-    val showFullDock = isSharedPdfAnnotationDockFullBar(isSticky, isMinimized)
+    val showFullDock = isSharedPdfAnnotationDockFullBar(isMinimized)
     val isVertical = isSharedPdfAnnotationDockSide(dockLocation)
 
-    val dockHeight = 56.dp
+    val dockHeight = SharedPdfAnnotationDockHeight
     val buttonSize = 36.dp
     val iconSize = 20.dp
     val spacing = 8.dp
@@ -99,7 +114,27 @@ fun SharedPdfAndroidAnnotationDock(
 
     if (showFullDock) {
         val shape = if (isSticky) RectangleShape else RoundedCornerShape(percent = 50)
-        if (isVertical) {
+        if (dockLocation == DockLocation.FLOATING) {
+            // Undocked (or lifted out of an edge by a drag): compact 5 × 2
+            // palette instead of the full-length edge bar.
+            SharedPdfAnnotationFloatingDockContent(
+                selectedTool = selectedTool,
+                activePenColor = activePenColor,
+                activeHighlighterColor = activeHighlighterColor,
+                lastPenTool = lastPenTool,
+                lastHighlighterTool = lastHighlighterTool,
+                isStylusOnlyMode = isStylusOnlyMode,
+                onToggleStylusOnlyMode = onToggleStylusOnlyMode,
+                onToolClick = onToolClick,
+                onUndo = onUndo,
+                onRedo = onRedo,
+                onClose = onClose,
+                canUndo = canUndo,
+                canRedo = canRedo,
+                onToggleMinimize = onToggleMinimize,
+                modifier = modifier,
+            )
+        } else if (isVertical) {
             // Side edges render as a compact scrollable semi-circle wheel
             // (no Surface: the wheel draws its own half-disc background).
             Box(modifier = modifier) {
@@ -316,7 +351,7 @@ fun SharedPdfAndroidAnnotationDock(
             color = Color(0xFF1E1E1E),
             shape = CircleShape,
             shadowElevation = 8.dp,
-            modifier = modifier.size(48.dp),
+            modifier = modifier.size(SharedPdfAnnotationDockCompactSize),
         ) {
             Box(
                 modifier = Modifier.clickable(onClick = onToggleMinimize),
@@ -330,6 +365,242 @@ fun SharedPdfAndroidAnnotationDock(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SharedPdfAnnotationFloatingDockContent(
+    selectedTool: PdfInkTool,
+    activePenColor: Color,
+    activeHighlighterColor: Color,
+    lastPenTool: PdfInkTool,
+    lastHighlighterTool: PdfInkTool,
+    isStylusOnlyMode: Boolean,
+    onToggleStylusOnlyMode: () -> Unit,
+    onToolClick: (PdfInkTool) -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onClose: () -> Unit,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onToggleMinimize: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val buttonSize = SharedPdfFloatingDockButtonSize
+    val iconSize = SharedPdfFloatingDockIconSize
+    val spacing = SharedPdfFloatingDockSpacing
+    Surface(
+        color = Color(0xFF1E1E1E),
+        shape = RoundedCornerShape(24.dp),
+        shadowElevation = 8.dp,
+        modifier = modifier.size(SharedPdfFloatingDockWidth, SharedPdfFloatingDockHeight),
+    ) {
+        Column(
+            modifier = Modifier.padding(SharedPdfFloatingDockPadding),
+            verticalArrangement = Arrangement.spacedBy(spacing),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Tools row: select / pen / highlighter / text / eraser.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SharedPdfAnnotationDockToolButton(
+                    tool = PdfInkTool.SELECT,
+                    selectedTool = selectedTool,
+                    activePenColor = activePenColor,
+                    activeHighlighterColor = activeHighlighterColor,
+                    lastPenTool = lastPenTool,
+                    lastHighlighterTool = lastHighlighterTool,
+                    isMinimized = false,
+                    buttonSize = buttonSize,
+                    iconSize = iconSize,
+                    description = readerString("content_desc_select_mode", "Select"),
+                    onToolClick = onToolClick,
+                )
+                SharedPdfAnnotationDockToolButton(
+                    tool = PdfInkTool.PEN,
+                    selectedTool = selectedTool,
+                    activePenColor = activePenColor,
+                    activeHighlighterColor = activeHighlighterColor,
+                    lastPenTool = lastPenTool,
+                    lastHighlighterTool = lastHighlighterTool,
+                    isMinimized = false,
+                    buttonSize = buttonSize,
+                    iconSize = iconSize,
+                    description = readerString("content_desc_pen", "Pen"),
+                    onToolClick = onToolClick,
+                )
+                SharedPdfAnnotationDockToolButton(
+                    tool = PdfInkTool.HIGHLIGHTER,
+                    selectedTool = selectedTool,
+                    activePenColor = activePenColor,
+                    activeHighlighterColor = activeHighlighterColor,
+                    lastPenTool = lastPenTool,
+                    lastHighlighterTool = lastHighlighterTool,
+                    isMinimized = false,
+                    buttonSize = buttonSize,
+                    iconSize = iconSize,
+                    description = readerString("content_desc_highlighter", "Highlighter"),
+                    onToolClick = onToolClick,
+                )
+                SharedPdfAnnotationDockToolButton(
+                    tool = PdfInkTool.TEXT,
+                    selectedTool = selectedTool,
+                    activePenColor = activePenColor,
+                    activeHighlighterColor = activeHighlighterColor,
+                    lastPenTool = lastPenTool,
+                    lastHighlighterTool = lastHighlighterTool,
+                    isMinimized = false,
+                    buttonSize = buttonSize,
+                    iconSize = iconSize,
+                    description = readerString("content_desc_text", "Text"),
+                    onToolClick = onToolClick,
+                )
+                SharedPdfAnnotationDockToolButton(
+                    tool = PdfInkTool.ERASER,
+                    selectedTool = selectedTool,
+                    activePenColor = activePenColor,
+                    activeHighlighterColor = activeHighlighterColor,
+                    lastPenTool = lastPenTool,
+                    lastHighlighterTool = lastHighlighterTool,
+                    isMinimized = false,
+                    buttonSize = buttonSize,
+                    iconSize = iconSize,
+                    description = readerString("content_desc_eraser", "Eraser"),
+                    onToolClick = onToolClick,
+                )
+            }
+            // Controls row: close / minimize / stylus-only / undo / redo.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SharedPdfDockControlButton(
+                    imageVector = Icons.Default.Close,
+                    description = readerString("content_desc_close_edit_mode", "Close edit mode"),
+                    tint = Color.White,
+                    sizeDp = buttonSize,
+                    iconSizeDp = iconSize,
+                    onClick = onClose,
+                )
+                SharedPdfDockControlButton(
+                    imageVector = Icons.Default.Visibility,
+                    description = readerString("content_desc_toggle_visibility", "Toggle visibility"),
+                    tint = Color.White,
+                    sizeDp = buttonSize,
+                    iconSizeDp = iconSize,
+                    onClick = onToggleMinimize,
+                )
+                val stylusIcon = if (isStylusOnlyMode) Icons.Default.DoNotTouch else Icons.Default.TouchApp
+                val stylusTint = if (isStylusOnlyMode) Color(0xFFE57373) else Color.White
+                SharedPdfDockControlButton(
+                    imageVector = stylusIcon,
+                    description = readerString("content_desc_stylus_only_mode", "Stylus-only mode"),
+                    tint = stylusTint,
+                    sizeDp = buttonSize,
+                    iconSizeDp = iconSize,
+                    backgroundAlpha = if (isStylusOnlyMode) 0.15f else 0f,
+                    onClick = onToggleStylusOnlyMode,
+                )
+                SharedPdfDockControlButton(
+                    imageVector = Icons.AutoMirrored.Filled.Undo,
+                    description = readerString("content_desc_undo", "Undo"),
+                    tint = if (canUndo) Color.White else Color.White.copy(alpha = 0.3f),
+                    sizeDp = buttonSize,
+                    iconSizeDp = iconSize,
+                    enabled = canUndo,
+                    onClick = onUndo,
+                )
+                SharedPdfDockControlButton(
+                    imageVector = Icons.AutoMirrored.Filled.Redo,
+                    description = readerString("content_desc_redo", "Redo"),
+                    tint = if (canRedo) Color.White else Color.White.copy(alpha = 0.3f),
+                    sizeDp = buttonSize,
+                    iconSizeDp = iconSize,
+                    enabled = canRedo,
+                    onClick = onRedo,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedPdfAnnotationDockToolButton(
+    tool: PdfInkTool,
+    selectedTool: PdfInkTool,
+    activePenColor: Color,
+    activeHighlighterColor: Color,
+    lastPenTool: PdfInkTool,
+    lastHighlighterTool: PdfInkTool,
+    isMinimized: Boolean,
+    buttonSize: Dp,
+    iconSize: Dp,
+    description: String,
+    onToolClick: (PdfInkTool) -> Unit,
+) {
+    val isActive = when (tool) {
+        PdfInkTool.SELECT -> isSharedPdfAnnotationSelectActive(selectedTool, isMinimized)
+        PdfInkTool.PEN -> isSharedPdfAnnotationPenActive(selectedTool, isMinimized)
+        PdfInkTool.HIGHLIGHTER -> isSharedPdfAnnotationHighlighterActive(selectedTool, isMinimized)
+        PdfInkTool.TEXT -> isSharedPdfAnnotationTextActive(selectedTool, isMinimized)
+        PdfInkTool.ERASER -> isSharedPdfAnnotationEraserActive(selectedTool, isMinimized)
+        else -> false
+    }
+    val tint = when (tool) {
+        PdfInkTool.PEN -> if (isMinimized) Color.Gray else activePenColor
+        PdfInkTool.HIGHLIGHTER ->
+            if (isMinimized) Color.Gray else activeHighlighterColor.copy(alpha = 1f)
+        else -> if (isMinimized) Color.Gray else Color.White
+    }
+    SharedPdfDockIcon(
+        tool = tool,
+        isActive = isActive,
+        tintColor = tint,
+        description = description,
+        sizeDp = buttonSize,
+        iconSizeDp = iconSize,
+        onClick = {
+            if (!isMinimized) {
+                onToolClick(
+                    resolveSharedPdfAnnotationDockToolClick(
+                        selectedTool = selectedTool,
+                        clickedGroup = tool,
+                        lastPenTool = lastPenTool,
+                        lastHighlighterTool = lastHighlighterTool,
+                    ),
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun SharedPdfDockControlButton(
+    imageVector: ImageVector,
+    description: String,
+    tint: Color,
+    sizeDp: Dp,
+    iconSizeDp: Dp,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    backgroundAlpha: Float = 0f,
+) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = backgroundAlpha))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = imageVector,
+            contentDescription = description,
+            tint = tint,
+            modifier = Modifier.size(iconSizeDp),
+        )
     }
 }
 

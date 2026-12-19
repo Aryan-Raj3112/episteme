@@ -340,6 +340,11 @@ import com.aryan.reader.shared.pdf.isPdfTextDockSideDocked
 import com.aryan.reader.shared.pdf.isPdfTextDockTopAnchored
 import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockSide
 import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockSticky
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationDockCompactSize
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationDockHeight
+import com.aryan.reader.shared.pdf.SharedPdfDockSnapLeaveMargin
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockHeight
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockWidth
 import com.aryan.reader.shared.pdf.launchSharedPdfDockGlide
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelWidth
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelHeight
@@ -9834,7 +9839,8 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         val onOpenSplit = surfaceState.onOpenSplit
         val viewModel = surfaceState.viewModel
         val isComicFile = surfaceState.isComicFile
-        val dockHeightPx = surfaceState.dockHeightPx.value
+        val dockHeight = SharedPdfAnnotationDockHeight
+        val dockHeightPx = with(density) { dockHeight.toPx() }
         val isHighlighterSnapEnabled = surfaceState.isHighlighterSnapEnabled
         val isCurrentToolHighlighter = surfaceState.isCurrentToolHighlighter
         var isScrollLocked by surfaceState.isScrollLocked
@@ -9874,7 +9880,6 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         val highlighterRoundColor = surfaceState.highlighterRoundColor
         val annotationSettingsRepo = surfaceState.annotationSettingsRepo
         var snapPreviewLocation by surfaceState.snapPreviewLocation
-        val dockHeight = surfaceState.dockHeight
         var isDockDragging by surfaceState.isDockDragging
         var isDockMinimized by surfaceState.isDockMinimized
         val dockPenColor = surfaceState.dockPenColor
@@ -10090,6 +10095,10 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
         val dockOverlapGapPx = with(density) { 8.dp.toPx() }
         val annotationWheelWidthPx = with(density) { SharedPdfSideWheelWidth.toPx() }
         val annotationWheelHeightPx = with(density) { SharedPdfSideWheelHeight.toPx() }
+        val annotationCompactSizePx = with(density) { SharedPdfAnnotationDockCompactSize.toPx() }
+        val annotationSnapLeaveMarginPx = with(density) { SharedPdfDockSnapLeaveMargin.toPx() }
+        val floatingDockWidthPx = with(density) { SharedPdfFloatingDockWidth.toPx() }
+        val floatingDockHeightPx = with(density) { SharedPdfFloatingDockHeight.toPx() }
         val annotationStatusTopPx = with(density) {
             if (systemUiMode == SystemUiMode.DEFAULT) statusBarHeightDp.toPx() else 0f
         }
@@ -10197,20 +10206,25 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
             }
 
             snapPreviewLocation?.let { location ->
+                // Ghost of the landing slot: the live dock keeps its origin
+                // form while dragging, so the target is drawn here instead of
+                // morphing the dock mid-drag (which fed its measured size
+                // back into the snap resolver and made it flip at the bottom).
+                val previewColor = Color.Black.copy(alpha = 0.35f)
                 when (location) {
                     DockLocation.LEFT -> Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .width(SharedPdfSideWheelWidth)
                             .align(Alignment.CenterStart)
-                            .background(Color.Black)
+                            .background(previewColor)
                     )
                     DockLocation.RIGHT -> Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .width(SharedPdfSideWheelWidth)
                             .align(Alignment.CenterEnd)
-                            .background(Color.Black)
+                            .background(previewColor)
                     )
                     else -> Box(
                         modifier = Modifier
@@ -10220,7 +10234,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                                 if (location == DockLocation.TOP) Alignment.TopCenter
                                 else Alignment.BottomCenter
                             )
-                            .background(Color.Black)
+                            .background(previewColor)
                     )
                 }
             }
@@ -10237,28 +10251,28 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                         }
                     )
             ) {
+                val isDockCompact = isDockMinimized && !isDockDragging
+                val isDraggingOrFloating = isDockDragging || dockLocation == DockLocation.FLOATING
                 val isTopBottomSticky = (dockLocation == DockLocation.TOP || dockLocation == DockLocation.BOTTOM) && !isDockDragging
                 val isSideSticky = isSharedPdfAnnotationDockSide(dockLocation) && !isDockDragging
-                // While dragging, the dock renders as it will land (preview
-                // edge or floating): hovering the right edge flips the wheel
-                // to its right-edge appearance live.
-                val annotationDragPreview =
-                    if (isDockDragging) snapPreviewLocation else null
-                val annotationRenderLocation = annotationDragPreview ?: dockLocation
-                val renderSideWhileDragging = isDockDragging &&
-                    isSharedPdfAnnotationDockSide(annotationRenderLocation)
-                val renderTopBottomWhileDragging = isDockDragging &&
-                    (annotationRenderLocation == DockLocation.TOP || annotationRenderLocation == DockLocation.BOTTOM)
-                val dragModifier =
-                    if (isDockDragging || dockLocation == DockLocation.FLOATING || isSideSticky) {
+                // Dragging shows the compact floating palette (or the 48dp
+                // handle when minimized), never the origin bar/wheel: the
+                // lifted dock stays small at the center, and the snap
+                // resolver no longer sees a full-width bar touching both
+                // sides (which only ever offered LEFT).
+                val dragModifier = when {
+                    isDraggingOrFloating ->
                         Modifier.offset {
-                            IntOffset(
-                                dockOffset.x.roundToInt(), dockOffset.y.roundToInt()
-                            )
+                            IntOffset(dockOffset.x.roundToInt(), dockOffset.y.roundToInt())
                         }
-                    } else {
-                        Modifier
-                    }
+                    // Compact edge handles pin by alignment; a side handle
+                    // keeps its free Y slide.
+                    isDockCompact && isSharedPdfAnnotationDockSide(dockLocation) ->
+                        Modifier.offset { IntOffset(0, dockOffset.y.roundToInt()) }
+                    isSideSticky ->
+                        Modifier.offset { IntOffset(dockOffset.x.roundToInt(), dockOffset.y.roundToInt()) }
+                    else -> Modifier
+                }
                 // Settle glide applied under the live drag offset: the dock
                 // eases into its slot instead of jumping.
                 val glideModifier =
@@ -10274,7 +10288,17 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                     }
 
                 val alignModifier = when {
-                    isDockDragging || dockLocation == DockLocation.FLOATING -> Modifier
+                    isDraggingOrFloating -> Modifier
+                    // Minimized collapses to the compact handle at every
+                    // location: centered on top/bottom, flush to the side
+                    // edge (keeping the free Y) on LEFT/RIGHT.
+                    isDockCompact -> when (dockLocation) {
+                        DockLocation.TOP -> Modifier.align(Alignment.TopCenter)
+                        DockLocation.BOTTOM -> Modifier.align(Alignment.BottomCenter)
+                        DockLocation.LEFT -> Modifier.align(Alignment.TopStart)
+                        DockLocation.RIGHT -> Modifier.align(Alignment.TopEnd)
+                        else -> Modifier
+                    }
                     dockLocation == DockLocation.TOP -> Modifier.align(Alignment.TopCenter)
                     dockLocation == DockLocation.BOTTOM -> Modifier.align(Alignment.BottomCenter)
                     // Side wheels pin to the top edge; the stored offset
@@ -10285,26 +10309,26 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                 }
 
                 val widthModifier = when {
+                    isDraggingOrFloating || isDockCompact -> Modifier
                     isTopBottomSticky -> Modifier.fillMaxWidth()
                     isSideSticky -> Modifier
-                    renderTopBottomWhileDragging -> Modifier.fillMaxWidth()
-                    renderSideWhileDragging -> Modifier
-                    else -> Modifier.padding(horizontal = 16.dp)
+                    else -> Modifier
                 }
 
                 val effectiveNavBarForDock = if (systemUiMode == SystemUiMode.DEFAULT) with(density) { navBarHeight.toDp() } else 0.dp
                 val paddingModifier = when {
+                    isDraggingOrFloating -> Modifier
+                    isDockCompact && (dockLocation == DockLocation.TOP || dockLocation == DockLocation.BOTTOM) -> Modifier.padding(
+                        bottom = if (dockLocation == DockLocation.BOTTOM) effectiveNavBarForDock else 0.dp,
+                        top = if (dockLocation == DockLocation.TOP && systemUiMode == SystemUiMode.DEFAULT) statusBarHeightDp else 0.dp
+                    )
+                    isDockCompact -> Modifier
                     isTopBottomSticky -> Modifier.padding(
                         bottom = if (dockLocation == DockLocation.BOTTOM) effectiveNavBarForDock else 0.dp,
                         top = if (dockLocation == DockLocation.TOP && systemUiMode == SystemUiMode.DEFAULT) statusBarHeightDp else 0.dp
                     )
                     isSideSticky -> Modifier
-                    renderTopBottomWhileDragging -> Modifier.padding(
-                        bottom = if (annotationRenderLocation == DockLocation.BOTTOM) effectiveNavBarForDock else 0.dp,
-                        top = if (annotationRenderLocation == DockLocation.TOP && systemUiMode == SystemUiMode.DEFAULT) statusBarHeightDp else 0.dp
-                    )
-                    renderSideWhileDragging -> Modifier
-                    else -> Modifier.padding(vertical = 16.dp)
+                    else -> Modifier
                 }
 
                 val isSticky = isSharedPdfAnnotationDockSticky(dockLocation, isDockDragging)
@@ -10344,11 +10368,22 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                                 // when they would overlap it (same-side
                                 // stacking or a top/bottom text bar).
                                 val docked = when (target) {
-                                    DockLocation.TOP -> Offset(0f, 0f)
-                                    DockLocation.BOTTOM -> Offset(
-                                        0f,
-                                        boxMaxHeightFloat - dockHeightPx - annotationNavBottomPx,
-                                    )
+                                    DockLocation.TOP -> if (isDockMinimized) {
+                                        Offset((boxMaxWidthFloat - annotationCompactSizePx) / 2f, annotationStatusTopPx)
+                                    } else {
+                                        Offset(0f, 0f)
+                                    }
+                                    DockLocation.BOTTOM -> if (isDockMinimized) {
+                                        Offset(
+                                            (boxMaxWidthFloat - annotationCompactSizePx) / 2f,
+                                            boxMaxHeightFloat - annotationNavBottomPx - annotationCompactSizePx,
+                                        )
+                                    } else {
+                                        Offset(
+                                            0f,
+                                            boxMaxHeightFloat - dockHeightPx - annotationNavBottomPx,
+                                        )
+                                    }
                                     DockLocation.LEFT, DockLocation.RIGHT -> {
                                         val slotX = annotationSideSlotX(target)
                                         Offset(
@@ -10365,29 +10400,43 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                                             ),
                                         )
                                     }
-                                    DockLocation.FLOATING -> Offset(
-                                        resolveSharedPdfBarDropX(
-                                            proposedX = dockOffset.x.coerceIn(0f, boxMaxWidthFloat - 100f),
-                                            ownTopPx = dockOffset.y,
-                                            ownWidthPx = size.width.toFloat(),
-                                            ownHeightPx = size.height.toFloat(),
-                                            rootWidthPx = boxMaxWidthFloat,
-                                            gapPx = dockOverlapGapPx,
-                                            sideWheel = surfaceState.textDockMeasuredRect
-                                                ?.takeIf {
-                                                    isPdfTextDockSideDocked(textDockLocation) &&
-                                                        !isTextDockDragging
-                                                },
-                                        ),
-                                        dockOffset.y.coerceIn(0f, boxMaxHeightFloat - dockHeightPx),
-                                    )
+                                    DockLocation.FLOATING -> {
+                                        val floatingHeightPx = if (isDockMinimized) {
+                                            annotationCompactSizePx
+                                        } else {
+                                            floatingDockHeightPx
+                                        }
+                                        Offset(
+                                            resolveSharedPdfBarDropX(
+                                                proposedX = dockOffset.x.coerceIn(0f, boxMaxWidthFloat - 100f),
+                                                ownTopPx = dockOffset.y,
+                                                ownWidthPx = if (isDockMinimized) annotationCompactSizePx else floatingDockWidthPx,
+                                                ownHeightPx = floatingHeightPx,
+                                                rootWidthPx = boxMaxWidthFloat,
+                                                gapPx = dockOverlapGapPx,
+                                                sideWheel = surfaceState.textDockMeasuredRect
+                                                    ?.takeIf {
+                                                        isPdfTextDockSideDocked(textDockLocation) &&
+                                                            !isTextDockDragging
+                                                    },
+                                            ),
+                                            dockOffset.y.coerceIn(
+                                                0f,
+                                                (boxMaxHeightFloat - annotationNavBottomPx - floatingHeightPx)
+                                                    .coerceAtLeast(0f),
+                                            ),
+                                        )
+                                    }
                                 }
                                 glideToDocked(docked)
                                 saveDockState(context, dockLocation, dockOffset)
                                 // A full-width bar cannot shift sideways, so
                                 // a side-hugging text wheel slides clear of
                                 // the landed bar instead (with a glide).
-                                if ((target == DockLocation.TOP || target == DockLocation.BOTTOM) &&
+                                // A minimized dock lands as a centered 48dp
+                                // handle, so it never covers a side wheel.
+                                if (!isDockMinimized &&
+                                    (target == DockLocation.TOP || target == DockLocation.BOTTOM) &&
                                     isPdfTextDockSideDocked(textDockLocation) && !isTextDockDragging
                                 ) {
                                     val landedBarHeightPx = with(density) { dockHeight.toPx() }
@@ -10426,26 +10475,37 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                                     }
                                 }
                             }
-                            val onDragStart: (Offset) -> Unit = {
+                            val onDragStart: (Offset) -> Unit = { startOffset ->
                                 isDockDragging = true
+                                snapPreviewLocation = null
                                 coroutineScope.launch { annotationGlide.stop() }
 
-                                val startX = (boxMaxWidthFloat / 2) - (size.width / 2)
-
-                                if (dockLocation == DockLocation.BOTTOM) {
+                                if (dockLocation != DockLocation.FLOATING) {
+                                    // Lift into the compact palette centered
+                                    // on the finger: a small floating dock
+                                    // fits the middle of the page and stays
+                                    // clear of the side snap zones there.
+                                    val dragWidth = if (isDockMinimized) {
+                                        annotationCompactSizePx
+                                    } else {
+                                        floatingDockWidthPx
+                                    }
+                                    val dragHeight = if (isDockMinimized) {
+                                        annotationCompactSizePx
+                                    } else {
+                                        floatingDockHeightPx
+                                    }
+                                    val measured = surfaceState.annotationDockMeasuredRect
+                                    val anchorX = (measured?.left ?: dockOffset.x) + startOffset.x
+                                    val anchorY = (measured?.top ?: dockOffset.y) + startOffset.y
                                     dockOffset = Offset(
-                                        startX, boxMaxHeightFloat - dockHeightPx - 50f
-                                    )
-                                } else if (dockLocation == DockLocation.TOP) {
-                                    dockOffset = Offset(startX, 50f)
-                                } else if (dockLocation == DockLocation.LEFT ||
-                                    dockLocation == DockLocation.RIGHT
-                                ) {
-                                    // Stay where the wheel sits (free Y
-                                    // slide), just re-pin X to the edge.
-                                    dockOffset = Offset(
-                                        annotationSideSlotX(dockLocation),
-                                        dockOffset.y,
+                                        (anchorX - dragWidth / 2f)
+                                            .coerceIn(0f, (boxMaxWidthFloat - dragWidth).coerceAtLeast(0f)),
+                                        (anchorY - dragHeight / 2f).coerceIn(
+                                            annotationStatusTopPx,
+                                            (boxMaxHeightFloat - annotationNavBottomPx - dragHeight)
+                                                .coerceAtLeast(annotationStatusTopPx),
+                                        ),
                                     )
                                 }
                             }
@@ -10454,18 +10514,51 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                                 PointerInputChange, Offset
                             ) -> Unit = { change, dragAmount ->
                                 change.consume()
-                                dockOffset += dragAmount
+                                // Drag size is the compact palette (or the
+                                // 48dp handle), independent of the origin
+                                // bar/wheel and of layout re-measure timing.
+                                val dragWidth = if (isDockMinimized) {
+                                    annotationCompactSizePx
+                                } else {
+                                    floatingDockWidthPx
+                                }
+                                val dragHeight = if (isDockMinimized) {
+                                    annotationCompactSizePx
+                                } else {
+                                    floatingDockHeightPx
+                                }
+                                // Keep the dock inside the usable area so the
+                                // release point is already near its slot;
+                                // dragging under the nav bar used to snap
+                                // back up on drop.
+                                val maxX = (boxMaxWidthFloat - dragWidth).coerceAtLeast(0f)
+                                val maxY = (boxMaxHeightFloat - annotationNavBottomPx - dragHeight)
+                                    .coerceAtLeast(annotationStatusTopPx)
+                                dockOffset = Offset(
+                                    (dockOffset.x + dragAmount.x).coerceIn(0f, maxX),
+                                    (dockOffset.y + dragAmount.y)
+                                        .coerceIn(annotationStatusTopPx, maxY),
+                                )
 
                                 // Contact-based: snaps to the edge the dock
                                 // touches most (a wide bar in the corner snaps
-                                // to the bottom, not the side).
+                                // to the bottom, not the side). Resolve
+                                // against the usable area (clear of the
+                                // status/nav bars) so a tall status bar inset
+                                // never pushes the top edge out of reach.
+                                // Hysteresis keeps the active preview from
+                                // flapping while the dock hovers a threshold.
+                                val usableHeightPx = (boxMaxHeightFloat -
+                                    annotationStatusTopPx - annotationNavBottomPx).coerceAtLeast(1f)
                                 snapPreviewLocation = resolveSharedPdfDockSnapLocation(
                                     dockOffsetX = dockOffset.x,
-                                    dockOffsetY = dockOffset.y,
+                                    dockOffsetY = dockOffset.y - annotationStatusTopPx,
                                     boxWidthPx = boxMaxWidthFloat,
-                                    boxHeightPx = boxMaxHeightFloat,
-                                    dockWidthPx = size.width.toFloat(),
-                                    dockHeightPx = size.height.toFloat(),
+                                    boxHeightPx = usableHeightPx,
+                                    dockWidthPx = dragWidth,
+                                    dockHeightPx = dragHeight,
+                                    currentPreview = snapPreviewLocation,
+                                    leaveMarginPx = annotationSnapLeaveMarginPx,
                                 )
                             }
 
@@ -10710,8 +10803,11 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.PdfViewer
                             .then(widthModifier)
                             .then(paddingModifier),
                         isMinimized = isDockMinimized,
-                        onToggleMinimize = { isDockMinimized = !isDockMinimized },
-                        dockLocation = annotationRenderLocation,
+                        onToggleMinimize = {
+                            isDockMinimized = !isDockMinimized
+                            if (isDockMinimized) showToolSettings = false
+                        },
+                        dockLocation = if (isDockDragging) DockLocation.FLOATING else dockLocation,
                     )
                 }
             }

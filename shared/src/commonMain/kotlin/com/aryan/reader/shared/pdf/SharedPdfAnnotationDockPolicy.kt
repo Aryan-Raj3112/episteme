@@ -1,5 +1,7 @@
 package com.aryan.reader.shared.pdf
 
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.DockLocation
 import kotlin.math.roundToInt
 
@@ -7,8 +9,9 @@ import kotlin.math.roundToInt
  * Android-parity policy for the PDF annotation dock.
  *
  * Benchmark: `app/.../pdf/AnnotationDock.kt` + `PdfViewerScreen.kt` dock chrome.
- * - Full bar when sticky (TOP/BOTTOM, not dragging) or when not minimized;
- *   only a floating + minimized dock collapses to the 48dp circle.
+ * - Full bar when not minimized; minimized collapses to the compact 48dp
+ *   handle at every location (sticky edges included), so an edge-docked dock
+ *   stops occupying a full-width band / wheel while hidden.
  * - Minimized dims/disables tools and stops drawing
  *   (`isDrawingActive = isEditMode && !isDockMinimized`).
  * - Tool-settings popup opens on the opposite side of the dock (dock in bottom
@@ -16,6 +19,32 @@ import kotlin.math.roundToInt
  * - Pen/highlighter groups recall the last tool in that group, matching
  *   AnnotationDock's onClick resolution.
  */
+
+val SharedPdfAnnotationDockHeight: Dp = 56.dp
+val SharedPdfAnnotationDockCompactSize: Dp = 48.dp
+/** Extra distance past a snap threshold before a preview lets go of an edge. */
+val SharedPdfDockSnapLeaveMargin: Dp = 24.dp
+
+/**
+ * Compact floating palette: a 5 × 2 grid of tools shown when the dock is
+ * undocked (or lifted out of an edge by a drag). It is much narrower than
+ * the 10-button edge bar, so it fits at the center of a phone and stays clear
+ * of the side snap zones there.
+ */
+val SharedPdfFloatingDockButtonSize: Dp = 30.dp
+val SharedPdfFloatingDockIconSize: Dp = 18.dp
+val SharedPdfFloatingDockSpacing: Dp = 4.dp
+val SharedPdfFloatingDockPadding: Dp = 8.dp
+const val SharedPdfFloatingDockColumns: Int = 5
+const val SharedPdfFloatingDockRows: Int = 2
+val SharedPdfFloatingDockWidth: Dp =
+    SharedPdfFloatingDockButtonSize * SharedPdfFloatingDockColumns +
+        SharedPdfFloatingDockSpacing * (SharedPdfFloatingDockColumns - 1) +
+        SharedPdfFloatingDockPadding * 2
+val SharedPdfFloatingDockHeight: Dp =
+    SharedPdfFloatingDockButtonSize * SharedPdfFloatingDockRows +
+        SharedPdfFloatingDockSpacing * (SharedPdfFloatingDockRows - 1) +
+        SharedPdfFloatingDockPadding * 2
 
 val SharedPdfAnnotationPenTools: Set<PdfInkTool> = setOf(
     PdfInkTool.PEN,
@@ -29,9 +58,8 @@ val SharedPdfAnnotationHighlighterTools: Set<PdfInkTool> = setOf(
 )
 
 fun isSharedPdfAnnotationDockFullBar(
-    isSticky: Boolean,
     isMinimized: Boolean,
-): Boolean = isSticky || !isMinimized
+): Boolean = !isMinimized
 
 fun isSharedPdfAnnotationDockSticky(
     dockLocation: DockLocation,
@@ -216,6 +244,12 @@ fun isSharedPdfAnnotationDockInLeftHalf(
  *
  * When the dock size is unknown ([dockWidthPx]/[dockHeightPx] <= 0) it falls
  * back to the drag-point rule (sides first), preserving the old behavior.
+ *
+ * Hysteresis: when a drag already shows [currentPreview] and [leaveMarginPx]
+ * is positive, that edge is resolved with thresholds widened by the margin
+ * and kept if it still wins. A single threshold made the preview flip
+ * back and forth while the finger hovered the boundary (worst at the bottom,
+ * where the threshold is the largest).
  */
 fun resolveSharedPdfDockSnapLocation(
     dockOffsetX: Float,
@@ -227,7 +261,23 @@ fun resolveSharedPdfDockSnapLocation(
     bottomSnapThresholdOffsetPx: Float = 250f,
     dockWidthPx: Float = 0f,
     dockHeightPx: Float = 0f,
+    currentPreview: DockLocation? = null,
+    leaveMarginPx: Float = 0f,
 ): DockLocation? {
+    if (currentPreview != null && currentPreview != DockLocation.FLOATING && leaveMarginPx > 0f) {
+        val kept = resolveSharedPdfDockSnapLocation(
+            dockOffsetX = dockOffsetX,
+            dockOffsetY = dockOffsetY,
+            boxWidthPx = boxWidthPx,
+            boxHeightPx = boxHeightPx,
+            sideEdgeThresholdPx = sideEdgeThresholdPx + leaveMarginPx,
+            topSnapThresholdPx = topSnapThresholdPx + leaveMarginPx,
+            bottomSnapThresholdOffsetPx = bottomSnapThresholdOffsetPx + leaveMarginPx,
+            dockWidthPx = dockWidthPx,
+            dockHeightPx = dockHeightPx,
+        )
+        if (kept == currentPreview) return currentPreview
+    }
     if (dockWidthPx <= 0f || dockHeightPx <= 0f) {
         return when {
             dockOffsetX < sideEdgeThresholdPx -> DockLocation.LEFT
@@ -247,21 +297,34 @@ fun resolveSharedPdfDockSnapLocation(
     // Visible span along each axis = contact length with that edge.
     val visibleWidth = (minOf(dockRight, boxWidthPx) - maxOf(dockOffsetX, 0f)).coerceAtLeast(0f)
     val visibleHeight = (minOf(dockBottom, boxHeightPx) - maxOf(dockOffsetY, 0f)).coerceAtLeast(0f)
-    // Candidates in tie-break order (TOP first): maxByOrNull keeps the first
-    // maximum, so exact ties favor the top/bottom bars.
+    // Candidates in tie-break order: the largest contact length wins.
     val candidates = listOfNotNull(
         DockLocation.TOP.takeIf { touchesTop },
         DockLocation.BOTTOM.takeIf { touchesBottom },
         DockLocation.LEFT.takeIf { touchesLeft },
         DockLocation.RIGHT.takeIf { touchesRight },
     )
-    return candidates.maxByOrNull { location ->
-        when (location) {
-            DockLocation.TOP, DockLocation.BOTTOM -> visibleWidth
-            DockLocation.LEFT, DockLocation.RIGHT -> visibleHeight
-            DockLocation.FLOATING -> 0f
-        }
+    fun contactLength(location: DockLocation): Float = when (location) {
+        DockLocation.TOP, DockLocation.BOTTOM -> visibleWidth
+        DockLocation.LEFT, DockLocation.RIGHT -> visibleHeight
+        DockLocation.FLOATING -> 0f
     }
+    val maxContact = candidates.maxOfOrNull(::contactLength) ?: return null
+    val tied = candidates.filter { contactLength(it) >= maxContact - 0.001f }
+    if (tied.size == 1) return tied[0]
+    // Equal contact (a compact centered dock touching both sides on a narrow
+    // box): snap to the edge its center is closest to instead of always
+    // picking LEFT from list order.
+    val centerX = dockOffsetX + dockWidthPx / 2f
+    val centerY = dockOffsetY + dockHeightPx / 2f
+    fun edgeDistance(location: DockLocation): Float = when (location) {
+        DockLocation.LEFT -> centerX
+        DockLocation.RIGHT -> boxWidthPx - centerX
+        DockLocation.TOP -> centerY
+        DockLocation.BOTTOM -> boxHeightPx - centerY
+        DockLocation.FLOATING -> Float.MAX_VALUE
+    }
+    return tied.minByOrNull(::edgeDistance)
 }
 
 /**
