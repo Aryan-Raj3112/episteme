@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -350,14 +351,54 @@ fun SharedMobileLibraryFilterDialog(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var currentFilters by remember { mutableStateOf(filters) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        SharedMobileLibraryFilterContent(
+            filters = filters,
+            allTags = allTags,
+            syncedFolders = syncedFolders,
+            readableFileTypes = readableFileTypes,
+            fileTypeLabels = fileTypeLabels,
+            readStatusLabels = readStatusLabels,
+            labels = labels,
+            onApply = onApply,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+@Composable
+fun SharedMobileLibraryFilterContent(
+    filters: LibraryFilters,
+    allTags: List<Tag>,
+    syncedFolders: List<SyncedFolder>,
+    readableFileTypes: Set<FileType>,
+    fileTypeLabels: Map<FileType, String>,
+    readStatusLabels: Map<ReadStatusFilter, String>,
+    labels: SharedMobileLibraryFilterLabels,
+    onApply: (LibraryFilters) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var currentFilters by remember { mutableStateOf(filters) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Text(labels.title, style = MaterialTheme.typography.titleLarge)
+        // The sections scroll while the actions stay pinned: the file types wrap into several
+        // rows on a phone, and a non-scrolling Column in the sheet squeezes its trailing
+        // children, which drops tag rows (FlowRow clips its overflow) and flattens the Apply
+        // button to an unlabeled sliver.
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .padding(top = 16.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(labels.title, style = MaterialTheme.typography.titleLarge)
             Text(labels.fileType, style = MaterialTheme.typography.titleMedium)
             // FlowRow, not a horizontal scroller: a hidden chip is an option the user cannot see
             // exists. Wrapping shows every file type without a scroll affordance.
@@ -447,15 +488,14 @@ fun SharedMobileLibraryFilterDialog(
                     }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(onClick = { currentFilters = LibraryFilters() }) { Text(labels.clearAll) }
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = { onApply(currentFilters); onDismiss() }) { Text(labels.apply) }
-            }
-            Spacer(Modifier.height(32.dp))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = { currentFilters = LibraryFilters() }) { Text(labels.clearAll) }
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = { onApply(currentFilters); onDismiss() }) { Text(labels.apply) }
         }
     }
 }
