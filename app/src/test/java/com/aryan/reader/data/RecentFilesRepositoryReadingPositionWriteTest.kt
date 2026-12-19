@@ -56,6 +56,20 @@ class RecentFilesRepositoryReadingPositionWriteTest {
     }
 
     @Test
+    fun `reflow progress mirrors to the source pdf without replacing its page`() = runTest {
+        books.insertOrUpdateFile(book().copy(lastPage = 7, progressPercentage = 12.5f, timestamp = 1_000L))
+
+        assertTrue(repository.updatePdfReadingProgressFromReflow("book-1", progress = 64f))
+
+        val saved = books.getFileByBookId("book-1")!!
+        assertEquals(7, saved.lastPage)
+        assertEquals(64f, saved.progressPercentage)
+        assertEquals(1_000L, saved.timestamp)
+        assertTrue(saved.readingPositionModifiedTimestamp > saved.timestamp)
+        assertNull(progress.getByBookId("book-1"))
+    }
+
+    @Test
     fun `epub position write touches only the progress table`() = runTest {
         books.insertOrUpdateFile(book())
         val locator = Locator(chapterIndex = 4, blockIndex = 11, charOffset = 3)

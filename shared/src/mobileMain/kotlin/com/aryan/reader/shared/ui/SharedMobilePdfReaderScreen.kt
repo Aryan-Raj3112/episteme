@@ -2248,7 +2248,13 @@ fun SharedMobilePdfReaderHost(
         }
     }
 
-    LaunchedEffect(readerSessionKey, readerState, richTextDocumentJson) {
+    LaunchedEffect(
+        readerSessionKey,
+        readerState,
+        richTextDocumentJson,
+        useTwoPageSpread,
+        firstPageStandaloneInSpread,
+    ) {
         val state = readerState.copy(richTextDocumentJson = richTextDocumentJson)
         publishReaderState(state)
     }

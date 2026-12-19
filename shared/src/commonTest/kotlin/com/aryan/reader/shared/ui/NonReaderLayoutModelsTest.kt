@@ -213,6 +213,34 @@ class NonReaderLayoutModelsTest {
     }
 
     @Test
+    fun `derived reflow books stay out of home and library projections`() {
+        val pdf = book(id = "doc", displayName = "Doc.pdf", progress = 40f, positionModified = 20L)
+        val reflow = book(
+            id = "doc_reflow",
+            displayName = "Doc (Text View).html",
+            progress = 70f,
+            positionModified = 90L,
+        ).copy(isRecent = true)
+        val state = SharedReaderScreenState(
+            rawLibraryBooks = listOf(reflow, pdf),
+            recentBooks = listOf(reflow, pdf),
+        )
+
+        assertEquals(listOf("doc"), state.mobileRecentBooks().map { it.id })
+        assertEquals(pdf, mobileUnifiedContinueReadingBook(listOf(reflow, pdf)))
+        assertEquals(
+            listOf("doc"),
+            mobileUnifiedLibraryBooks(
+                books = listOf(reflow, pdf),
+                filter = MobileUnifiedLibraryFilter.ALL,
+                query = "",
+            ).map { it.id },
+        )
+        assertEquals(listOf("doc"), state.visibleIosLibraryBooks().map { it.id })
+        assertEquals("doc", state.toNonReaderHomeLayoutModel().continueBook?.id)
+    }
+
+    @Test
     fun `book taps toggle selection instead of opening while contextual mode is active`() {
         assertEquals(SharedMobileBookTapIntent.OPEN, mobileBookTapIntent(emptySet()))
         assertEquals(

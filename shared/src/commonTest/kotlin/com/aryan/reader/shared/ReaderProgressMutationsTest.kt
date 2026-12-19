@@ -10,6 +10,34 @@ class ReaderProgressMutationsTest {
         assertEquals(50f, pdfReadingProgressPercentage(pageIndex = 1, totalPages = 4))
         assertEquals(0f, pdfReadingProgressPercentage(pageIndex = 0, totalPages = 0))
     }
+
+    @Test
+    fun `pdf progress counts both pages of a two page spread`() {
+        assertEquals(
+            80f,
+            pdfReadingProgressPercentage(
+                pageIndex = 2,
+                totalPages = 5,
+                displayMode = PdfDisplayMode.PAGINATION,
+                spreadSettings = com.aryan.reader.shared.reader.ReaderSettings(
+                    pageSpreadMode = com.aryan.reader.shared.reader.ReaderPageSpreadMode.TWO_PAGE,
+                ),
+            ),
+            0.001f,
+        )
+        assertEquals(
+            60f,
+            pdfReadingProgressPercentage(
+                pageIndex = 2,
+                totalPages = 5,
+                displayMode = PdfDisplayMode.VERTICAL_SCROLL,
+                spreadSettings = com.aryan.reader.shared.reader.ReaderSettings(
+                    pageSpreadMode = com.aryan.reader.shared.reader.ReaderPageSpreadMode.TWO_PAGE,
+                ),
+            ),
+            0.001f,
+        )
+    }
     @Test
     fun `pdf progress change advances reading timestamp`() {
         val book = pdfBook().copy(

@@ -8735,6 +8735,12 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                     cfiForWebView = cfiForWebView,
                     progress = progress
                 )
+                if (it.isDerivedReflowBookId()) {
+                    val sourcePdfId = it.removeSuffix("_reflow")
+                    if (bookStore.updatePdfReadingProgressFromReflow(sourcePdfId, progress)) {
+                        scheduleReadingPositionFlush(sourcePdfId, reason = "reflow_pdf_position")
+                    }
+                }
                 val writeResult = if (positionWritten) "success" else "missing"
                 logCloudSyncTrace {
                     "android.reader.position_save_done book=$it result=$writeResult " +
@@ -8911,8 +8917,13 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         job.start()
     }
 
-    suspend fun savePdfReadingPosition(uri: Uri, page: Int, totalPages: Int) {
-        val progress = com.aryan.reader.shared.pdfReadingProgressPercentage(page, totalPages)
+    suspend fun savePdfReadingPosition(
+        uri: Uri,
+        page: Int,
+        totalPages: Int,
+        progressPercentage: Float,
+    ) {
+        val progress = progressPercentage.coerceIn(0f, 100f)
         Timber.tag("PdfPositionDebug").i(
             "ViewModel: Save request triggered | Page: $page | Total: $totalPages | Progress: $progress | URI: ${uri.lastPathSegment}"
         )

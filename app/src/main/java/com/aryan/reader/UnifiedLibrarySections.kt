@@ -45,6 +45,7 @@ import com.aryan.reader.shared.SortOrder
 import com.aryan.reader.shared.search.SharedGlobalSearchBookResult
 import com.aryan.reader.shared.search.SharedGlobalSearchHit
 import com.aryan.reader.shared.ui.AppIcon
+import kotlin.math.roundToInt
 
 /**
  * Section-level composables for Library Beta.
@@ -154,7 +155,7 @@ internal fun UnifiedContinueReadingCard(item: RecentFileItem, onClick: () -> Uni
         title = item.cardTitle(),
         author = item.cardAuthor(),
         progressPercent = progress,
-        progressLabel = stringResource(R.string.progress_complete, progress.toInt()),
+        progressLabel = stringResource(R.string.progress_complete, progress.roundToInt()),
         sourceLabel = if (item.sourceFolderUri != null) "· Local folder" else null,
         coverTone = generatedBookCoverColor(item),
         cardLayoutDirection = appLayoutDirection,

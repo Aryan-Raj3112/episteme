@@ -13,6 +13,7 @@ import com.aryan.reader.shared.ShelfType
 import com.aryan.reader.shared.SortOrder
 import com.aryan.reader.shared.SyncedFolder
 import com.aryan.reader.shared.isOpdsStream
+import com.aryan.reader.shared.isDerivedReflowBookId
 import com.aryan.reader.shared.applyLibraryFilters
 import com.aryan.reader.shared.filterBySearch
 import com.aryan.reader.shared.progressPercentValue
@@ -154,7 +155,10 @@ internal fun SharedReaderScreenState.visibleIosLibraryBooks(): List<BookItem> {
     val effectiveFilters = libraryFilters.withCanonicalFolderFilterIdentities(syncedFolders)
     val sorted = sortBooks(
         applyLibraryFilters(
-            books = filterBySearch(rawLibraryBooks, searchQuery),
+            books = filterBySearch(
+                rawLibraryBooks.filterNot { it.id.isDerivedReflowBookId() },
+                searchQuery,
+            ),
             filters = effectiveFilters,
             folderAliases = syncedFolders.associate { it.name to it.uriString },
         ),
@@ -393,7 +397,10 @@ data class NonReaderHomeLayoutModel(
 )
 
 internal fun SharedReaderScreenState.mobileRecentBooks(): List<BookItem> {
-    val sorted = sortBooks(rawLibraryBooks.filter { it.isRecent }, SortOrder.RECENT)
+    val sorted = sortBooks(
+        rawLibraryBooks.filter { it.isRecent && !it.id.isDerivedReflowBookId() },
+        SortOrder.RECENT,
+    )
     val pinned = sorted.filter { it.id in pinnedHomeBookIds }
     val unpinned = sorted.filterNot { it.id in pinnedHomeBookIds }
     return pinned + unpinned
@@ -699,7 +706,11 @@ internal fun mobileUnifiedLibraryBooks(
     contentSearchResults: List<SharedGlobalSearchBookResult> = emptyList(),
 ): List<BookItem> {
     val normalizedQuery = query.trim()
-    val preFiltered = applyLibraryFilters(books, libraryFilters, folderAliases)
+    val preFiltered = applyLibraryFilters(
+        books.filterNot { it.id.isDerivedReflowBookId() },
+        libraryFilters,
+        folderAliases,
+    )
     val metadataBooks = preFiltered
         .filter { it.matchesMobileUnifiedLibraryFilter(filter, normalizedQuery) }
     val ordered = if (!searchInsideFiles || normalizedQuery.isBlank() || contentSearchResults.isEmpty()) {
@@ -736,4 +747,5 @@ internal fun mobileUnifiedLibraryBooks(
  * and so does saving a reading position, so it already orders books the way a reader expects.
  */
 fun mobileUnifiedContinueReadingBook(books: List<BookItem>): BookItem? =
-    books.maxByOrNull { maxOf(it.readingPositionModifiedTimestamp, it.timestamp) }
+    books.filterNot { it.id.isDerivedReflowBookId() }
+        .maxByOrNull { maxOf(it.readingPositionModifiedTimestamp, it.timestamp) }

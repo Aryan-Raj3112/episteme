@@ -1,10 +1,33 @@
 package com.aryan.reader.shared
 
+import com.aryan.reader.shared.pdf.PdfSpreadLayout
+import com.aryan.reader.shared.reader.ReaderSettings
+
 fun pdfReadingProgressPercentage(pageIndex: Int, totalPages: Int): Float {
-    return if (totalPages > 0) {
-        ((pageIndex + 1).toFloat() / totalPages.toFloat()) * 100f
+    return pdfReadingProgressPercentage(
+        pageIndex = pageIndex,
+        totalPages = totalPages,
+        displayMode = PdfDisplayMode.PAGINATION,
+        spreadSettings = ReaderSettings(),
+    )
+}
+
+/**
+ * Reading progress for a PDF page, matching what the reader actually shows:
+ * the end of the visible spread in pagination (so a two-page spread counts
+ * both pages) and the current page in vertical scrolling.
+ */
+fun pdfReadingProgressPercentage(
+    pageIndex: Int,
+    totalPages: Int,
+    displayMode: PdfDisplayMode,
+    spreadSettings: ReaderSettings,
+): Float {
+    if (totalPages <= 0) return 0f
+    return if (displayMode == PdfDisplayMode.PAGINATION) {
+        PdfSpreadLayout.progressPercent(pageIndex, totalPages, spreadSettings)
     } else {
-        0f
+        ((pageIndex + 1).toFloat() / totalPages.toFloat()) * 100f
     }
 }
 

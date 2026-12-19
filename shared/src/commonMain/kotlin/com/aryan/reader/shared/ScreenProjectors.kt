@@ -11,7 +11,7 @@ data class SharedHomeScreenModel(
 )
 
 fun SharedReaderScreenState.toHomeScreenModel(): SharedHomeScreenModel {
-    val homeRecentBooks = recentBooks.filter { it.isRecent }
+    val homeRecentBooks = recentBooks.filter { it.isRecent && !it.id.isDerivedReflowBookId() }
     return SharedHomeScreenModel(
         recentBooks = homeRecentBooks,
         openTabs = openTabs,

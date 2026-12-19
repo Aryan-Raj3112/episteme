@@ -7,7 +7,10 @@ import com.aryan.reader.pdf.data.PdfAnnotationRepository
 import com.aryan.reader.pdf.data.PdfHighlightRepository
 import com.aryan.reader.pdf.data.PdfTextBox
 import com.aryan.reader.pdf.data.PdfTextBoxRepository
+import com.aryan.reader.shared.PdfDisplayMode
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationSessionState
+import com.aryan.reader.shared.pdfReadingProgressPercentage
+import com.aryan.reader.shared.reader.ReaderSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -27,7 +30,9 @@ internal data class PdfReaderSaveSnapshot(
     val bookmarks: Set<PdfBookmark>,
     val totalPages: Int,
     val currentPage: Int,
-    val pendingRestorePage: Int?
+    val pendingRestorePage: Int?,
+    val displayMode: PdfDisplayMode = PdfDisplayMode.PAGINATION,
+    val spreadSettings: ReaderSettings = ReaderSettings(),
 )
 
 internal class PdfReaderPersistence(
@@ -35,11 +40,13 @@ internal class PdfReaderPersistence(
     private val textBoxRepository: PdfTextBoxRepository,
     private val highlightRepository: PdfHighlightRepository,
     private val onBookmarksChanged: (String) -> Unit,
-    private val onSavePosition: suspend (Uri, Int, Int) -> Unit,
+    private val onSavePosition: suspend (Uri, Int, Int, Float) -> Unit,
     private val onSidecarsCommitted: suspend (bookId: String, reason: String, immediate: Boolean) -> Unit
 ) {
     private val saveMutex = Mutex()
     private val lastSavedHashes = IntArray(5) { -1 }
+    private var lastSavedTotalPages = -1
+    private var lastSavedProgressPercentage = Float.NaN
     private var annotationBaselineBookId: String? = null
     private var annotationBaselineIds: Set<String> = emptySet()
     private var textBoxBaselineIds: Set<String> = emptySet()
@@ -73,6 +80,12 @@ internal class PdfReaderPersistence(
             initialRestorationComplete = snapshot.initialRestorationComplete,
             currentPage = snapshot.currentPage,
             pendingRestorePage = snapshot.pendingRestorePage
+        )
+        val progressPercentage = pdfReadingProgressPercentage(
+            pageIndex = page,
+            totalPages = snapshot.totalPages,
+            displayMode = snapshot.displayMode,
+            spreadSettings = snapshot.spreadSettings,
         )
         if (!snapshot.initialRestorationComplete) {
             Timber.tag("PdfPositionDebug").i(
@@ -168,16 +181,24 @@ internal class PdfReaderPersistence(
                         lastSavedHashes[3] = bookmarksHash
                     }
 
-                    if (force || page != lastSavedHashes[4]) {
+                    if (
+                        force ||
+                        page != lastSavedHashes[4] ||
+                        snapshot.totalPages != lastSavedTotalPages ||
+                        progressPercentage != lastSavedProgressPercentage
+                    ) {
                         Timber.tag("PdfPositionDebug").d(
-                            "UI: COMMIT SAVE | Page: $page | Total: ${snapshot.totalPages} | Force: $force"
+                            "UI: COMMIT SAVE | Page: $page | Total: ${snapshot.totalPages} | " +
+                                "Progress: $progressPercentage | Force: $force"
                         )
                         if (snapshot.totalPages > 0) {
                             withContext(Dispatchers.Main) {
-                                onSavePosition(snapshot.pdfUri, page, snapshot.totalPages)
+                                onSavePosition(snapshot.pdfUri, page, snapshot.totalPages, progressPercentage)
                             }
                         }
                         lastSavedHashes[4] = page
+                        lastSavedTotalPages = snapshot.totalPages
+                        lastSavedProgressPercentage = progressPercentage
                     }
                     if (sidecarsSaved || (force && canSaveSidecars)) {
                         logCloudAnnotationSyncTrace {

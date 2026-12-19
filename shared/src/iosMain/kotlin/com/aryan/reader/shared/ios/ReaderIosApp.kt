@@ -7052,7 +7052,10 @@ private fun ReaderIosApp(
                         persistIosPdfSidecarNow(currentBook, pdfState)
                     }
                 }
-                val updatedBook = currentBook.withIosPdfReaderProgress(pdfState)
+                val updatedBook = currentBook.withIosPdfReaderProgress(
+                    state = pdfState,
+                    spreadSettings = state.pdfReaderDefaultSettings,
+                )
                 if (updatedBook != currentBook) {
                     state = state.withUpdatedIosBook(updatedBook)
                     if (activeReaderBook?.id == paneBook.id) activeReaderBook = updatedBook
@@ -7390,6 +7393,23 @@ private fun ReaderIosApp(
                                     persistIosEpubBookState(updatedBook)
                                     activeReaderBook = updatedBook
                                     state = state.withUpdatedIosBook(updatedBook)
+                                    if (book.id.isDerivedReflowBookId()) {
+                                        val sourcePdfId = book.id.removeSuffix("_reflow")
+                                        val sourceBook = state.rawLibraryBooks
+                                            .firstOrNull { it.id == sourcePdfId }
+                                        if (sourceBook != null) {
+                                            val mirrored = sourceBook.withPdfReadingProgress(
+                                                pageIndex = sourceBook.lastPageIndex ?: 0,
+                                                progressPercentage = snapshot.progressPercent,
+                                            )
+                                            if (mirrored != sourceBook) {
+                                                state = state.withUpdatedIosBook(mirrored)
+                                                if (activeReaderBook?.id == sourcePdfId) {
+                                                    activeReaderBook = mirrored
+                                                }
+                                            }
+                                        }
+                                    }
                                 } else {
                                     logEpubPositionSave(
                                         "event=persist_skip reason=unchanged bookId=${book.id} " +
@@ -11106,10 +11126,13 @@ private fun SharedReaderScreenState.withMessage(message: String): SharedReaderSc
     return reduce(AppAction.BannerShown(BannerMessage(message)))
 }
 
-private fun BookItem.withIosPdfReaderProgress(state: SharedPdfReaderState): BookItem {
+private fun BookItem.withIosPdfReaderProgress(
+    state: SharedPdfReaderState,
+    spreadSettings: com.aryan.reader.shared.reader.ReaderSettings,
+): BookItem {
     return withPdfReadingProgress(
         pageIndex = state.pageIndex,
-        progressPercentage = state.progressPercent,
+        progressPercentage = state.progressPercent(spreadSettings),
     )
 }
 

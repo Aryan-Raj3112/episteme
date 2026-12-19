@@ -235,6 +235,14 @@ interface RecentFileDao {
     @Query("UPDATE recent_files SET lastPage = :page, progressPercentage = :progress, readingPositionModifiedTimestamp = :timestamp WHERE bookId = :bookId")
     suspend fun updatePdfReadingPosition(bookId: String, page: Int, progress: Float, timestamp: Long): Int
 
+    /**
+     * Mirrors a derived Text View's reading progress onto its source PDF without
+     * replacing the PDF's page-mode position, so the home card reflects the
+     * document progress the reader was actually looking at.
+     */
+    @Query("UPDATE recent_files SET progressPercentage = :progress, readingPositionModifiedTimestamp = :timestamp WHERE bookId = :bookId")
+    suspend fun updatePdfReadingProgressFromReflow(bookId: String, progress: Float, timestamp: Long): Int
+
     @Query("UPDATE recent_files SET progressPercentage = :progress, timestamp = :timestamp, lastModifiedTimestamp = :timestamp, readingPositionModifiedTimestamp = :timestamp WHERE bookId = :bookId")
     suspend fun updateAudiobookPosition(bookId: String, progress: Float, timestamp: Long)
 

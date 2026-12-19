@@ -444,7 +444,7 @@ fun PdfViewerScreen(
     initialBookmarksJson: String?,
     isProUser: Boolean,
     onNavigateBack: () -> Unit,
-    onSavePosition: suspend (uri: Uri, page: Int, totalPages: Int) -> Unit,
+    onSavePosition: suspend (uri: Uri, page: Int, totalPages: Int, progressPercentage: Float) -> Unit,
     onBookmarksChanged: (bookmarksJson: String) -> Unit,
     onNavigateToPro: () -> Unit,
     viewModel: MainViewModel,
@@ -808,7 +808,7 @@ private class PdfViewerScreenContentInputs(
     val onNavigateBack: () -> Unit,
     val onNavigateToPro: () -> Unit,
     val onOpenSplit: (() -> Unit)?,
-    val onSavePosition: suspend (uri: Uri, page: Int, totalPages: Int) -> Unit,
+    val onSavePosition: suspend (uri: Uri, page: Int, totalPages: Int, progressPercentage: Float) -> Unit,
     val onUpdateBottomTools: (Set<String>) -> Unit,
     val onUpdateHiddenTools: (Set<String>) -> Unit,
     val onUpdateToolOrder: (List<PdfReaderTool>) -> Unit,
@@ -1255,6 +1255,8 @@ private fun PdfViewerScreenContent(
     val currentAnnotationSession by rememberUpdatedState(annotationSession)
     val currentBookmarks by rememberUpdatedState(bookmarks)
     val currentTotalPages by rememberUpdatedState(totalDisplayPages)
+    val currentDisplayMode = rememberUpdatedState(displayMode)
+    val currentPdfSpreadSettings = rememberUpdatedState(pdfSpreadSettings)
     val currentPageState by rememberUpdatedState(currentPage)
     val currentPendingPage by rememberUpdatedState(pendingRestorePage)
     val currentIsDocumentReady by rememberUpdatedState(isDocumentReady)
@@ -1296,7 +1298,9 @@ private fun PdfViewerScreenContent(
             textBoxRepository = textBoxRepository,
             highlightRepository = highlightRepository,
             onBookmarksChanged = { json -> currentOnBookmarksChanged(json) },
-            onSavePosition = { uri, page, total -> currentOnSavePosition(uri, page, total) },
+            onSavePosition = { uri, page, total, progress ->
+                currentOnSavePosition(uri, page, total, progress)
+            },
             onSidecarsCommitted = viewModel::onPdfSidecarsCommitted
         )
     }
@@ -1316,6 +1320,8 @@ private fun PdfViewerScreenContent(
             val highlightsSnapshot = currentHighlights
             val bookmarksSnapshot = currentBookmarks
             val totalPagesSnapshot = currentTotalPages
+            val displayModeSnapshot = currentDisplayMode.value
+            val spreadSettingsSnapshot = currentPdfSpreadSettings.value
             val currentPageSnapshot = currentPageState
             val pendingPageSnapshot = currentPendingPage
             viewModel.viewModelScope.launch {
@@ -1332,7 +1338,9 @@ private fun PdfViewerScreenContent(
                         bookmarks = bookmarksSnapshot,
                         totalPages = totalPagesSnapshot,
                         currentPage = currentPageSnapshot,
-                        pendingRestorePage = pendingPageSnapshot
+                        pendingRestorePage = pendingPageSnapshot,
+                        displayMode = displayModeSnapshot,
+                        spreadSettings = spreadSettingsSnapshot,
                     ),
                     force = force
                 )
@@ -1385,6 +1393,10 @@ private fun PdfViewerScreenContent(
         userHighlightsSnapshot,
         bookmarks,
         currentPage,
+        displayMode,
+        totalDisplayPages,
+        pdfSpreadSettings.pageSpreadMode,
+        pdfSpreadSettings.pdfFirstPageStandaloneInSpread,
         sidecarsReadyForCurrentBook
     ) {
         if (sidecarsReadyForCurrentBook && initialScrollDone) {
@@ -4792,6 +4804,7 @@ private fun PdfViewerScreenOverlays(surfaceState: PdfViewerSurfaceState) {
     var pdfDocument by surfaceState.pdfDocument
     var totalPages by surfaceState.totalPages
     var displayMode by surfaceState.displayMode
+    val pdfSpreadSettings = surfaceState.pdfSpreadSettings
     var showVerticalPageGap by surfaceState.showVerticalPageGap
     val pdfTextRepository = surfaceState.pdfTextRepository
     val isProUser = surfaceState.isProUser
@@ -4928,6 +4941,8 @@ private fun PdfViewerScreenOverlays(surfaceState: PdfViewerSurfaceState) {
                     userHighlights = visibleUserHighlights,
                     currentPage = currentPage,
                     totalPages = totalDisplayPages,
+                    displayMode = displayMode,
+                    spreadSettings = pdfSpreadSettings,
                     virtualPages = virtualPages,
                     isDrawerOpen = drawerState.isOpen,
                     isTabsEnabled = canShowPdfTabs,

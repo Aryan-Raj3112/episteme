@@ -126,6 +126,7 @@ import com.aryan.reader.shared.SharedFileCapabilities
 import com.aryan.reader.shared.cardAuthor
 import com.aryan.reader.shared.cardTitle
 import com.aryan.reader.shared.canAddSyncedFolder
+import kotlin.math.roundToInt
 
 
 
@@ -965,7 +966,7 @@ internal fun SharedMobileLibraryListItem(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "${listProgress.toInt()}%",
+                    "${listProgress.roundToInt()}%",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -999,7 +1000,7 @@ internal fun SharedMobileBookCover(
     val progressPercent = book.progressPercentage
         ?.takeIf { it > 0f }
         ?.coerceIn(0f, 100f)
-        ?.toInt()
+        ?.roundToInt()
     Surface(
         modifier = modifier,
         color = color,

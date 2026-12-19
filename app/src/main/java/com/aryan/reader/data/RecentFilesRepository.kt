@@ -1014,6 +1014,19 @@ class RecentFilesRepository(
         }
     }
 
+    override suspend fun updatePdfReadingProgressFromReflow(
+        bookId: String,
+        progress: Float,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val currentTime = System.currentTimeMillis()
+        val updatedRows = recentFileDao.updatePdfReadingProgressFromReflow(
+            bookId = bookId,
+            progress = progress.coerceIn(0f, 100f),
+            timestamp = currentTime,
+        )
+        updatedRows > 0
+    }
+
     @Suppress("unused")
     override suspend fun makeBookAvailable(bookId: String, internalUri: Uri) = withContext(Dispatchers.IO) {
         val currentTime = System.currentTimeMillis()
