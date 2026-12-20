@@ -59,6 +59,7 @@ data class SharedLibrarySnapshot(
     val appTextDimFactorLight: Float = 1.0f,
     val appTextDimFactorDark: Float = 1.0f,
     val appSeedColor: Color? = null,
+    val appWinterThemeEnabled: Boolean = true,
     val appFontPreference: AppFontPreference = AppFontPreference.System,
     val customAppThemes: List<CustomAppTheme> = emptyList(),
     val customReaderThemes: List<ReaderTheme> = emptyList(),
@@ -151,6 +152,7 @@ object SharedLibrarySnapshotJson {
                 ?: root.float("appTextDimFactor")
                 ?: 1.0f,
             appSeedColor = root.int("appSeedColor")?.let { Color(it) },
+            appWinterThemeEnabled = root.boolean("appWinterThemeEnabled", true),
             appFontPreference = root["appFontPreference"]
                 ?.takeUnless { it is JsonNull }
                 ?.asAppFontPreferenceOrNull()
@@ -228,6 +230,7 @@ object SharedLibrarySnapshotJson {
                 "appTextDimFactorLight" to JsonPrimitive(snapshot.appTextDimFactorLight),
                 "appTextDimFactorDark" to JsonPrimitive(snapshot.appTextDimFactorDark),
                 "appSeedColor" to snapshot.appSeedColor.asJson(),
+                "appWinterThemeEnabled" to JsonPrimitive(snapshot.appWinterThemeEnabled),
                 "appFontPreference" to snapshot.appFontPreference.sanitized().toJsonObject(),
                 "customAppThemes" to JsonArray(snapshot.customAppThemes.map { it.toJsonObject() }),
                 "customReaderThemes" to JsonArray(

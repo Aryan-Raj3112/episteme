@@ -902,6 +902,8 @@ fun UnifiedLibraryScreen(
                         filter = UnifiedLibraryFilter.ALL
                         query = ""
                     },
+                    winterThemeEnabled = uiState.appWinterThemeEnabled,
+                    winterReduceMotion = rememberReaderMotionPolicy().reduceMotion,
                 )
                 UnifiedLibrarySection.AUDIOBOOKS -> AudiobooksLibrarySection(
                     modifier = Modifier.padding(padding),
@@ -1152,6 +1154,7 @@ fun UnifiedLibraryScreen(
             onSeedColorChanged = viewModel::setAppSeedColor,
             onCustomThemeAdded = viewModel::addCustomAppTheme,
             onCustomThemeDeleted = viewModel::deleteCustomAppTheme,
+            onWinterThemeChanged = viewModel::setAppWinterThemeEnabled,
             onDismiss = { showThemeSheet = false }
         )
     }

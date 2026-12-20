@@ -819,6 +819,17 @@ private fun appFields(): List<AgentSettingField> = listOf(
         },
     ),
     snapshotField(
+        id = "app.winterThemeEnabled",
+        scope = AgentSettingScope.APP,
+        kind = AgentSettingKind.BOOLEAN,
+        summary = "Winter home theme: falling snow and frosted book cards on Home.",
+        defaultValue = JsonPrimitive(false),
+        read = { snapshot -> JsonPrimitive(snapshot.appWinterThemeEnabled) },
+        write = { snapshot, value ->
+            snapshot.copy(appWinterThemeEnabled = value.asBoolean())
+        },
+    ),
+    snapshotField(
         id = "app.fontPreferenceKind",
         scope = AgentSettingScope.APP,
         kind = AgentSettingKind.ENUM,

@@ -150,6 +150,7 @@ data class ReaderScreenState(
     val appTextDimFactorLight: Float get() = appAppearance.textDimFactorLight
     val appTextDimFactorDark: Float get() = appAppearance.textDimFactorDark
     val appSeedColor: androidx.compose.ui.graphics.Color? get() = appAppearance.seedColor
+    val appWinterThemeEnabled: Boolean get() = appAppearance.winterThemeEnabled
     val appFontPreference: AppFontPreference get() = appAppearance.fontPreference
     val customAppThemes: List<CustomAppTheme> get() = appAppearance.customThemes
 }

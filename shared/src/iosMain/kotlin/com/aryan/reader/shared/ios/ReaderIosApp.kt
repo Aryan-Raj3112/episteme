@@ -7146,6 +7146,8 @@ private fun ReaderIosApp(
                     onSeedColorChanged = { state = state.reduce(AppAction.AppSeedColorChanged(it)) },
                     onCustomThemeAdded = { state = state.reduce(AppAction.CustomAppThemeAdded(it)) },
                     onCustomThemeDeleted = { state = state.reduce(AppAction.CustomAppThemeDeleted(it)) },
+                    winterThemeEnabled = state.appWinterThemeEnabled,
+                    onWinterThemeChanged = { state = state.reduce(AppAction.AppWinterThemeChanged(it)) },
                     onDismiss = { showAppThemePanel = false },
                 )
             }

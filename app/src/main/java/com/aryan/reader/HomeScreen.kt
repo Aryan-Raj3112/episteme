@@ -733,6 +733,7 @@ fun AppThemeBottomSheet(
     onSeedColorChanged: (Color?) -> Unit,
     onCustomThemeAdded: (CustomAppTheme) -> Unit,
     onCustomThemeDeleted: (String) -> Unit,
+    onWinterThemeChanged: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     SharedAppThemeBottomSheet(
@@ -749,6 +750,8 @@ fun AppThemeBottomSheet(
         onSeedColorChanged = onSeedColorChanged,
         onCustomThemeAdded = onCustomThemeAdded,
         onCustomThemeDeleted = onCustomThemeDeleted,
+        winterThemeEnabled = uiState.appWinterThemeEnabled,
+        onWinterThemeChanged = onWinterThemeChanged,
         onDismiss = onDismiss
     )
 }

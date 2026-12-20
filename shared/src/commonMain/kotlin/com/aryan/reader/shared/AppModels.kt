@@ -233,6 +233,8 @@ data class AppAppearanceState(
     val seedColor: Color? = null,
     val fontPreference: AppFontPreference = AppFontPreference.System,
     val customThemes: List<CustomAppTheme> = emptyList(),
+    /** Decorative winter theme for Home on mobile: falling snow and frosted book cards. */
+    val winterThemeEnabled: Boolean = true,
 )
 
 /**
@@ -507,6 +509,7 @@ data class SharedReaderScreenState(
     val appTextDimFactorLight: Float = 1.0f,
     val appTextDimFactorDark: Float = 1.0f,
     val appSeedColor: Color? = null,
+    val appWinterThemeEnabled: Boolean = true,
     val appFontPreference: AppFontPreference = AppFontPreference.System,
     val customAppThemes: List<CustomAppTheme> = emptyList(),
     val customReaderThemes: List<ReaderTheme> = emptyList(),

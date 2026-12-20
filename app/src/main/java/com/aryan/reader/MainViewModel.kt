@@ -858,6 +858,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                 textDimFactorLight = prefs.getFloat(KEY_APP_TEXT_DIM_FACTOR_LIGHT, prefs.getFloat(KEY_APP_TEXT_DIM_FACTOR, 1.0f)),
                 textDimFactorDark = prefs.getFloat(KEY_APP_TEXT_DIM_FACTOR_DARK, prefs.getFloat(KEY_APP_TEXT_DIM_FACTOR, 1.0f)),
                 seedColor = if (prefs.contains(KEY_APP_SEED_COLOR)) androidx.compose.ui.graphics.Color(prefs.getInt(KEY_APP_SEED_COLOR, 0)) else null,
+                winterThemeEnabled = prefs.getBoolean(KEY_APP_WINTER_THEME_ENABLED, true),
                 fontPreference = loadAppFontPreference(prefs),
                 customThemes = loadCustomAppThemes(prefs),
             )
@@ -10518,6 +10519,11 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setAppWinterThemeEnabled(enabled: Boolean) {
+        _internalState.update { it.withSharedAppAction(SharedAppAction.AppWinterThemeChanged(enabled)) }
+        prefs.edit { putBoolean(KEY_APP_WINTER_THEME_ENABLED, enabled) }
+    }
+
     fun addCustomAppTheme(theme: CustomAppTheme) {
         _internalState.update { it.withSharedAppAction(SharedAppAction.CustomAppThemeAdded(theme)) }
         val current = _internalState.value.customAppThemes
@@ -10758,6 +10764,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         private const val KEY_APP_THEME_MODE = "app_theme_mode"
         private const val KEY_APP_CONTRAST_OPTION = "app_contrast_option"
         private const val KEY_APP_SEED_COLOR = "app_seed_color"
+        private const val KEY_APP_WINTER_THEME_ENABLED = "app_winter_theme_enabled"
         private const val KEY_APP_TEXT_DIM_FACTOR = "app_text_dim_factor"
         private const val KEY_APP_TEXT_DIM_FACTOR_LIGHT = "app_text_dim_factor_light"
         private const val KEY_APP_TEXT_DIM_FACTOR_DARK = "app_text_dim_factor_dark"

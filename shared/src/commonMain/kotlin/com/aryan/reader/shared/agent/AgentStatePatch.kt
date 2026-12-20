@@ -64,6 +64,7 @@ object AgentStatePatch {
         "appTextDimFactorLight",
         "appTextDimFactorDark",
         "appSeedColor",
+        "appWinterThemeEnabled",
         "appFontPreference",
         "customAppThemes",
         "customReaderThemes",

@@ -68,6 +68,7 @@ class SharedMobileLibraryPersistenceTest {
             hideReaderAi = true,
             appLanguageTag = "fr",
             appThemeMode = AppThemeMode.DARK,
+            appWinterThemeEnabled = false,
         )
 
         val snapshot = state.toSharedMobileLibrarySnapshot()
@@ -95,6 +96,7 @@ class SharedMobileLibraryPersistenceTest {
         assertTrue(restored.hideReaderAi)
         assertEquals("fr", restored.appLanguageTag)
         assertEquals(AppThemeMode.DARK, restored.appThemeMode)
+        assertFalse(restored.appWinterThemeEnabled)
         assertTrue(restored.shelves.any { it.id == manual.id && it.books.map(BookItem::id) == listOf(first.id) })
         assertTrue(restored.shelves.any { it.id == smart.id && it.smartRulesJson == smartRules })
         assertTrue(snapshot.shelfRecords.any { it.id == manual.id })

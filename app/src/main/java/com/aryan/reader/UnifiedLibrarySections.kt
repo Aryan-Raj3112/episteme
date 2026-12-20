@@ -324,6 +324,8 @@ internal fun UnifiedLibraryHome(
     /** Host-provided "clear filters" affordance for an empty, filtered view. */
     clearFiltersLabel: String? = null,
     onClearFilters: (() -> Unit)? = null,
+    winterThemeEnabled: Boolean = false,
+    winterReduceMotion: Boolean = false,
 ) {
     // Content search replaces the grid: one row per matching book, its matched
     // text, and an expand affordance for the rest of that book's matches.
@@ -402,6 +404,8 @@ internal fun UnifiedLibraryHome(
         },
         onEmptyAction = onClearFilters,
         sectionTitle = stringResource(R.string.unified_library_your_books),
+        winterThemeEnabled = winterThemeEnabled,
+        winterReduceMotion = winterReduceMotion,
         modifier = modifier,
     )
 }

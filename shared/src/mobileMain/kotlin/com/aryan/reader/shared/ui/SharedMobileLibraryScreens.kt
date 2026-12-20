@@ -740,6 +740,8 @@ fun SharedMobileUnifiedLibraryScreen(
                                 },
                                 widthClass = sharedMobileWidthClassForWidth(maxWidth),
                                 gridCells = duoGridCells,
+                                winterThemeEnabled = state.appWinterThemeEnabled,
+                                winterReduceMotion = rememberReaderMotionPolicy().reduceMotion,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -835,6 +837,8 @@ fun SharedMobileUnifiedLibraryScreen(
                             gridCells = duoGridCells,
                             density = homeDensity,
                             modifier = Modifier.fillMaxSize(),
+                            winterThemeEnabled = state.appWinterThemeEnabled,
+                            winterReduceMotion = rememberReaderMotionPolicy().reduceMotion,
                             contentSearchActive = contentSearchActive,
                             contentSearchResults = contentSearchResults,
                             contentResultRow = { book, result, expanded, onToggleExpand ->

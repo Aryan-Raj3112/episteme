@@ -279,6 +279,25 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `setAppWinterThemeEnabled updates internal state and preferences`() = runTest(testDispatcher) {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect {}
+        }
+
+        viewModel.setAppWinterThemeEnabled(false)
+
+        val disabled = viewModel.uiState.first { !it.appWinterThemeEnabled }
+        assertFalse(disabled.appWinterThemeEnabled)
+        verify { mockEditor.putBoolean("app_winter_theme_enabled", false) }
+
+        viewModel.setAppWinterThemeEnabled(true)
+
+        val enabled = viewModel.uiState.first { it.appWinterThemeEnabled }
+        assertTrue(enabled.appWinterThemeEnabled)
+        verify { mockEditor.putBoolean("app_winter_theme_enabled", true) }
+    }
+
+    @Test
     fun `setAppFontPreference persists app font preference`() = runTest(testDispatcher) {
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect {}

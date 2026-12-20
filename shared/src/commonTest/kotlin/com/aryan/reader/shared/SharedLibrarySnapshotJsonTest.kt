@@ -65,6 +65,16 @@ class SharedLibrarySnapshotJsonTest {
     }
 
     @Test
+    fun `winter theme preference survives snapshot round trip and defaults on`() {
+        val decoded = SharedLibrarySnapshotJson.decodeOrEmpty(
+            SharedLibrarySnapshotJson.encode(SharedLibrarySnapshot(appWinterThemeEnabled = false))
+        )
+
+        assertFalse(decoded.appWinterThemeEnabled)
+        assertTrue(SharedLibrarySnapshotJson.decodeOrEmpty("""{"schemaVersion":26}""").appWinterThemeEnabled)
+    }
+
+    @Test
     fun `cloud book tombstones survive snapshot round trip`() {
         val tombstone = CloudBookTombstone(
             bookId = "deleted-book",

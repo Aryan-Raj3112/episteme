@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
@@ -100,6 +103,10 @@ fun <T> SharedAndroidUnifiedLibraryHome(
      * leaves the title out, which is what hosts that already show a title elsewhere want.
      */
     sectionTitle: String? = null,
+    /** Toggles the winter decoration: falling snow, settling drift and frosted book cards. */
+    winterThemeEnabled: Boolean = false,
+    /** When true, shows the crisp settled winter look without continuous falling motion. */
+    winterReduceMotion: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val resolvedGridCells = gridCells ?: widthClass.bookGridCells()
@@ -109,110 +116,94 @@ fun <T> SharedAndroidUnifiedLibraryHome(
     val contentResultsById = remember(contentSearchResults) {
         contentSearchResults.associateBy { it.bookId }
     }
-    Column(modifier.fillMaxSize().padding(horizontal = SharedSpacing.Lg)) {
-        continueReading?.let { continueCard(it, Modifier.padding(top = density.continueCardTopGap)) }
-        // Hierarchy is carried by one header row: what this section is, how it is ordered, and the
-        // two view controls. The status filters get their own row underneath, which is also what
-        // lets the chip row fit on a 360dp phone now that sort no longer competes for its width.
-        SharedHomeSectionHeader(
-            title = sectionTitle,
-            sortLabel = sortLabel,
-            advancedFilterCount = advancedFilterCount,
-            useListView = useListView,
-            contentSearchActive = contentSearchActive,
-            strings = strings,
-            onControls = onControls,
-            onAdvancedFilters = onAdvancedFilters,
-            onListViewChange = onListViewChange,
-            modifier = Modifier.padding(top = density.filterRowTopGap),
-        )
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(SharedSpacing.Sm),
-            verticalAlignment = Alignment.CenterVertically,
-            contentPadding = PaddingValues(
-                start = SharedSpacing.Xxs,
-                end = SharedSpacing.Xxs,
-                top = SharedSpacing.Xs,
-            ),
-        ) {
-            items(MobileUnifiedLibraryFilter.entries) { option ->
-                FilterChip(
-                    selected = filter == option,
-                    onClick = { onFilterChange(option) },
-                    label = { Text(strings.filterLabels.getValue(option)) },
-                )
-            }
-        }
-        when {
-            isLoading && books.isEmpty() -> {
-                Surface(
-                    Modifier.weight(1f).padding(top = density.gridCardTopGap),
-                    shape = sharedContentSheetShape(),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+    val sheetDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val sheetColor = if (winterThemeEnabled) {
+        sharedWinterSheetColor(MaterialTheme.colorScheme.surfaceContainerLow, dark = sheetDark)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    SharedWinterHomeContainer(
+        enabled = winterThemeEnabled,
+        reduceMotion = winterReduceMotion,
+        modifier = modifier.fillMaxSize(),
+    ) {
+        Column(Modifier.fillMaxSize().padding(horizontal = SharedSpacing.Lg)) {
+            continueReading?.let { book ->
+                SharedWinterFrosted(
+                    baseIntensity = sharedWinterHeroFrostIntensity(),
+                    seed = 0,
+                    shape = RoundedCornerShape(if (density.compact) 24.dp else SharedUiTokens.heroRadius),
+                    forceHeroCorners = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = density.continueCardTopGap),
                 ) {
-                    SharedHomeGridSkeleton(
-                        gridCells = resolvedGridCells,
-                        contentTopPadding = density.gridContentTopPadding,
-                        modifier = Modifier.fillMaxSize(),
+                    continueCard(book, Modifier.fillMaxWidth())
+                }
+            }
+            // Hierarchy is carried by one header row: what this section is, how it is ordered, and the
+            // two view controls. The status filters get their own row underneath, which is also what
+            // lets the chip row fit on a 360dp phone now that sort no longer competes for its width.
+            SharedHomeSectionHeader(
+                title = sectionTitle,
+                sortLabel = sortLabel,
+                advancedFilterCount = advancedFilterCount,
+                useListView = useListView,
+                contentSearchActive = contentSearchActive,
+                strings = strings,
+                onControls = onControls,
+                onAdvancedFilters = onAdvancedFilters,
+                onListViewChange = onListViewChange,
+                modifier = Modifier.padding(top = density.filterRowTopGap),
+            )
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(SharedSpacing.Sm),
+                verticalAlignment = Alignment.CenterVertically,
+                contentPadding = PaddingValues(
+                    start = SharedSpacing.Xxs,
+                    end = SharedSpacing.Xxs,
+                    top = SharedSpacing.Xs,
+                ),
+            ) {
+                items(MobileUnifiedLibraryFilter.entries) { option ->
+                    FilterChip(
+                        selected = filter == option,
+                        onClick = { onFilterChange(option) },
+                        label = { Text(strings.filterLabels.getValue(option)) },
                     )
                 }
             }
-
-            books.isEmpty() -> {
-                SharedEmptyState(
-                    icon = Icons.AutoMirrored.Filled.LibraryBooks,
-                    title = strings.noBooks,
-                    modifier = Modifier.weight(1f),
-                    actionLabel = emptyActionLabel,
-                    onAction = onEmptyAction,
-                    testTag = "UnifiedLibraryHomeEmpty",
-                )
-            }
-
-            contentSearchActive -> {
-                Surface(
-                    Modifier.weight(1f).padding(top = density.gridCardTopGap),
-                    shape = sharedContentSheetShape(),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            SharedSpacing.Md,
-                            density.gridContentTopPadding,
-                            SharedSpacing.Md,
-                            SharedGridBottomClearance,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(SharedSpacing.Md),
+            when {
+                isLoading && books.isEmpty() -> {
+                    Surface(
+                        Modifier.weight(1f).padding(top = density.gridCardTopGap),
+                        shape = sharedContentSheetShape(),
+                        color = sheetColor,
                     ) {
-                        // Iterate the merged book list, not the content results: books matching
-                        // metadata only must still appear, just without the matched-text body.
-                        items(books, key = itemKey) { book ->
-                            val result = contentResultsById[itemKey(book)]
-                            if (result != null) {
-                                val expanded = expandedBooks[result.bookId] == true
-                                contentResultRow(
-                                    book,
-                                    result,
-                                    expanded,
-                                    { expandedBooks[result.bookId] = !expanded },
-                                )
-                            } else {
-                                bookListItem(book)
-                            }
-                        }
+                        SharedHomeGridSkeleton(
+                            gridCells = resolvedGridCells,
+                            contentTopPadding = density.gridContentTopPadding,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
-            }
 
-            else -> {
-                Surface(
-                    Modifier.weight(1f).padding(top = density.gridCardTopGap),
-                    shape = sharedContentSheetShape(),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    if (useListView) {
+                books.isEmpty() -> {
+                    SharedEmptyState(
+                        icon = Icons.AutoMirrored.Filled.LibraryBooks,
+                        title = strings.noBooks,
+                        modifier = Modifier.weight(1f),
+                        actionLabel = emptyActionLabel,
+                        onAction = onEmptyAction,
+                        testTag = "UnifiedLibraryHomeEmpty",
+                    )
+                }
+
+                contentSearchActive -> {
+                    Surface(
+                        Modifier.weight(1f).padding(top = density.gridCardTopGap),
+                        shape = sharedContentSheetShape(),
+                        color = sheetColor,
+                    ) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(
@@ -222,20 +213,81 @@ fun <T> SharedAndroidUnifiedLibraryHome(
                                 SharedGridBottomClearance,
                             ),
                             verticalArrangement = Arrangement.spacedBy(SharedSpacing.Md),
-                        ) { items(books, key = itemKey) { bookListItem(it) } }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = resolvedGridCells,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                SharedSpacing.Md,
-                                density.gridContentTopPadding,
-                                SharedSpacing.Md,
-                                SharedGridBottomClearance,
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(SharedSpacing.Lg),
-                            verticalArrangement = Arrangement.spacedBy(SharedSpacing.Lg),
-                        ) { items(books, key = itemKey) { bookCard(it) } }
+                        ) {
+                            // Iterate the merged book list, not the content results: books matching
+                            // metadata only must still appear, just without the matched-text body.
+                            itemsIndexed(books, key = { _, book -> itemKey(book) }) { index, book ->
+                                val result = contentResultsById[itemKey(book)]
+                                SharedWinterFrosted(
+                                    baseIntensity = sharedWinterCardFrostIntensity(),
+                                    seed = index + 1,
+                                    shape = RoundedCornerShape(if (result != null) 16.dp else SharedUiTokens.cardRadius),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    if (result != null) {
+                                        val expanded = expandedBooks[result.bookId] == true
+                                        contentResultRow(
+                                            book,
+                                            result,
+                                            expanded,
+                                            { expandedBooks[result.bookId] = !expanded },
+                                        )
+                                    } else {
+                                        bookListItem(book)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    Surface(
+                        Modifier.weight(1f).padding(top = density.gridCardTopGap),
+                        shape = sharedContentSheetShape(),
+                        color = sheetColor,
+                    ) {
+                        if (useListView) {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    SharedSpacing.Md,
+                                    density.gridContentTopPadding,
+                                    SharedSpacing.Md,
+                                    SharedGridBottomClearance,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(SharedSpacing.Md),
+                            ) {
+                                itemsIndexed(books, key = { _, book -> itemKey(book) }) { index, book ->
+                                    SharedWinterFrosted(
+                                        baseIntensity = sharedWinterCardFrostIntensity(),
+                                        seed = index + 1,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { bookListItem(book) }
+                                }
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = resolvedGridCells,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    SharedSpacing.Md,
+                                    density.gridContentTopPadding,
+                                    SharedSpacing.Md,
+                                    SharedGridBottomClearance,
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(SharedSpacing.Lg),
+                                verticalArrangement = Arrangement.spacedBy(SharedSpacing.Lg),
+                            ) {
+                                gridItemsIndexed(books, key = { _, book -> itemKey(book) }) { index, book ->
+                                    SharedWinterFrosted(
+                                        baseIntensity = sharedWinterCardFrostIntensity(),
+                                        seed = index + 1,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { bookCard(book) }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -395,43 +447,62 @@ fun <T> SharedAndroidUnifiedLibrarySearch(
     widthClass: SharedAndroidHomeWidthClass = SharedAndroidHomeWidthClass.COMPACT,
     /** Host override (Duo). Null keeps the shared width-class mapping. */
     gridCells: GridCells? = null,
+    /** Toggles the winter decoration on the search results. */
+    winterThemeEnabled: Boolean = false,
+    /** When true, shows the crisp settled winter look without continuous falling motion. */
+    winterReduceMotion: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val focusRequester = androidx.compose.runtime.remember { FocusRequester() }
     if (showSearchField) {
         LaunchedEffect(Unit) { focusRequester.requestFocus() }
     }
-    Column(modifier.fillMaxSize().padding(horizontal = SharedSpacing.Lg)) {
-        if (showSearchField) {
-            Row(Modifier.fillMaxWidth().padding(top = SharedSpacing.Md), verticalAlignment = Alignment.CenterVertically) {
-                SharedSearchField(
-                    query = query,
-                    onQueryChange = onQueryChange,
-                    placeholder = searchPlaceholder,
-                    modifier = Modifier.weight(1f).focusRequester(focusRequester).testTag("UnifiedLibrarySearch"),
-                    trailingIcon = {
-                        if (query.isNotEmpty()) IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Default.Close, clearDescription) }
-                    },
-                )
-                IconButton(onClick = onClose) { Icon(Icons.Default.Close, closeDescription) }
+    SharedWinterHomeContainer(
+        enabled = winterThemeEnabled,
+        reduceMotion = winterReduceMotion,
+        modifier = modifier.fillMaxSize(),
+    ) {
+        Column(Modifier.fillMaxSize().padding(horizontal = SharedSpacing.Lg)) {
+            if (showSearchField) {
+                Row(Modifier.fillMaxWidth().padding(top = SharedSpacing.Md), verticalAlignment = Alignment.CenterVertically) {
+                    SharedSearchField(
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        placeholder = searchPlaceholder,
+                        modifier = Modifier.weight(1f).focusRequester(focusRequester).testTag("UnifiedLibrarySearch"),
+                        trailingIcon = {
+                            if (query.isNotEmpty()) IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Default.Close, clearDescription) }
+                        },
+                    )
+                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, closeDescription) }
+                }
             }
-        }
-        Text(
-            resultLabel,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = SharedSpacing.Md, bottom = SharedSpacing.Sm),
-        )
-        if (books.isEmpty() && query.isNotBlank()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(noResultsLabel, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        } else {
-            LazyVerticalGrid(
-                columns = gridCells ?: widthClass.bookGridCells(),
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = SharedSpacing.Xl),
-                horizontalArrangement = Arrangement.spacedBy(SharedSpacing.Lg),
-                verticalArrangement = Arrangement.spacedBy(SharedSpacing.Lg),
-            ) { items(books, key = itemKey) { bookCard(it) } }
+            Text(
+                resultLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = SharedSpacing.Md, bottom = SharedSpacing.Sm),
+            )
+            if (books.isEmpty() && query.isNotBlank()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(noResultsLabel, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            } else {
+                val resolvedGridCells = gridCells ?: widthClass.bookGridCells()
+                LazyVerticalGrid(
+                    columns = resolvedGridCells,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = SharedSpacing.Xl),
+                    horizontalArrangement = Arrangement.spacedBy(SharedSpacing.Lg),
+                    verticalArrangement = Arrangement.spacedBy(SharedSpacing.Lg),
+                ) {
+                    gridItemsIndexed(books, key = { _, book -> itemKey(book) }) { index, book ->
+                        SharedWinterFrosted(
+                            baseIntensity = sharedWinterCardFrostIntensity(),
+                            seed = index + 1,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { bookCard(book) }
+                    }
+                }
+            }
         }
     }
 }

@@ -552,6 +552,7 @@ fun SettingsScreen(
             onSeedColorChanged = viewModel::setAppSeedColor,
             onCustomThemeAdded = viewModel::addCustomAppTheme,
             onCustomThemeDeleted = viewModel::deleteCustomAppTheme,
+            onWinterThemeChanged = viewModel::setAppWinterThemeEnabled,
             onDismiss = { showAppThemePanel = false }
         )
     }
