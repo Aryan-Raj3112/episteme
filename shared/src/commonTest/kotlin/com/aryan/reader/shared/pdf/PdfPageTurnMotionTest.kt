@@ -61,4 +61,22 @@ class PdfPageTurnMotionTest {
             pdfPaginatedPagePaperColor(ReaderTheme("custom", "Custom", Color.Unspecified, Color.Black, isDark = false))
         )
     }
+
+    @Test
+    fun `paginated viewer backdrop follows the pdf theme outside the page`() {
+        assertEquals(Color.Black, pdfPaginatedViewerBackgroundColor(ReaderTheme("system", "System", Color.Unspecified, Color.Unspecified, isDark = true)))
+        assertEquals(Color.Black, pdfPaginatedViewerBackgroundColor(ReaderTheme("no_theme", "None", Color.Black, Color.White, isDark = false)))
+        assertEquals(Color.White, pdfPaginatedViewerBackgroundColor(ReaderTheme("reverse", "Reverse", Color.White, Color.Black, isDark = true)))
+        assertEquals(
+            Color(0xFFFBF0D9),
+            pdfPaginatedViewerBackgroundColor(ReaderTheme("sepia", "Sepia", Color(0xFFFBF0D9), Color(0xFF5F4B32), isDark = false))
+        )
+        assertEquals(
+            Color.White,
+            pdfPaginatedViewerBackgroundColor(ReaderTheme("custom", "Custom", Color.Unspecified, Color.Black, isDark = false))
+        )
+        // Unthemed and reversed pages deliberately contrast with their backdrop.
+        assertEquals(Color.White, pdfPaginatedPagePaperColor(ReaderTheme("no_theme", "None", Color.Black, Color.White, isDark = false)))
+        assertEquals(Color.Black, pdfPaginatedPagePaperColor(ReaderTheme("reverse", "Reverse", Color.White, Color.Black, isDark = true)))
+    }
 }

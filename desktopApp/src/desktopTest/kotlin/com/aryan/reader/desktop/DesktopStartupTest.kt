@@ -156,10 +156,25 @@ class DesktopStartupTest {
         val directory = Files.createTempDirectory("episteme-account-profile-test").toFile()
         try {
             val store = DesktopAccountProfileStore(File(directory, "account_profile.properties"))
-            store.save("user-1", DesktopAccountProfile(isProUser = true, credits = 42, fetchedAtEpochMillis = 123L))
+            store.save(
+                "user-1",
+                DesktopAccountProfile(
+                    isProUser = true,
+                    credits = 42,
+                    walletMicros = 5_000_000L,
+                    walletMigrated = true,
+                    fetchedAtEpochMillis = 123L
+                )
+            )
 
             assertEquals(
-                DesktopAccountProfile(isProUser = true, credits = 42, fetchedAtEpochMillis = 123L),
+                DesktopAccountProfile(
+                    isProUser = true,
+                    credits = 42,
+                    walletMicros = 5_000_000L,
+                    walletMigrated = true,
+                    fetchedAtEpochMillis = 123L
+                ),
                 store.load("user-1")
             )
             assertNull(store.load("user-2"))

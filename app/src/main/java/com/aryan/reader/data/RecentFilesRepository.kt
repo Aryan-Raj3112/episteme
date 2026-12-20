@@ -164,6 +164,10 @@ class RecentFilesRepository(
         recentFileDao.getAllBookIds().toSet()
     }
 
+    override suspend fun getAllBookNamesForFilter(): List<BookIdAndName> = withContext(Dispatchers.IO) {
+        recentFileDao.getAllBookNames()
+    }
+
     override suspend fun clearAllLocalData() = withContext(Dispatchers.IO) {
         // Keep the database cleanup together so a successful remote clear
         // cannot leave orphaned library metadata behind.
@@ -1008,6 +1012,19 @@ class RecentFilesRepository(
             Timber.tag("PdfPositionDebug").e("Repository: DB Update Failed! No recent file found for bookId: $bookId")
             false
         }
+    }
+
+    override suspend fun updatePdfReadingProgressFromReflow(
+        bookId: String,
+        progress: Float,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val currentTime = System.currentTimeMillis()
+        val updatedRows = recentFileDao.updatePdfReadingProgressFromReflow(
+            bookId = bookId,
+            progress = progress.coerceIn(0f, 100f),
+            timestamp = currentTime,
+        )
+        updatedRows > 0
     }
 
     @Suppress("unused")

@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -269,6 +270,8 @@ fun SharedAppThemeSettingsDialog(
     onSeedColorChanged: (Color?) -> Unit,
     onCustomThemeAdded: (CustomAppTheme) -> Unit,
     onCustomThemeDeleted: (String) -> Unit,
+    winterThemeEnabled: Boolean = true,
+    onWinterThemeChanged: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -289,6 +292,8 @@ fun SharedAppThemeSettingsDialog(
                 onSeedColorChanged = onSeedColorChanged,
                 onCustomThemeAdded = onCustomThemeAdded,
                 onCustomThemeDeleted = onCustomThemeDeleted,
+                winterThemeEnabled = winterThemeEnabled,
+                onWinterThemeChanged = onWinterThemeChanged,
                 modifier = Modifier
                     .widthIn(max = 620.dp)
                     .heightIn(max = 620.dp)
@@ -319,6 +324,8 @@ fun SharedAppThemeBottomSheet(
     onSeedColorChanged: (Color?) -> Unit,
     onCustomThemeAdded: (CustomAppTheme) -> Unit,
     onCustomThemeDeleted: (String) -> Unit,
+    winterThemeEnabled: Boolean = true,
+    onWinterThemeChanged: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -353,6 +360,8 @@ fun SharedAppThemeBottomSheet(
                 onSeedColorChanged = onSeedColorChanged,
                 onCustomThemeAdded = onCustomThemeAdded,
                 onCustomThemeDeleted = onCustomThemeDeleted,
+                winterThemeEnabled = winterThemeEnabled,
+                onWinterThemeChanged = onWinterThemeChanged,
             )
             Spacer(Modifier.height(16.dp))
             TextButton(
@@ -380,6 +389,8 @@ fun SharedAppThemeControls(
     onSeedColorChanged: (Color?) -> Unit,
     onCustomThemeAdded: (CustomAppTheme) -> Unit,
     onCustomThemeDeleted: (String) -> Unit,
+    winterThemeEnabled: Boolean = true,
+    onWinterThemeChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -478,6 +489,32 @@ fun SharedAppThemeControls(
                         onDelete = { onCustomThemeDeleted(theme.id) }
                     )
                 }
+            }
+        }
+
+        if (onWinterThemeChanged != null) {
+            HorizontalDivider()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    SettingsLabel(readerString("app_theme_winter_title", "Winter theme"))
+                    Text(
+                        readerString(
+                            "app_theme_winter_desc",
+                            "Snow falls and settles across your home library.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = winterThemeEnabled,
+                    onCheckedChange = onWinterThemeChanged,
+                    modifier = Modifier.padding(start = 12.dp).testTag("AppThemeWinterSwitch"),
+                )
             }
         }
 

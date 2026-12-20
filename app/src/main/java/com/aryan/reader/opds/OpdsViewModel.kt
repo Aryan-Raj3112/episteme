@@ -30,6 +30,7 @@ import java.util.UUID
 
 class OpdsViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = OpdsRepository(application)
+    private val downloader = OpdsAcquisitionDownloader(application, repository)
     private val controller = SharedOpdsController(
         repository = repository,
         feedLoadErrorMessage = { error ->
@@ -54,64 +55,22 @@ class OpdsViewModel(application: Application) : AndroidViewModel(application) {
         onDownloaded: (Uri) -> Unit,
         onDownloadedToFolder: (String) -> Unit
     ) {
-        val downloadUrl = acquisition.url
         val catalog = _uiState.value.currentCatalog
         val destination = _uiState.value.downloadLocation
         viewModelScope.launch {
             updateDownloadState(entry.id, OpdsDownloadState(isDownloading = true, progress = 0f))
             try {
-                val downloadResult = withContext(Dispatchers.IO) {
-                    repository.openAcquisitionResponse(
-                        url = downloadUrl,
-                        username = catalog?.username,
-                        password = catalog?.password,
-                    ).use { response ->
-                        if (!response.isSuccessful) {
-                            throw OpdsDownloadFailedException(
-                                context.getString(R.string.opds_error_download_failed, response.message)
-                            )
-                        }
-
-                        val body = response.body
-                            ?: throw IllegalStateException(context.getString(R.string.opds_error_empty_response))
-                        val contentLength = body.contentLength()
-                        val ext = resolveOpdsDownloadExtension(acquisition, response)
-                        val downloadDirectory = File(
-                            context.cacheDir,
-                            "opds_downloads/${entry.id.hashCode().toUInt().toString(16)}",
-                        ).apply { mkdirs() }
-                        val cleanFileName = SharedOpdsDownloadNamer.cleanFileName(entry.title, ext)
-                        val tempFile = File(downloadDirectory, cleanFileName)
-
-                        body.byteStream().use { input ->
-                            tempFile.outputStream().use { output ->
-                                val buffer = ByteArray(8 * 1024)
-                                var totalRead = 0L
-                                var lastProgressUpdate = System.currentTimeMillis()
-
-                                while (true) {
-                                    val bytesRead = input.read(buffer)
-                                    if (bytesRead == -1) break
-                                    output.write(buffer, 0, bytesRead)
-                                    totalRead += bytesRead
-
-                                    if (contentLength > 0) {
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastProgressUpdate > 200) {
-                                            val progress = (totalRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
-                                            withContext(Dispatchers.Main) {
-                                                updateDownloadState(
-                                                    entry.id,
-                                                    OpdsDownloadState(isDownloading = true, progress = progress)
-                                                )
-                                            }
-                                            lastProgressUpdate = now
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        tempFile
+                val downloadResult = downloader.download(
+                    entry = entry,
+                    acquisition = acquisition,
+                    catalog = catalog,
+                ) { progress ->
+                    // The screen shows a ring per entry; main-thread state from a worker.
+                    viewModelScope.launch {
+                        updateDownloadState(
+                            entry.id,
+                            OpdsDownloadState(isDownloading = true, progress = progress)
+                        )
                     }
                 }
 
@@ -205,14 +164,6 @@ class OpdsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDownloadLocation(location: SharedOpdsDownloadLocation) {
         emitState(controller.setDownloadLocation(location))
-    }
-
-    private fun resolveOpdsDownloadExtension(acquisition: OpdsAcquisition, response: Response): String {
-        return SharedOpdsDownloadNamer.resolveExtension(
-            acquisition = acquisition,
-            contentDisposition = response.header("Content-Disposition"),
-            urlPathSegment = Uri.parse(acquisition.url).lastPathSegment
-        )
     }
 
     fun addCatalog(title: String, url: String, username: String?, password: String?) {

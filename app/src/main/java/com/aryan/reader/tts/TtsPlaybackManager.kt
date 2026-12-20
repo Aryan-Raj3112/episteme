@@ -890,6 +890,14 @@ class TtsPlaybackManager(
         return state.isPlaying || state.isLoading || localIsPlaying()
     }
 
+    /**
+     * Stops the silent keep-awake stream after a session finished and no continuation arrived
+     * within the service's idle grace. Any later start() restarts it.
+     */
+    fun pauseLocalPlaybackAnchorForIdle() {
+        directLocalPlaybackAnchor.pause()
+    }
+
     private fun canSkipTtsChunk(direction: Int): Boolean {
         val currentIndex = if (currentTtsMode == TtsMode.BASE) {
             _ttsState.value.currentChunkIndex
@@ -1151,7 +1159,19 @@ class TtsPlaybackManager(
         val spokenText = chunk.spokenText.ifBlank { chunk.text }
         val safeOffset = spokenStartOffset.coerceIn(0, spokenText.length)
         if (safeOffset >= spokenText.length) {
-            handleLocalChunkDone(LocalTtsUtterance(generation, chunkIndex, safeOffset))
+            // The resume offset is past this chunk (normal when a pause lands on a chunk boundary
+            // and the previous chunk's last word offset is larger than the next chunk). Advance to
+            // the next chunk rather than letting handleLocalChunkDone enqueue from the stale
+            // localQueuedThrough == -1 and restart the whole page.
+            val nextIndex = chunkIndex + 1
+            localResumeOffset = 0
+            localLatestRangeOffset = 0
+            localQueuedThrough = nextIndex - 1
+            if (nextIndex in textChunks.indices) {
+                startLocalChunk(nextIndex, 0, generation)
+            } else {
+                handleLocalChunkDone(LocalTtsUtterance(generation, chunkIndex, safeOffset))
+            }
             return
         }
         localResumeOffset = safeOffset
@@ -1336,6 +1356,13 @@ class TtsPlaybackManager(
     override fun onStart(utterance: LocalTtsUtterance) {
         scope.launch(Dispatchers.Main) {
             if (!isPlaybackGenerationActive(utterance.generation) || currentTtsMode != TtsMode.BASE) return@launch
+            // The look-ahead chunk starts without going through startLocalChunk; without this
+            // reset a pause before its first range callback resumed from the previous chunk's
+            // last-word offset.
+            textChunks.getOrNull(utterance.chunkIndex)?.let { chunk ->
+                localLatestRangeOffset = utterance.spokenStartOffset
+                    .coerceIn(0, chunk.spokenText.ifBlank { chunk.text }.length)
+            }
             publishLocalChunkState(utterance.chunkIndex, isLoading = false, isPlaying = true)
             updateLocalMediaItem(utterance.chunkIndex)
         }
@@ -1375,11 +1402,11 @@ class TtsPlaybackManager(
             localResumeOffset = 0
             localLatestRangeOffset = 0
             localQueuedThrough = -1
-            // Audio focus is deliberately kept here. A chapter finishing is a hand-off, not the
-            // end of listening: abandoning focus at this point let any other app take it during
-            // the (asynchronous) start of the next chapter, and the focus-denied start then left
-            // the session silently idle. Focus is abandoned on stop/pause/release instead.
-            directLocalPlaybackAnchor.pause()
+            // Audio focus and the silent playback anchor are deliberately kept here. A chapter or
+            // page finishing is a hand-off, not the end of listening: the next session's start is
+            // asynchronous, and releasing either left the gap without focus/active audio, so a
+            // locked device could suspend before the next page/chapter began. Both are released
+            // on stop/pause/release or by the service's idle timeout when no continuation comes.
             _ttsState.update { it.copy(
                 isLoading = false,
                 isPlaying = false,

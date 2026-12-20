@@ -70,6 +70,29 @@ class SingleFileImporterSanitizeTest {
     }
 
     @Test
+    fun `sanitising keeps text view footnote and drop cap markup`() {
+        // Text View markup is generated for the reader, so the classes that style a drop cap and the
+        // footnote container (inline styles are stripped) and the note link/target must survive.
+        val html = """
+            <section class="page-section">
+            <p><span class="dropcap dropcap-4">T</span>his paragraph opens with a cap<sup><a href="#reflow-note-1-1">1</a></sup>.</p>
+            <div class="footnotes">
+            <hr/>
+            <p id="reflow-note-1-1"><sup>1</sup>&#160;The first note</p>
+            </div>
+            </section>
+        """.trimIndent()
+
+        val cleaned = importer.sanitizeHtmlFragment(html)
+
+        assertTrue("drop cap classes must survive", cleaned.contains("""class="dropcap dropcap-4""""))
+        assertTrue("footnote container class must survive", cleaned.contains("""class="footnotes""""))
+        assertTrue("the reference link must survive", cleaned.contains("""href="#reflow-note-1-1""""))
+        assertTrue("the note target must survive", cleaned.contains("""id="reflow-note-1-1""""))
+        assertTrue("the footnote rule must survive", cleaned.contains("<hr"))
+    }
+
+    @Test
     fun `sanitising keeps word toc link targets so taps can follow them`() {
         // office_oxide and mammoth both render a Word TOC as a plain fragment link plus
         // the bookmark as a zero-length anchor. The safelist must keep both, or a tap

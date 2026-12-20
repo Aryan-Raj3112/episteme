@@ -71,6 +71,21 @@ interface ReaderDocument : AutoCloseable {
         }
         return null
     }
+
+    /**
+     * Width / height of [pageIndex] in points, or null when the page cannot be
+     * measured. The PDF implementation measures it under one lock acquisition so
+     * the background aspect-ratio pass does not reopen the page three times.
+     */
+    suspend fun getPageAspectRatio(pageIndex: Int): Float? {
+        if (pageIndex < 0) return null
+        openPage(pageIndex)?.use { page ->
+            val width = page.getPageWidthPoint()
+            val height = page.getPageHeightPoint()
+            if (width > 0 && height > 0) return width.toFloat() / height.toFloat()
+        }
+        return null
+    }
 }
 
 interface ReaderPage : AutoCloseable {
@@ -223,6 +238,23 @@ class PdfDocumentWrapper(val pdfDocument: PdfDocumentKt) : ReaderDocument {
             throw e
         } catch (_: Exception) {
             null
+        }
+    }
+
+    override suspend fun getPageAspectRatio(pageIndex: Int): Float? = PdfiumEngineProvider.withPdfium {
+        if (isClosed.get() || pageIndex < 0) return@withPdfium null
+        val page = try {
+            pdfDocument.openPage(pageIndex)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            null
+        } ?: return@withPdfium null
+        try {
+            val width = page.getPageWidthPoint()
+            val height = page.getPageHeightPoint()
+            if (width > 0 && height > 0) width.toFloat() / height.toFloat() else null
+        } finally {
+            closePdfiumResource(PdfPagesTabLogTag) { page.close() }
         }
     }
 

@@ -36,6 +36,11 @@ data class SearchIndexBookRow(
     val fileContentModifiedTimestamp: Long,
 )
 
+data class BookIdAndName(
+    val bookId: String,
+    val displayName: String,
+)
+
 /** Startup repair only needs paths and flags, not descriptions/bookmarks/cover JSON. */
 data class LibraryRepairRow(
     val bookId: String,
@@ -80,6 +85,13 @@ interface RecentFileDao {
      */
     @Query("SELECT bookId FROM recent_files")
     suspend fun getAllBookIds(): List<String>
+
+    /**
+     * Id and display name only, for callers that filter by file name. Skips the
+     * JSON blob columns that [getAllFiles] drags through for every row.
+     */
+    @Query("SELECT bookId, displayName FROM recent_files")
+    suspend fun getAllBookNames(): List<BookIdAndName>
 
     @Query("UPDATE recent_files SET isReflowPreferred = :isPreferred WHERE bookId = :bookId")
     suspend fun updateReflowPreference(bookId: String, isPreferred: Boolean)
@@ -222,6 +234,14 @@ interface RecentFileDao {
     /** Returns the number of updated rows; see [updateEpubReadingPosition]. */
     @Query("UPDATE recent_files SET lastPage = :page, progressPercentage = :progress, readingPositionModifiedTimestamp = :timestamp WHERE bookId = :bookId")
     suspend fun updatePdfReadingPosition(bookId: String, page: Int, progress: Float, timestamp: Long): Int
+
+    /**
+     * Mirrors a derived Text View's reading progress onto its source PDF without
+     * replacing the PDF's page-mode position, so the home card reflects the
+     * document progress the reader was actually looking at.
+     */
+    @Query("UPDATE recent_files SET progressPercentage = :progress, readingPositionModifiedTimestamp = :timestamp WHERE bookId = :bookId")
+    suspend fun updatePdfReadingProgressFromReflow(bookId: String, progress: Float, timestamp: Long): Int
 
     @Query("UPDATE recent_files SET progressPercentage = :progress, timestamp = :timestamp, lastModifiedTimestamp = :timestamp, readingPositionModifiedTimestamp = :timestamp WHERE bookId = :bookId")
     suspend fun updateAudiobookPosition(bookId: String, progress: Float, timestamp: Long)

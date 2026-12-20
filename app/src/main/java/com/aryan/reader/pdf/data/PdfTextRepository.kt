@@ -193,7 +193,7 @@ class PdfTextRepository(private val context: Context) {
             var ocrUsed = false
 
             try {
-                PdfiumEngineProvider.withPdfium {
+                PdfiumEngineProvider.withPdfiumBackground {
                     document.openPage(pageIndex)?.use { page ->
                         page.openTextPage().use { textPage ->
                             val count = textPage.textPageCountChars()
@@ -213,7 +213,7 @@ class PdfTextRepository(private val context: Context) {
             if (text.isBlank()) {
                 var bitmap: android.graphics.Bitmap? = null
                 try {
-                    PdfiumEngineProvider.withPdfium {
+                    PdfiumEngineProvider.withPdfiumBackground {
                         document.openPage(pageIndex)?.use { page ->
                             val targetWidth = 1080
                             val ptrWidth = page.getPageWidthPoint()
@@ -311,6 +311,7 @@ class PdfTextRepository(private val context: Context) {
             var ocrUsed = false
 
             try {
+                PdfiumEngineProvider.awaitBackgroundPdfiumTurn()
                 document.openPage(pageIndex)?.use { page ->
                     page.openTextPage().use { textPage ->
                         val count = textPage.textPageCountChars()
@@ -326,6 +327,7 @@ class PdfTextRepository(private val context: Context) {
             if (text.isBlank()) {
                 var bitmap: android.graphics.Bitmap? = null
                 try {
+                    PdfiumEngineProvider.awaitBackgroundPdfiumTurn()
                     document.openPage(pageIndex)?.use { page ->
                         val targetWidth = 1080
                         val pageWidth = page.getPageWidthPoint()

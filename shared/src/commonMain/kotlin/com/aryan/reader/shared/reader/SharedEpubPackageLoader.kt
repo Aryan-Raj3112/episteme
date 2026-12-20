@@ -306,7 +306,8 @@ object SharedEpubPackageLoader {
             parseEpubNavigation(
                 archiveText = ::text,
                 spineNode = spineNode,
-                manifest = manifest
+                manifest = manifest,
+                archivePaths = normalizedEntrySet
             )
         } else {
             ParsedEpubNavigation()
@@ -688,7 +689,140 @@ private data class ParsedEpubNavigation(
     val chapterMetadata: Map<String, MobileEpubNcxChapterMetadata> = emptyMap()
 )
 
+/** The navigation a platform reader renders: drawer rows, page targets and chapter metadata. */
+data class MobileEpubParsedNavigation(
+    val tableOfContents: List<MobileEpubTocEntry> = emptyList(),
+    val pageList: List<MobileEpubPageTarget> = emptyList(),
+    val chapterMetadata: Map<String, MobileEpubNcxChapterMetadata> = emptyMap()
+)
+
+/**
+ * The package navigation for a platform that parses the OPF itself (Android). Shares one resolver
+ * with [SharedEpubPackageLoader] so the nav-preference and its usability gate can never drift
+ * between platforms: a book must not lose its TOC on one and keep it on the other.
+ */
+fun parseMobileEpubNavigation(
+    archiveText: (String) -> String?,
+    manifest: List<MobileEpubManifestItem>,
+    spineTocId: String?,
+    archivePaths: Set<String>
+): MobileEpubParsedNavigation {
+    val navigation = parseEpubNavigation(
+        archiveText = archiveText,
+        spineNode = SharedXmlDocumentNode(
+            name = "spine",
+            attributes = buildMap { spineTocId?.let { put("toc", it) } },
+            // Only `toc` and `idref` are read from the spine; the NCX media-type/extension
+            // fallbacks live in the manifest.
+            children = manifest.mapTo(mutableListOf()) { SharedXmlDocumentNode("itemref", mapOf("idref" to it.id)) }
+        ),
+        manifest = manifest.associateBy(MobileEpubManifestItem::id),
+        archivePaths = archivePaths
+    )
+    return MobileEpubParsedNavigation(
+        tableOfContents = navigation.tableOfContents.map {
+            MobileEpubTocEntry(it.label, it.href, it.fragmentId, it.depth)
+        },
+        pageList = navigation.pageList,
+        chapterMetadata = navigation.chapterMetadata
+    )
+}
+
+/**
+ * Resolves the book TOC, preferring the EPUB 3 navigation document and falling back to NCX.
+ *
+ * The nav wins only when it is *usable*: it must yield at least one row and half of its rows must
+ * resolve to files that exist in the archive. Anything less (malformed markup, hrefs into the void,
+ * a `nav` with no `toc` list) falls through to NCX untouched, so a junk nav can never cost a book
+ * the TOC that NCX would have supplied. A legacy package that declares no nav item never reaches
+ * the nav branch at all.
+ */
 private fun parseEpubNavigation(
+    archiveText: (String) -> String?,
+    spineNode: SharedXmlDocumentNode,
+    manifest: Map<String, MobileEpubManifestItem>,
+    archivePaths: Set<String> = emptySet()
+): ParsedEpubNavigation {
+    // A nav whose files are simply not extracted yet is rejected by the same gate, so the archive
+    // layout is part of the decision rather than an optimisation.
+    if (archivePaths.isNotEmpty()) {
+        parseEpubNavigationDocument(archiveText, manifest, archivePaths)?.let { return it }
+    }
+    return parseNcxNavigation(archiveText, spineNode, manifest)
+}
+
+/** Deepest `ol` nesting accepted from a nav: real TOCs stop well above this, and the archive is untrusted. */
+private const val MaximumNavigationDepth = 5
+
+/**
+ * Walks `ol > li` into the NCX navigation tree the rest of the loader already understands, so nav
+ * books inherit NCX section splitting, drawer filtering and the title override unchanged.
+ *
+ * A row's target is its direct `<a href>`; a group header carries only a `<span>`, which keeps its
+ * label for its children but contributes no row (the flattener skips target-less nodes).
+ */
+private fun parseNavigationList(
+    list: SharedXmlDocumentNode,
+    navPath: String,
+    depth: Int = 0
+): List<MobileEpubNcxNavigationNode> {
+    if (depth >= MaximumNavigationDepth) return emptyList()
+    return list.children.filter { it.localName == "li" }.mapNotNull { item ->
+        val children = item.children.filter { it.localName == "ol" }
+            .flatMap { parseNavigationList(it, navPath, depth + 1) }
+        val anchor = item.children.firstOrNull { it.localName == "a" }
+        val href = anchor?.attribute("href")?.trim()?.takeIf(String::isNotBlank)
+        // A nav label is one source line's worth of text: prettified markup and `<br/>` both leave
+        // whitespace runs that must read as a single space, never as a newline inside a drawer row.
+        val label = (anchor ?: item.children.firstOrNull { it.localName == "span" })
+            ?.textContent()?.decodeEpubEntities()?.replace(Regex("\\s+"), " ")?.trim()
+            ?.takeIf(String::isNotBlank)
+        if (href == null && label == null) return@mapNotNull null
+        MobileEpubNcxNavigationNode(
+            label = label,
+            absolutePath = href?.let { resolveMobileEpubPackagePath(navPath, it) },
+            fragmentId = href?.substringAfter('#', missingDelimiterValue = "")
+                ?.substringBefore('?')?.let(::decodeMobileEpubUrl)?.takeIf(String::isNotBlank),
+            children = children
+        )
+    }
+}
+
+/**
+ * Parses the EPUB 3 navigation document (`manifest/item` carrying the `nav` property token) into
+ * the same node tree the NCX path builds, so drawer rows, title override and section splitting all
+ * come for free. Rows nested under a target-less group header are emitted with that header's
+ * children, which keeps them indented under the row the group belongs to.
+ */
+private fun parseEpubNavigationDocument(
+    archiveText: (String) -> String?,
+    manifest: Map<String, MobileEpubManifestItem>,
+    archivePaths: Set<String>
+): ParsedEpubNavigation? {
+    val navItem = manifest.values.firstOrNull { mobileEpubHasPropertyToken(it.properties, "nav") }
+        ?: return null
+    val root = archiveText(navItem.absPath)?.let(::parseSharedXmlDocument) ?: return null
+    // `epub:type` is bound to the OPS namespace through whichever prefix the book chose, so only
+    // the attribute's local name is reliable.
+    val tocNav = root.descendants("nav").firstOrNull {
+        mobileEpubHasPropertyToken(it.attributeByLocalName("type"), "toc")
+    } ?: return null
+    val list = tocNav.children.firstOrNull { it.localName == "ol" } ?: return null
+
+    val nodes = parseNavigationList(list, navItem.absPath)
+    val tableOfContents = flattenMobileEpubNcxNavigation(nodes).map { entry ->
+        SharedEpubTocEntry(entry.label, entry.absolutePath, entry.fragmentId, entry.depth)
+    }
+    if (tableOfContents.isEmpty()) return null
+    val resolvable = tableOfContents.count { it.href in archivePaths }
+    if (resolvable * 2 < tableOfContents.size) return null
+    return ParsedEpubNavigation(
+        tableOfContents = tableOfContents,
+        chapterMetadata = mobileEpubNcxChapterMetadata(nodes)
+    )
+}
+
+private fun parseNcxNavigation(
     archiveText: (String) -> String?,
     spineNode: SharedXmlDocumentNode,
     manifest: Map<String, MobileEpubManifestItem>

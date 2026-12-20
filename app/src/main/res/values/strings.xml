@@ -1748,6 +1748,8 @@
 
     <!-- App-wide theme controls in HomeScreen.kt. -->
     <string name="app_theme_title">App Theme</string>
+    <string name="app_theme_winter_title">Winter theme</string>
+    <string name="app_theme_winter_desc">Snow falls and settles across your home library.</string>
     <string name="app_theme_appearance">Appearance</string>
     <string name="app_theme_contrast">Contrast</string>
     <string name="app_theme_text_brightness">Text Brightness</string>

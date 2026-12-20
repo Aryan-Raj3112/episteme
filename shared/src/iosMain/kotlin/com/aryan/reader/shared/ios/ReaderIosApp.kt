@@ -201,7 +201,8 @@ import com.aryan.reader.shared.sharedListeningSurfaceForTag
 import com.aryan.reader.shared.SHARED_TTS_PLAYBACK_SOURCE_AUDIOBOOK
 import com.aryan.reader.shared.isCloudTtsModelEnabled
 import com.aryan.reader.shared.readerAiModelById
-import com.aryan.reader.shared.hasSpendableBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresCreditBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresPro
 import com.aryan.reader.shared.parseSpendGuardSentinel
 import com.aryan.reader.shared.formatSpendGuardCountdown
 import com.aryan.reader.shared.formatMicrosUsd
@@ -3914,6 +3915,13 @@ private fun ReaderIosApp(
             onUsageReported = { },
         )
     }
+    // Android parity: the TTS model picker is the Gemini ListModels response,
+    // not a hardcoded list. Fish base models are not exposed by its API, so
+    // those come from "Add TTS model" (id + name).
+    var iosGeminiTtsOptions by remember { mutableStateOf(emptyList<com.aryan.reader.shared.ReaderAiModelOption>()) }
+    LaunchedEffect(effectiveReaderAiSettings.geminiKey) {
+        iosGeminiTtsOptions = readerAiAdapter.fetchGeminiTtsModels(effectiveReaderAiSettings.geminiKey)
+    }
     val readerCloudTts = remember { IosSharedMobileCloudTts() }
     DisposableEffect(readerCloudTts) {
         onDispose { readerCloudTts.release() }
@@ -3921,12 +3929,14 @@ private fun ReaderIosApp(
     fun updateCloudTtsMode(enabled: Boolean) {
         // Toggling cloud on must not clobber the backend choice: keep the
         // current model when it already names a cloud backend (e.g. Fish),
-        // otherwise fall back to Gemini.
+        // otherwise use the first model Gemini's ListModels exposed. The model
+        // list is never hardcoded; when the API has not answered yet the mode
+        // stays off until the user picks one.
         val currentModel = effectiveReaderAiSettings.ttsModel
         val updated = readerAiSettings.copy(
             ttsModel = if (enabled) {
-                if (isCloudTtsModelEnabled(currentModel)) currentModel
-                else com.aryan.reader.shared.GEMINI_CLOUD_TTS_MODEL_ID
+                if (effectiveReaderAiSettings.isCloudTtsModelEnabled(currentModel)) currentModel
+                else iosGeminiTtsOptions.firstOrNull()?.id.orEmpty()
             } else "",
         ).sanitized()
         readerAiSettings = updated
@@ -4067,7 +4077,7 @@ private fun ReaderIosApp(
                     .objectForKey(IOS_LISTEN_TTS_ENGINE_MODE_KEY) != null,
                 storedOverride = NSUserDefaults.standardUserDefaults
                     .stringForKey(IOS_LISTEN_TTS_ENGINE_MODE_KEY),
-                readerCloudModeEnabled = isCloudTtsModelEnabled(effectiveReaderAiSettings.ttsModel),
+                readerCloudModeEnabled = effectiveReaderAiSettings.isCloudTtsModelEnabled(),
                 cloudAvailable = IosFeatureGating.SHOW_CLOUD_TTS,
             ) == ReaderTtsEngineOverride.CLOUD,
             onCloudModeChanged = { cloudEnabled ->
@@ -4085,6 +4095,13 @@ private fun ReaderIosApp(
     // picks its own cloud voice the override wins and reader edits stop reaching it.
     LaunchedEffect(effectiveReaderAiSettings.ttsSpeakerId) {
         ttsListenController.inheritCloudVoiceIdentifier(effectiveReaderAiSettings.ttsSpeakerId)
+    }
+
+    // Listen's first session for a book starts at the reader's stored rate/pitch (Android seeds
+    // its per-book row from `loadTtsSpeechRate`/`loadTtsPitch`); Listen's own slider changes then
+    // only touch that session's saved progress.
+    LaunchedEffect(ttsListenController, readerTtsEngine.speechRate, readerTtsEngine.speechPitch) {
+        ttsListenController.setReaderSpeedPitch(readerTtsEngine.speechRate, readerTtsEngine.speechPitch)
     }
 
     DisposableEffect(ttsListenController) { onDispose(ttsListenController::release) }
@@ -4123,6 +4140,17 @@ private fun ReaderIosApp(
                 engine = SharedTtsEngine.CLOUD,
             )
         }
+    }
+    // Same rule for the device voice. Only the cloud engine was wired here, so starting local
+    // read-aloud while an audiobook (or Listen) was playing left both streams talking at once.
+    // The owner still comes from the surface tag: Listen's local session runs on this same engine
+    // object, and without the tag it would release itself the moment it started speaking.
+    LaunchedEffect(readerTtsEngine.state, readerTtsEngine.playbackSource) {
+        if (readerTtsEngine.state != SharedMobileEpubLocalTtsState.SPEAKING) return@LaunchedEffect
+        listeningArbiter.onTtsSessionActivated(
+            owner = sharedListeningSurfaceForTag(readerTtsEngine.playbackSource),
+            engine = SharedTtsEngine.LOCAL,
+        )
     }
     val audiobookPlaybackSnapshot = bridge.audiobookPlaybackSnapshot
     // What the reader must keep audible and must not talk over. Publisher narration is left out
@@ -4695,19 +4723,17 @@ private fun ReaderIosApp(
         // EpubReaderScreen.onDictionaryLookup): smart dictionary without Pro
         // shows the upsell popup instead of fetching. BYOK bypasses the
         // worker gate exactly like Android.
-        if (feature == ReaderAiFeature.DEFINE && !state.isProUser) {
-            if (!hasReaderAiByokFor(ReaderAiFeature.DEFINE)) {
+        if (readerAiFeatureRequiresPro(feature) && !state.isProUser) {
+            if (!hasReaderAiByokFor(feature)) {
                 showDictionaryUpsellDialog = true
                 return
             }
         }
-        // Android parity (EpubReaderScreen handleGenerateSummary): summaries
-        // and recaps without Pro, spendable balance, or BYOK show the
-        // out-of-balance dialog instead of fetching. Pro users pass via the
-        // free tier even with an empty wallet.
-        if ((feature == ReaderAiFeature.SUMMARIZE || feature == ReaderAiFeature.RECAP) &&
-            !state.isProUser &&
-            !hasSpendableBalance(state.credits, state.walletMicros) &&
+        // Android parity (EpubReaderScreen handleGenerateSummary): Pro gets
+        // free summaries (10/day enforced by the worker) even with an empty
+        // wallet; recaps and non-Pro summaries need spendable balance. BYOK
+        // bypasses the worker gate.
+        if (readerAiFeatureRequiresCreditBalance(feature, state.isProUser, state.credits, state.walletMicros) &&
             !hasReaderAiByokFor(feature)
         ) {
             showOutOfBalanceDialog = true
@@ -4802,8 +4828,7 @@ private fun ReaderIosApp(
             )
             return
         }
-        if (!state.isProUser &&
-            !hasSpendableBalance(state.credits, state.walletMicros) &&
+        if (readerAiFeatureRequiresCreditBalance(ReaderAiFeature.RECAP, state.isProUser, state.credits, state.walletMicros) &&
             !hasReaderAiByokFor(ReaderAiFeature.RECAP)
         ) {
             showOutOfBalanceDialog = true
@@ -6712,10 +6737,15 @@ private fun ReaderIosApp(
             book = positionedPaneBook,
             onBack = onBack,
             onOpenSplit = onOpenSplit,
+            // Android parity (PdfViewerScreen.showBanner): page-edit confirmations and reader
+            // errors surface in the app banner instead of being silent.
+            onBannerMessage = { message, isError ->
+                state = state.reduce(AppAction.BannerShown(BannerMessage(message, isError = isError)))
+            },
             readerAiAvailable = readerAiAvailable,
             readerExtrasState = readerExtrasState.copy(cloudTts = readerCloudTts.state),
             cloudTts = if (IosFeatureGating.SHOW_CLOUD_TTS) readerCloudTts else null,
-            cloudTtsModeEnabled = isCloudTtsModelEnabled(effectiveReaderAiSettings.ttsModel),
+            cloudTtsModeEnabled = effectiveReaderAiSettings.isCloudTtsModelEnabled(),
             onCloudTtsModeChange = ::updateCloudTtsMode,
             cloudTtsVoiceId = effectiveReaderAiSettings.ttsSpeakerId,
             onCloudTtsVoiceChange = ::updateCloudTtsVoice,
@@ -7022,7 +7052,10 @@ private fun ReaderIosApp(
                         persistIosPdfSidecarNow(currentBook, pdfState)
                     }
                 }
-                val updatedBook = currentBook.withIosPdfReaderProgress(pdfState)
+                val updatedBook = currentBook.withIosPdfReaderProgress(
+                    state = pdfState,
+                    spreadSettings = state.pdfReaderDefaultSettings,
+                )
                 if (updatedBook != currentBook) {
                     state = state.withUpdatedIosBook(updatedBook)
                     if (activeReaderBook?.id == paneBook.id) activeReaderBook = updatedBook
@@ -7113,6 +7146,8 @@ private fun ReaderIosApp(
                     onSeedColorChanged = { state = state.reduce(AppAction.AppSeedColorChanged(it)) },
                     onCustomThemeAdded = { state = state.reduce(AppAction.CustomAppThemeAdded(it)) },
                     onCustomThemeDeleted = { state = state.reduce(AppAction.CustomAppThemeDeleted(it)) },
+                    winterThemeEnabled = state.appWinterThemeEnabled,
+                    onWinterThemeChanged = { state = state.reduce(AppAction.AppWinterThemeChanged(it)) },
                     onDismiss = { showAppThemePanel = false },
                 )
             }
@@ -7360,6 +7395,23 @@ private fun ReaderIosApp(
                                     persistIosEpubBookState(updatedBook)
                                     activeReaderBook = updatedBook
                                     state = state.withUpdatedIosBook(updatedBook)
+                                    if (book.id.isDerivedReflowBookId()) {
+                                        val sourcePdfId = book.id.removeSuffix("_reflow")
+                                        val sourceBook = state.rawLibraryBooks
+                                            .firstOrNull { it.id == sourcePdfId }
+                                        if (sourceBook != null) {
+                                            val mirrored = sourceBook.withPdfReadingProgress(
+                                                pageIndex = sourceBook.lastPageIndex ?: 0,
+                                                progressPercentage = snapshot.progressPercent,
+                                            )
+                                            if (mirrored != sourceBook) {
+                                                state = state.withUpdatedIosBook(mirrored)
+                                                if (activeReaderBook?.id == sourcePdfId) {
+                                                    activeReaderBook = mirrored
+                                                }
+                                            }
+                                        }
+                                    }
                                 } else {
                                     logEpubPositionSave(
                                         "event=persist_skip reason=unchanged bookId=${book.id} " +
@@ -7427,7 +7479,7 @@ private fun ReaderIosApp(
                             readerAiAvailable = readerAiAvailable,
                             readerExtrasState = readerExtrasState.copy(cloudTts = readerCloudTts.state),
             cloudTts = if (IosFeatureGating.SHOW_CLOUD_TTS) readerCloudTts else null,
-            cloudTtsModeEnabled = isCloudTtsModelEnabled(effectiveReaderAiSettings.ttsModel),
+            cloudTtsModeEnabled = effectiveReaderAiSettings.isCloudTtsModelEnabled(),
             onCloudTtsModeChange = ::updateCloudTtsMode,
             cloudTtsVoiceId = effectiveReaderAiSettings.ttsSpeakerId,
             onCloudTtsVoiceChange = ::updateCloudTtsVoice,
@@ -8327,6 +8379,20 @@ private fun ReaderIosApp(
                                         }
                                     },
                                     onCreateShelf = { name -> state = state.createIosShelf(name, emptySet()) },
+                                    onAddBooksToShelves = { bookIds, shelfIds ->
+                                        SharedLibraryEditor.addBooksToShelvesInState(
+                                            state = state,
+                                            bookIds = bookIds,
+                                            shelfIds = shelfIds,
+                                        )?.let { state = it }
+                                    },
+                                    // Inside a shelf, selection delete removes the books from that
+                                    // shelf (Android's `removeContextualItemsFromShelf`) instead of
+                                    // purging them; the shelf stays open.
+                                    onRemoveBooksFromShelf = { shelfId, bookIds ->
+                                        SharedLibraryEditor.removeBooksFromShelf(state, shelfId, bookIds)
+                                            ?.let { state = it }
+                                    },
                                     onImportBooks = onImportBooks,
                                     onAddAudiobookFile = onImportAudiobookFile,
                                     onAddAudiobookMultiple = onImportAudiobookMultiple,
@@ -8363,6 +8429,14 @@ private fun ReaderIosApp(
                                     onOpenSettings = { utilityScreen = IosUtilityScreen.SETTINGS },
                                     onOpenAppTheme = { showAppThemePanel = true },
                                     onOpenFonts = { utilityScreen = IosUtilityScreen.FONTS },
+                                    onViewingShelfIdChange = { shelfId ->
+                                        state = state.copy(
+                                            viewingShelfId = shelfId,
+                                            isAddingBooksToShelf = false,
+                                            addBooksSource = AddBooksSource.UNSHELVED,
+                                            booksSelectedForAdding = emptySet(),
+                                        )
+                                    },
                                     onOpenAiSettings = { utilityScreen = IosUtilityScreen.AI_SETTINGS },
                                     onOpenAccountDrawer = { scope.launch { accountDrawerState.open() } },
                                     accountAvatar = {
@@ -9145,7 +9219,8 @@ private fun ReaderIosApp(
                                     "ai_settings_voices_desc",
                                     "Pick the voice used for read aloud. The model above decides which engine speaks.",
                                 ),
-                                keySavedMessage = readerString("ai_settings_key_saved", "key saved."),
+                                // Android appends "Key saved." after the provider label.
+                                keySavedMessage = readerString("ai_settings_key_saved", "Key saved."),
                                 backendStatusSignedIn = bridge.accountState.uid != null,
                                 backendStatusHasToken = !bridge.accountState.authToken.isNullOrBlank(),
                                 backendStatusHasWorkerUrl = IOS_READER_AI_WORKER_URL.isNotBlank(),
@@ -9167,6 +9242,10 @@ private fun ReaderIosApp(
                                 readerAiSettings = updated.sanitized()
                                 readerAiSettingsStore.save(readerAiSettings)
                             },
+                            loadModels = { provider, apiKey ->
+                                readerAiAdapter.fetchModels(provider, apiKey)
+                            },
+                            ttsModelOptions = iosGeminiTtsOptions,
                             cloudCacheSummary = readerCloudTts.state.cacheSummary,
                             onClearCloudTtsCache = readerCloudTts::clearCache,
                             showCloudTts = IosFeatureGating.SHOW_CLOUD_TTS,
@@ -11049,10 +11128,13 @@ private fun SharedReaderScreenState.withMessage(message: String): SharedReaderSc
     return reduce(AppAction.BannerShown(BannerMessage(message)))
 }
 
-private fun BookItem.withIosPdfReaderProgress(state: SharedPdfReaderState): BookItem {
+private fun BookItem.withIosPdfReaderProgress(
+    state: SharedPdfReaderState,
+    spreadSettings: com.aryan.reader.shared.reader.ReaderSettings,
+): BookItem {
     return withPdfReadingProgress(
         pageIndex = state.pageIndex,
-        progressPercentage = state.progressPercent,
+        progressPercentage = state.progressPercent(spreadSettings),
     )
 }
 

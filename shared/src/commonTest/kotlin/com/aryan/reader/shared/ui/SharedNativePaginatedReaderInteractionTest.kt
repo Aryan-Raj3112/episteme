@@ -114,6 +114,12 @@ class SharedNativePaginatedReaderInteractionTest {
     }
 
     @Test
+    fun `reader tap only clears an active selection and never also toggles chrome`() {
+        assertEquals(SharedNativeReaderTapAction.READER_TAP, sharedNativeReaderTapAction(hasActiveSelection = false))
+        assertEquals(SharedNativeReaderTapAction.CLEAR_SELECTION, sharedNativeReaderTapAction(hasActiveSelection = true))
+    }
+
+    @Test
     fun `text tap fraction feeds the paginated zone router`() {
         // Body-text taps report a text-relative fraction so edge zones turn
         // pages instead of toggling chrome; out-of-bounds taps clamp.

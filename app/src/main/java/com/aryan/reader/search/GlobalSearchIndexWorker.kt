@@ -305,33 +305,44 @@ class GlobalSearchIndexWorker(
         val context = applicationContext
         val pages = mutableListOf<String>()
         GlobalSearchLog.d { "pdf-parse start uri=$uri" }
-        PdfiumEngineProvider.withPdfium {
-            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
-                ?: throw FileNotFoundException("Cannot open $uri")
-            pfd.use {
-                PdfiumCoreProvider.core.newDocument(it).use { doc ->
-                    val count = doc.getPageCount()
-                    GlobalSearchLog.d { "pdf-parse open pages=$count uri=$uri" }
-                    var blank = 0
-                    for (pageIndex in 0 until count) {
-                        if (isStopped) break
-                        try {
+        val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw FileNotFoundException("Cannot open $uri")
+        pfd.use {
+            val doc = PdfiumEngineProvider.withPdfiumBackground {
+                PdfiumCoreProvider.core.newDocument(it)
+            }
+            try {
+                val count = PdfiumEngineProvider.withPdfiumBackground { doc.getPageCount() }
+                GlobalSearchLog.d { "pdf-parse open pages=$count uri=$uri" }
+                var blank = 0
+                for (pageIndex in 0 until count) {
+                    if (isStopped) break
+                    PdfiumEngineProvider.awaitBackgroundPdfiumTurn()
+                    try {
+                        val pageText = PdfiumEngineProvider.withPdfiumBackground {
                             doc.openPage(pageIndex)?.use { page ->
                                 page.openTextPage().use { textPage ->
                                     val chars = textPage.textPageCountChars()
                                     if (chars > 0) {
-                                        pages += textPage.textPageGetText(0, chars).orEmpty()
+                                        textPage.textPageGetText(0, chars).orEmpty()
                                     } else {
-                                        blank++
+                                        ""
                                     }
                                 }
                             }
-                        } catch (e: Exception) {
-                            GlobalSearchLog.w { "pdf page error p=$pageIndex cause=${e.brief()}" }
                         }
+                        if (pageText.isNullOrEmpty()) {
+                            blank++
+                        } else {
+                            pages += pageText
+                        }
+                    } catch (e: Exception) {
+                        GlobalSearchLog.w { "pdf page error p=$pageIndex cause=${e.brief()}" }
                     }
-                    GlobalSearchLog.d { "pdf-parse done pages=$count withText=${pages.size} blank=$blank" }
                 }
+                GlobalSearchLog.d { "pdf-parse done pages=$count withText=${pages.size} blank=$blank" }
+            } finally {
+                PdfiumEngineProvider.withPdfiumBackground { doc.close() }
             }
         }
         return SharedSearchChunkIndexer.fromPdfPageTexts(pages)

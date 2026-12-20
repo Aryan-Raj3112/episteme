@@ -447,7 +447,7 @@ internal fun SharedNativeSelectionMenu(
         add(SharedNativeSelectionMenuAction(readerString("action_clear", "Clear"), SharedNativeSelectionVectorIcons.Clear, onDismiss))
     }
     Surface(
-        modifier = modifier,
+        modifier = modifier.sharedPopupContentTapGuard(),
         shape = RoundedCornerShape(14.dp),
         color = menuBackground,
         contentColor = foreground,

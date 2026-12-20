@@ -52,18 +52,18 @@ class PdfCoverGenerator(context: Context) {
                         Timber.e("Failed to open ParcelFileDescriptor for URI: $pdfUri")
                         null
                     } else {
-                        PdfiumEngineProvider.withPdfium {
+                        PdfiumEngineProvider.withPdfiumBackground {
                             PdfiumCoreProvider.core.newDocument(pfd).use { doc ->
                                 if (doc.getPageCount() == 0) {
                                     Timber.w("PDF has no pages, cannot generate cover: $pdfUri")
-                                    return@withPdfium null
+                                    return@withPdfiumBackground null
                                 }
                                 doc.openPage(0)?.use { page ->
                                     val originalWidth = page.getPageWidthPoint()
                                     val originalHeight = page.getPageHeightPoint()
                                     if (originalWidth <= 0 || originalHeight <= 0) {
                                         Timber.e("Invalid page dimensions for cover: $pdfUri")
-                                        return@withPdfium null
+                                        return@withPdfiumBackground null
                                     }
 
                                     val aspectRatio = originalWidth.toFloat() / originalHeight.toFloat()
@@ -71,7 +71,7 @@ class PdfCoverGenerator(context: Context) {
 
                                     if (targetWidth <= 0) {
                                         Timber.e("Calculated invalid bitmap width for cover: $targetWidth")
-                                        return@withPdfium null
+                                        return@withPdfiumBackground null
                                     }
 
                                     val bitmap = createBitmap(targetWidth, targetHeight)

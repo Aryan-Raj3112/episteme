@@ -8,6 +8,18 @@ import com.aryan.reader.shared.hasByokModel
 import com.aryan.reader.shared.isFishVoiceListCacheFresh
 
 import com.aryan.reader.shared.ReaderAiModelOption as AiModelOption
+import com.aryan.reader.shared.ReaderAiModelListing
+import com.aryan.reader.shared.ReaderAiProvider
+import com.aryan.reader.shared.ReaderAiCustomProvider
+import com.aryan.reader.shared.decodeReaderAiCustomModels
+import com.aryan.reader.shared.decodeReaderAiCustomProviders
+import com.aryan.reader.shared.encodeReaderAiCustomModels
+import com.aryan.reader.shared.encodeReaderAiCustomProviders
+import com.aryan.reader.shared.parseReaderAiModelList
+import com.aryan.reader.shared.readerAiModelListFailure
+import com.aryan.reader.shared.readerAiModelListHeaders
+import com.aryan.reader.shared.readerAiModelListUrl
+import com.aryan.reader.shared.textProviders
 
 import com.aryan.reader.shared.ReaderAiFeature as AiFeature
 
@@ -55,6 +67,9 @@ internal const val PREF_AI_MODEL_SUMMARIZE = "model_summarize"
 internal const val PREF_AI_MODEL_RECAP = "model_recap"
 internal const val PREF_AI_TTS_MODEL = "tts_model"
 internal const val PREF_AI_MODEL_EMPTY_MIGRATION_DONE = "model_empty_migration_done"
+internal const val PREF_AI_CUSTOM_PROVIDERS = "custom_providers_v2"
+internal const val PREF_AI_CUSTOM_MODELS = "custom_models_v2"
+internal const val PREF_AI_CUSTOM_TTS_MODELS = "custom_tts_models_v2"
 internal const val AI_KEYSTORE_ALIAS = "reader_ai_byok_key_v1"
 internal const val ENCRYPTION_PREFIX = "v1:"
 const val GEMINI_CLOUD_TTS_MODEL = com.aryan.reader.shared.GEMINI_CLOUD_TTS_MODEL
@@ -65,9 +80,6 @@ const val GEMINI_TTS_MODEL_LITE_ID = com.aryan.reader.shared.GEMINI_TTS_MODEL_LI
 const val GEMINI_TTS_MODEL_PREVIEW_ID = com.aryan.reader.shared.GEMINI_TTS_MODEL_PREVIEW_ID
 const val FISH_TTS_MODEL = com.aryan.reader.shared.FISH_TTS_MODEL
 const val FISH_TTS_MODEL_ID = com.aryan.reader.shared.FISH_TTS_MODEL_ID
-
-/** Manual fallback for the BYOK TTS picker (no prices — never hardcoded). */
-val aiByokTtsModelFallback: List<AiModelOption> = com.aryan.reader.shared.ReaderTtsByokOptions
 
 
 internal fun AiFeature.displayName(context: Context): String {
@@ -86,8 +98,6 @@ internal fun aiProviderDisplayName(context: Context, provider: String): String {
         else -> provider.replaceFirstChar { it.titlecase(Locale.ROOT) }
     }
 }
-
-val aiByokModelOptions: List<AiModelOption> = com.aryan.reader.shared.ReaderAiModelOptions
 
 internal fun Context.aiPrefs() = getSharedPreferences(AI_PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -166,7 +176,12 @@ fun loadAiByokSettings(context: Context): AiByokSettings {
         // preview TTS model; the Live WebSocket path no longer exists in-app.
         ttsModel = prefs.getString(PREF_AI_TTS_MODEL, "")?.takeIf { it.isNotBlank() }?.let { stored ->
             if (stored == GEMINI_CLOUD_TTS_MODEL_ID) GEMINI_TTS_MODEL_PREVIEW_ID else stored
-        } ?: ""
+        } ?: "",
+        customProviders = decodeReaderAiCustomProviders(
+            decryptAiSecret(prefs.getString(PREF_AI_CUSTOM_PROVIDERS, "")),
+        ),
+        customModels = decodeReaderAiCustomModels(prefs.getString(PREF_AI_CUSTOM_MODELS, "")),
+        customTtsModels = decodeReaderAiCustomModels(prefs.getString(PREF_AI_CUSTOM_TTS_MODELS, "")),
     )
     val geminiStored = prefs.getString(PREF_AI_GEMINI_KEY, "").orEmpty()
     val groqStored = prefs.getString(PREF_AI_GROQ_KEY, "").orEmpty()
@@ -195,16 +210,34 @@ fun saveAiByokSettings(context: Context, settings: AiByokSettings) {
         putString(PREF_AI_MODEL_SUMMARIZE, settings.summarizeModel)
         putString(PREF_AI_MODEL_RECAP, settings.recapModel)
         putString(PREF_AI_TTS_MODEL, settings.ttsModel)
+        // Provider definitions carry their key, so the whole blob goes through
+        // the same Keystore encryption as the built-in keys.
+        putString(
+            PREF_AI_CUSTOM_PROVIDERS,
+            encryptAiSecret(encodeReaderAiCustomProviders(settings.customProviders)),
+        )
+        putString(PREF_AI_CUSTOM_MODELS, encodeReaderAiCustomModels(settings.customModels))
+        putString(PREF_AI_CUSTOM_TTS_MODELS, encodeReaderAiCustomModels(settings.customTtsModels))
     }
 }
 
 fun saveAiByokKey(context: Context, provider: String, key: String) {
     val current = loadAiByokSettings(context)
-    val updated = when (provider) {
-        "gemini" -> current.copy(geminiKey = key)
-        "groq" -> current.copy(groqKey = key)
-        "fish" -> current.copy(fishKey = key)
-        else -> current
+    // A user-added provider (including a Gemini/Groq preset) owns its key;
+    // the legacy fields are only for installs that predate custom providers.
+    val updated = if (current.customProviders.any { it.id == provider }) {
+        current.copy(
+            customProviders = current.customProviders.map {
+                if (it.id == provider) it.copy(apiKey = key) else it
+            }
+        )
+    } else {
+        when (provider) {
+            "gemini" -> current.copy(geminiKey = key)
+            "groq" -> current.copy(groqKey = key)
+            "fish" -> current.copy(fishKey = key)
+            else -> current
+        }
     }
     saveAiByokSettings(context, updated)
 }
@@ -223,14 +256,7 @@ fun loadAiByokKey(context: Context, provider: String): String =
 
 fun maskedAiByokKey(context: Context, provider: String): String {
     val settings = loadAiByokSettings(context)
-    return maskedAiSecret(
-        when (provider) {
-            "gemini" -> settings.geminiKey
-            "groq" -> settings.groqKey
-            "fish" -> settings.fishKey
-            else -> ""
-        }
-    )
+    return maskedAiSecret(settings.apiKeyFor(provider))
 }
 
 fun loadHideReaderAiFeatures(context: Context): Boolean {
@@ -241,10 +267,7 @@ fun saveHideReaderAiFeatures(context: Context, hidden: Boolean) {
     context.aiPrefs().edit { putBoolean(PREF_AI_HIDE_READER_FEATURES, hidden) }
 }
 
-fun hasAiByokKey(context: Context): Boolean {
-    val settings = loadAiByokSettings(context)
-    return settings.geminiKey.isNotBlank() || settings.groqKey.isNotBlank() || settings.fishKey.isNotBlank()
-}
+fun hasAiByokKey(context: Context): Boolean = loadAiByokSettings(context).hasAnyAiKey
 
 /**
  * iOS parity: a configured BYOK model+key overrides the credited worker
@@ -278,18 +301,60 @@ internal fun isByokTtsReady(context: Context): Boolean {
     return loadAiByokSettings(context).isAnyByokTtsAvailable
 }
 
-fun aiModelById(id: String): AiModelOption? {
-    return aiByokModelOptions.firstOrNull { it.id == id }
+/** Static fallback list lookup; settings-aware callers use `modelOptionForId`. */
+fun aiModelById(id: String): AiModelOption? = com.aryan.reader.shared.readerAiModelById(id)
+
+/**
+ * Lists a text provider's models with the user's key.
+ *
+ * Every failure is reported as a [ReaderAiModelListing] instead of throwing:
+ * list support is optional in the OpenAI-compatible ecosystem, so "this API has
+ * no /models endpoint" is a normal outcome the picker has to survive.
+ */
+suspend fun fetchReaderAiModels(provider: ReaderAiProvider, apiKey: String): ReaderAiModelListing {
+    val url = readerAiModelListUrl(provider, apiKey)
+        ?: return ReaderAiModelListing(provider.id, failure = com.aryan.reader.shared.ReaderAiModelListFailure.NotSupported)
+    return try {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val client = okhttp3.OkHttpClient.Builder()
+                .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val request = okhttp3.Request.Builder()
+                .url(url)
+                .apply { readerAiModelListHeaders(provider, apiKey).forEach { (k, v) -> header(k, v) } }
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext ReaderAiModelListing(
+                        provider.id,
+                        failure = readerAiModelListFailure(response.code),
+                    )
+                }
+                val body = response.body?.string().orEmpty()
+                val ids = parseReaderAiModelList(provider, body)
+                ReaderAiModelListing(
+                    provider.id,
+                    modelIds = ids,
+                    failure = if (ids.isEmpty()) com.aryan.reader.shared.ReaderAiModelListFailure.Empty else null,
+                )
+            }
+        }
+    } catch (e: Exception) {
+        Timber.w(e, "Failed to list models for ${provider.id}")
+        ReaderAiModelListing(provider.id, failure = com.aryan.reader.shared.ReaderAiModelListFailure.Network)
+    }
 }
 
 /**
  * Lists Gemini TTS-capable models via the Gemini ListModels API, filtered to
- * TTS models. Falls back to the manual list (no hardcoded prices; the
- * ListModels API provides no pricing, so priceLabel is always null here).
+ * TTS models. There is no hardcoded fallback: the API is the source of truth,
+ * and a user-added id covers models the API does not surface. The ListModels
+ * API provides no pricing, so priceLabel is always null here.
  */
 suspend fun fetchGeminiTtsModels(apiKey: String): List<AiModelOption> {
     val key = apiKey.trim()
-    if (key.isBlank()) return aiByokTtsModelFallback
+    if (key.isBlank()) return emptyList()
     return try {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val client = okhttp3.OkHttpClient.Builder()
@@ -304,9 +369,9 @@ suspend fun fetchGeminiTtsModels(apiKey: String): List<AiModelOption> {
                 .build()
             val response = client.newCall(okhttp3.Request.Builder().url(url).get().build()).execute()
             response.use {
-                if (!it.isSuccessful) return@withContext aiByokTtsModelFallback
+                if (!it.isSuccessful) return@withContext emptyList<AiModelOption>()
                 val models = org.json.JSONObject(it.body?.string().orEmpty()).optJSONArray("models")
-                    ?: return@withContext aiByokTtsModelFallback
+                    ?: return@withContext emptyList<AiModelOption>()
                 val ttsModels = mutableListOf<AiModelOption>()
                 for (i in 0 until models.length()) {
                     val fullName = models.optJSONObject(i)?.optString("name").orEmpty()
@@ -317,17 +382,12 @@ suspend fun fetchGeminiTtsModels(apiKey: String): List<AiModelOption> {
                         ttsModels += AiModelOption(provider = "gemini", name = shortName)
                     }
                 }
-                // Prefer the known-good models first, then any others found.
-                val preferred = aiByokTtsModelFallback.filter { fallback ->
-                    ttsModels.any { found -> found.id == fallback.id }
-                }
-                val rest = ttsModels.filter { found -> preferred.none { it.id == found.id } }
-                (preferred + rest).ifEmpty { aiByokTtsModelFallback }
+                ttsModels
             }
         }
     } catch (e: Exception) {
-        Timber.w(e, "Failed to list Gemini TTS models, using fallback")
-        aiByokTtsModelFallback
+        Timber.w(e, "Failed to list Gemini TTS models")
+        emptyList()
     }
 }
 

@@ -21,8 +21,37 @@ class PdfZoomCameraPolicyTest {
         assertEquals(2.25f, initialPdfPageCamera(true, false, true, saved).first)
         assertFalse(shouldReportPdfPageCamera(true, false, true, saved, false))
         assertTrue(shouldReportPdfPageCamera(true, false, true, saved, true))
-        assertFalse(shouldResetPdfZoomAfterBubbleZoomCleanup(false, 1.8f, false, true, true))
-        assertTrue(shouldResetPdfZoomAfterBubbleZoomCleanup(false, 1.8f, false, true, false))
+        assertFalse(shouldResetPdfZoomAfterBubbleZoomCleanup(false, true, 1.8f, false, true, true))
+        assertTrue(shouldResetPdfZoomAfterBubbleZoomCleanup(false, true, 1.8f, false, true, false))
+    }
+
+    @Test
+    fun `bubble zoom cleanup only resets on an on to off transition`() {
+        // Issue #582: the detection effect re-runs whenever the page re-renders
+        // (bitmap refit, tile swap, permission grant). Those runs are not a mode
+        // exit, so a live pinch/double-tap zoom past 2x must survive them.
+        assertFalse(
+            shouldResetPdfZoomAfterBubbleZoomCleanup(
+                isBubbleZoomModeActive = false,
+                wasBubbleZoomModeActive = false,
+                scale = 2.5f,
+                isVerticalScroll = false,
+                isZoomEnabled = true,
+                isScrollLocked = false
+            )
+        )
+        // Entering bubble zoom also runs the cleanup branch early; it must not drop
+        // the camera the reader arrives with.
+        assertFalse(
+            shouldResetPdfZoomAfterBubbleZoomCleanup(
+                isBubbleZoomModeActive = true,
+                wasBubbleZoomModeActive = false,
+                scale = 2.5f,
+                isVerticalScroll = false,
+                isZoomEnabled = true,
+                isScrollLocked = false
+            )
+        )
     }
 
     @Test

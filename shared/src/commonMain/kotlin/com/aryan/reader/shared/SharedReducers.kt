@@ -177,6 +177,7 @@ fun SharedReaderScreenState.reduce(action: AppAction): SharedReaderScreenState {
         is AppAction.AppTextDimFactorLightChanged,
         is AppAction.AppTextDimFactorDarkChanged,
         is AppAction.AppSeedColorChanged,
+        is AppAction.AppWinterThemeChanged,
         is AppAction.AppFontPreferenceChanged,
         is AppAction.CustomAppThemeAdded,
         is AppAction.CustomAppThemeDeleted -> withAppearance(appAppearance().reduce(action))
@@ -348,6 +349,7 @@ private fun SharedReaderScreenState.appAppearance() = AppAppearanceState(
     textDimFactorLight = appTextDimFactorLight,
     textDimFactorDark = appTextDimFactorDark,
     seedColor = appSeedColor,
+    winterThemeEnabled = appWinterThemeEnabled,
     fontPreference = appFontPreference,
     customThemes = customAppThemes,
 )
@@ -358,6 +360,7 @@ private fun SharedReaderScreenState.withAppearance(appearance: AppAppearanceStat
     appTextDimFactorLight = appearance.textDimFactorLight,
     appTextDimFactorDark = appearance.textDimFactorDark,
     appSeedColor = appearance.seedColor,
+    appWinterThemeEnabled = appearance.winterThemeEnabled,
     appFontPreference = appearance.fontPreference,
     customAppThemes = appearance.customThemes,
 )
@@ -373,6 +376,7 @@ fun AppAppearanceState.reduce(action: AppAction): AppAppearanceState {
             textDimFactorDark = action.factor.coerceIn(0.3f, 1.0f),
         )
         is AppAction.AppSeedColorChanged -> copy(seedColor = action.color)
+        is AppAction.AppWinterThemeChanged -> copy(winterThemeEnabled = action.enabled)
         is AppAction.AppFontPreferenceChanged -> copy(fontPreference = action.preference.sanitized())
         is AppAction.CustomAppThemeAdded -> copy(
             customThemes = customThemes.filterNot { it.id == action.theme.id } + action.theme,

@@ -413,7 +413,29 @@ interface SharedMobileEpubCloudTts {
         // settings-based behavior. A null speaker inherits the configured voice.
         speakerId: String? = null,
         cloudModeAsserted: Boolean = false,
+        // Android benchmark (`TtsController.start` puts `playback_speed`/`playback_pitch` in the
+        // START intent): the reader's stored speed/pitch travel with the request, so a cloud
+        // session starts at the same rate the device engine would. Both are applied at playback
+        // time, never baked into the synthesized audio or its cache entry.
+        speechRate: Float = 1f,
+        speechPitch: Float = 1f,
     )
+
+    /** Whether [setSpeechParameters] actually reaches playback (drives the overlay sliders). */
+    val supportsSpeechParameters: Boolean get() = false
+    /** Speed the current session plays at; 1 when the platform applies none. */
+    val speechRate: Float get() = 1f
+    /** Pitch the current session plays at; 1 when the platform applies none. */
+    val speechPitch: Float get() = 1f
+
+    /**
+     * Applies speed/pitch to the running session without restarting it.
+     *
+     * Android benchmark: `SET_PLAYBACK_PARAMS_COMMAND` routes to
+     * `player.playbackParameters` in cloud mode. Defaulted to a no-op so a platform without a
+     * rate/pitch-capable player keeps compiling (and the shared overlay hides its sliders).
+     */
+    fun setSpeechParameters(rate: Float, pitch: Float) = Unit
 
     /**
      * Which surface owns the session, or null when idle. Android benchmark:

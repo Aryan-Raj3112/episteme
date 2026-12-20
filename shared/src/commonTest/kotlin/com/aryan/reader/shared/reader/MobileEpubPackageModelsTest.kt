@@ -376,7 +376,7 @@ class MobileEpubPackageModelsTest {
     }
 
     @Test
-    fun ncxFlatteningPreservesAndroidDepthAndTargetlessParentBehavior() {
+    fun ncxFlatteningPreservesDepthAndEmitsTargetlessGroupChildren() {
         val entries = flattenMobileEpubNcxNavigation(
             listOf(
                 MobileEpubNcxNavigationNode(
@@ -388,7 +388,7 @@ class MobileEpubPackageModelsTest {
                     )
                 ),
                 MobileEpubNcxNavigationNode(
-                    label = "Missing target",
+                    label = "Group header",
                     absolutePath = null,
                     fragmentId = null,
                     children = listOf(
@@ -401,7 +401,10 @@ class MobileEpubPackageModelsTest {
         assertEquals(
             listOf(
                 MobileEpubTocEntry("Part", "OPS/part.xhtml", null, 0),
-                MobileEpubTocEntry("Chapter", "OPS/chapter.xhtml", "start", 1)
+                MobileEpubTocEntry("Chapter", "OPS/chapter.xhtml", "start", 1),
+                // A group header owns no row, but it must not silently drop the rows it groups:
+                // the drawer indents them under the header's parent instead.
+                MobileEpubTocEntry("Skipped child", "OPS/skipped.xhtml", null, 0)
             ),
             entries
         )

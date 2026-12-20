@@ -74,6 +74,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1260,6 +1261,8 @@ internal fun PdfVerticalReader(
         }
 
         var selectionClearTrigger by remember { mutableLongStateOf(0L) }
+        // Display-page indexes whose text selection/menu is currently showing.
+        val activeSelectionPages = remember { mutableStateMapOf<Int, Boolean>() }
         var draggingBoxId by remember { mutableStateOf<String?>(null) }
         var draggingBoxOffset by remember { mutableStateOf(Offset.Zero) }
         var draggingBoxSize by remember { mutableStateOf(Size.Zero) }
@@ -2053,8 +2056,15 @@ internal fun PdfVerticalReader(
                                 "vertical.rootTap offset=$offset overPage=$overPage"
                             )
                             if (!overPage) {
-                                selectionClearTrigger++
-                                currentOnPageClick()
+                                if (activeSelectionPages.isNotEmpty()) {
+                                    // A tap in the page gaps while a selection/menu is showing only
+                                    // dismisses the selection; it must not also toggle the bars.
+                                    activeSelectionPages.clear()
+                                    selectionClearTrigger++
+                                } else {
+                                    selectionClearTrigger++
+                                    currentOnPageClick()
+                                }
                             }
                         },
                         onQuickDoubleTap = { offset ->
@@ -2923,8 +2933,16 @@ internal fun PdfVerticalReader(
 
                             val onSingleTapLambda = remember(onPageClick) {
                                 { _: Offset? ->
-                                    selectionClearTrigger++
-                                    onPageClick()
+                                    if (activeSelectionPages.isNotEmpty()) {
+                                        // Selection/menu is open on another page: dismiss it and do
+                                        // not toggle the bars in the same tap.
+                                        activeSelectionPages.clear()
+                                        selectionClearTrigger++
+                                    } else {
+                                        selectionClearTrigger++
+                                        onPageClick()
+                                    }
+                                    Unit
                                 }
                             }
 
@@ -3121,6 +3139,17 @@ internal fun PdfVerticalReader(
                                     onDoubleTapDragZoom = currentOnDoubleTapDragZoom,
                                     onDoubleTapDragZoomEnd = currentOnDoubleTapDragZoomEnd,
                                     clearSelectionTrigger = selectionClearTrigger,
+                                    isSelectionActiveElsewhere = {
+                                        activeSelectionPages.keys.any { it != page.index }
+                                    },
+                                    onDismissSelectionElsewhere = {
+                                        activeSelectionPages.clear()
+                                        selectionClearTrigger++
+                                    },
+                                    onSelectionStateChanged = { active ->
+                                        if (active) activeSelectionPages[page.index] = true
+                                        else activeSelectionPages.remove(page.index)
+                                    },
                                     onTtsHighlightCenterCalculated = onTtsHighlightCenter,
                                     onSearchHighlightCenterCalculated = onSearchHighlightCenter,
                                     isEditMode = isEditMode,

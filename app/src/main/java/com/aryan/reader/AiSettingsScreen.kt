@@ -10,10 +10,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import com.aryan.reader.shared.ReaderAiModelOption
 import com.aryan.reader.shared.ReaderFishVoice
 import com.aryan.reader.shared.ui.SharedAiSettingsScreen
 import com.aryan.reader.shared.ui.SharedAiSettingsStrings
 import com.aryan.reader.shared.ui.toggleSharedMobileTtsVoiceFavorite
+import com.aryan.reader.shared.ReaderAiProvider
+import com.aryan.reader.shared.textProviders
 import com.aryan.reader.tts.loadCloudVoiceLanguage
 import com.aryan.reader.tts.saveCloudVoiceLanguage
 import com.aryan.reader.tts.loadTtsFavoriteVoices
@@ -28,7 +31,7 @@ fun AiSettingsScreen(onBackClick: () -> Unit) {
     val groqLabel = stringResource(R.string.provider_groq)
     val fishLabel = stringResource(R.string.provider_fish)
 
-    var geminiTtsOptions by remember { mutableStateOf(aiByokTtsModelFallback) }
+    var geminiTtsOptions by remember { mutableStateOf(emptyList<ReaderAiModelOption>()) }
     var fishVoices by remember { mutableStateOf<List<ReaderFishVoice>>(emptyList()) }
     var fishVoicesLoading by remember { mutableStateOf(false) }
     var favoriteFishVoices by remember { mutableStateOf(loadTtsFavoriteVoices(context)) }
@@ -41,12 +44,14 @@ fun AiSettingsScreen(onBackClick: () -> Unit) {
     }
 
     // Live TTS model list (ListModels filtered to TTS) when a Gemini key is
-    // saved; manual fallback otherwise. Prices only if the API provides them.
-    LaunchedEffect(settings.geminiKey) {
-        geminiTtsOptions = if (settings.geminiKey.isNotBlank()) {
-            fetchGeminiTtsModels(settings.geminiKey)
+    // saved. No hardcoded fallback: the API is the source of truth, and a
+    // hand-entered model covers anything it does not list.
+    val geminiKey = settings.apiKeyFor("gemini")
+    LaunchedEffect(geminiKey) {
+        geminiTtsOptions = if (geminiKey.isNotBlank()) {
+            fetchGeminiTtsModels(geminiKey)
         } else {
-            aiByokTtsModelFallback
+            emptyList()
         }
     }
 
@@ -64,11 +69,9 @@ fun AiSettingsScreen(onBackClick: () -> Unit) {
 
     SharedAiSettingsScreen(
         settings = settings,
-        maskedKeys = mapOf(
-            "gemini" to maskedAiByokKey(context, "gemini"),
-            "groq" to maskedAiByokKey(context, "groq"),
-            "fish" to maskedAiByokKey(context, "fish"),
-        ),
+        maskedKeys = settings.textProviders().associate { provider ->
+            provider.id to maskedAiByokKey(context, provider.id)
+        } + ("fish" to maskedAiByokKey(context, "fish")),
         strings = SharedAiSettingsStrings(
             title = stringResource(R.string.ai_settings_title),
             backDescription = stringResource(R.string.action_back),
@@ -143,15 +146,9 @@ fun AiSettingsScreen(onBackClick: () -> Unit) {
             }
             refresh()
         },
-        ttsModelOptions = geminiTtsOptions + aiByokTtsModelFallback.filter { fallback ->
-            geminiTtsOptions.none { it.id == fallback.id }
-        } + com.aryan.reader.shared.ReaderAiModelOption("fish", FISH_TTS_MODEL)
-            // Fish's free development tier: same model, no TTFA/DPA guarantees.
-            + com.aryan.reader.shared.ReaderAiModelOption(
-                "fish",
-                com.aryan.reader.shared.FISH_TTS_MODEL_FREE,
-                label = "Fish - ${com.aryan.reader.shared.FISH_TTS_MODEL_FREE} (free tier)",
-            ),
+        // API-listed Gemini TTS models only; Fish models come from the model
+        // picker's "Add TTS model" (Fish exposes voices, not base models).
+        ttsModelOptions = geminiTtsOptions,
         fishVoices = fishVoices,
         fishVoicesLoading = fishVoicesLoading,
         favoriteFishVoiceIds = favoriteFishVoices,
@@ -163,6 +160,9 @@ fun AiSettingsScreen(onBackClick: () -> Unit) {
         onFishLanguageSelectionChange = { selection ->
             fishLanguageFilter = selection
             saveCloudVoiceLanguage(context, selection)
+        },
+        loadModels = { provider: ReaderAiProvider, apiKey: String ->
+            fetchReaderAiModels(provider, apiKey)
         },
         modifier = Modifier.statusBarsPadding(),
     )

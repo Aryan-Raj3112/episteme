@@ -1220,6 +1220,7 @@ private fun SharedSettingsAction.iconForSettings(): ImageVector {
         SharedSettingsAction.TEST_SPEECH_BUBBLE_DETECTION -> Icons.Default.BugReport
         SharedSettingsAction.EXPORT_LOGS -> Icons.Default.Share
         SharedSettingsAction.FPS_OVERLAY -> Icons.Default.Tune
+        SharedSettingsAction.AGENT_ACCESS -> Icons.Default.Tune
         SharedSettingsAction.DEBUG_MARKETING_THEME -> Icons.Default.Palette
         SharedSettingsAction.HELP_FEEDBACK -> Icons.Default.Feedback
         SharedSettingsAction.SUPPORT -> Icons.Default.Favorite

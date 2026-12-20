@@ -5,6 +5,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.shared.PdfDisplayMode
 import com.aryan.reader.shared.SearchHighlightMode
+import com.aryan.reader.shared.reader.ReaderPageSpreadMode
+import com.aryan.reader.shared.reader.ReaderSettings
 import com.aryan.reader.shared.ui.sharedPdfThumbnailRowFor
 import com.aryan.reader.shared.ui.sharedPdfThumbnailRows
 import kotlin.test.Test
@@ -22,6 +24,20 @@ class PdfReaderSessionTest {
         assertEquals(5, state.pageCount)
         assertEquals(100f, state.progressPercent)
         assertTrue(state.canGoPrevious)
+    }
+
+    @Test
+    fun `spread aware progress uses the visible spread end`() {
+        val state = SharedPdfReaderState.initial(pageCount = 5, initialPageIndex = 2)
+        val twoPage = ReaderSettings(pageSpreadMode = ReaderPageSpreadMode.TWO_PAGE)
+
+        assertEquals(80f, state.progressPercent(twoPage), 0.001f)
+        assertEquals(60f, state.progressPercent, 0.001f)
+        assertEquals(
+            60f,
+            state.copy(displayMode = PdfDisplayMode.VERTICAL_SCROLL).progressPercent(twoPage),
+            0.001f,
+        )
     }
 
     @Test

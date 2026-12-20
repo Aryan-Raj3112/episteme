@@ -45,6 +45,7 @@ import com.aryan.reader.shared.SortOrder
 import com.aryan.reader.shared.search.SharedGlobalSearchBookResult
 import com.aryan.reader.shared.search.SharedGlobalSearchHit
 import com.aryan.reader.shared.ui.AppIcon
+import kotlin.math.roundToInt
 
 /**
  * Section-level composables for Library Beta.
@@ -154,7 +155,7 @@ internal fun UnifiedContinueReadingCard(item: RecentFileItem, onClick: () -> Uni
         title = item.cardTitle(),
         author = item.cardAuthor(),
         progressPercent = progress,
-        progressLabel = stringResource(R.string.progress_complete, progress.toInt()),
+        progressLabel = stringResource(R.string.progress_complete, progress.roundToInt()),
         sourceLabel = if (item.sourceFolderUri != null) "· Local folder" else null,
         coverTone = generatedBookCoverColor(item),
         cardLayoutDirection = appLayoutDirection,
@@ -323,6 +324,8 @@ internal fun UnifiedLibraryHome(
     /** Host-provided "clear filters" affordance for an empty, filtered view. */
     clearFiltersLabel: String? = null,
     onClearFilters: (() -> Unit)? = null,
+    winterThemeEnabled: Boolean = false,
+    winterReduceMotion: Boolean = false,
 ) {
     // Content search replaces the grid: one row per matching book, its matched
     // text, and an expand affordance for the rest of that book's matches.
@@ -401,6 +404,8 @@ internal fun UnifiedLibraryHome(
         },
         onEmptyAction = onClearFilters,
         sectionTitle = stringResource(R.string.unified_library_your_books),
+        winterThemeEnabled = winterThemeEnabled,
+        winterReduceMotion = winterReduceMotion,
         modifier = modifier,
     )
 }

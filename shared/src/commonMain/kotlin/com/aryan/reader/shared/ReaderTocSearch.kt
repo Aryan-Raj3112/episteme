@@ -38,6 +38,28 @@ fun <T> filterReaderTocEntries(
     }
 }
 
+/**
+ * Ancestor indices of [indices] plus the indices themselves: what a TOC tree has to expand for the
+ * given entries to become visible.
+ *
+ * Android benchmark (`PdfDrawer.onScrollToCurrent` walks indent levels upwards): Locate and
+ * "reveal the current chapter" expand the chain first, otherwise the target is still hidden under
+ * a collapsed parent and the scroll silently does nothing.
+ */
+fun <T> chainsForTocEntries(
+    entries: List<T>,
+    indices: Collection<Int>,
+    depthOf: (T) -> Int,
+): Set<Int> {
+    val expanded = mutableSetOf<Int>()
+    indices.forEach { index ->
+        if (index !in entries.indices) return@forEach
+        expanded += ancestorIndicesForTocEntry(entries, index, depthOf)
+        expanded += index
+    }
+    return expanded
+}
+
 private fun <T> ancestorIndicesForTocEntry(
     entries: List<T>,
     originalIndex: Int,

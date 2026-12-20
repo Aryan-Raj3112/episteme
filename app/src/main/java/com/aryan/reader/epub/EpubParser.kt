@@ -46,14 +46,13 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import com.aryan.reader.shared.reader.MobileEpubNcxNavigationNode
-import com.aryan.reader.shared.reader.flattenMobileEpubNcxNavigation
+import com.aryan.reader.shared.reader.MobileEpubParsedNavigation
+import com.aryan.reader.shared.reader.parseMobileEpubNavigation
 import com.aryan.reader.shared.reader.MobileEpubNcxChapterMetadata as NcxMetadata
-import com.aryan.reader.shared.reader.mobileEpubNcxChapterMetadata
 import com.aryan.reader.shared.reader.MobileEpubMetaElement
 import com.aryan.reader.shared.reader.resolveMobileEpubMetadata
 import com.aryan.reader.shared.reader.MobileEpubManifestItem as EpubManifestItem
 import com.aryan.reader.shared.reader.mobileEpubSpineItemIds
-import com.aryan.reader.shared.reader.resolveMobileEpubNcxManifestId
 import com.aryan.reader.shared.reader.resolveMobileEpubOpfPath
 import com.aryan.reader.shared.reader.MobileEpubSpineResourceKind
 import com.aryan.reader.shared.reader.mobileEpubSpineResourceKind
@@ -526,59 +525,29 @@ class EpubParser(private val context: Context) {
             ),
             metaElements = metaElements
         )
-        var pageTargets: List<EpubPageTarget> = emptyList()
-        val ncxMetadataMap = mutableMapOf<String, NcxMetadata>()
         val extractionRoot = File(extractionBasePath)
-        val tocFileItem = if (shouldUseToc) resolveTocFileItem(document.spine, manifestItems) else null
-        val tocDocumentNode = tocFileItem?.let { item ->
-            val ncxData = filesContentMap[item.absPath]?.data?.takeIf { it.isNotEmpty() }
-                ?: File(extractionRoot, item.absPath).takeIf { it.exists() }?.readBytes()
-            ncxData?.let { parseXMLFile(it) }
-        }
-        val ncxParentDir = tocFileItem?.let { File(it.absPath).parentFile ?: File("") }
-
-        if (shouldUseToc) {
-            Timber.d("shouldUseToc is true. Attempting to parse NCX.")
-            if (tocFileItem != null && ncxParentDir != null) {
-                if (tocDocumentNode != null) {
-                    Timber.d("Successfully parsed NCX file: ${tocFileItem.absPath}")
-                    val pageListElement = tocDocumentNode.selectFirstTag("pageList") as Element?
-                    pageTargets = parsePageList(pageListElement, ncxParentDir)
-
-                    val navMapElement = tocDocumentNode.selectFirstTag("navMap") as Element?
-                    if (navMapElement != null) {
-                        // Recursively parse navMap
-                        ncxMetadataMap.putAll(parseNavMapRecursive(navMapElement, ncxParentDir))
-                    } else {
-                        Timber.d("No <navMap> element found in NCX.")
-                    }
-                } else {
-                    Timber.w("NCX file item '${tocFileItem.absPath}' found in manifest but could not be parsed.")
-                }
-            } else {
-                Timber.d("No NCX file found in manifest. Skipping NCX-based PageList/NavMap.")
-            }
+        // One resolver for both platforms: the EPUB 3 navigation document wins when it is usable,
+        // NCX is the fallback, and the gate that decides lives in shared code.
+        val navigation = if (shouldUseToc) {
+            parseMobileEpubNavigation(
+                archiveText = { path ->
+                    (filesContentMap[path]?.data?.takeIf { it.isNotEmpty() }
+                        ?: File(extractionRoot, path).takeIf { it.exists() }?.readBytes())
+                        ?.toString(Charsets.UTF_8)
+                },
+                manifest = manifestItems.values.toList(),
+                spineTocId = document.spine.getAttributeValue("toc"),
+                archivePaths = filesContentMap.keys
+            )
         } else {
-            Timber.d("shouldUseToc is false. Skipping NCX parsing for PageList/NavMap.")
+            MobileEpubParsedNavigation()
         }
-
-        Timber.d("Parsing chapters based on OPF spine for rendering order. NCX titles/depth will be used if available.")
-
-        val tableOfContents = if (shouldUseToc) {
-            if (tocDocumentNode != null && ncxParentDir != null) {
-                val navMapElement = tocDocumentNode.selectFirstTag("navMap") as Element?
-
-                if (navMapElement != null) {
-                    parseTableOfContents(navMapElement, ncxParentDir)
-                } else {
-                    emptyList()
-                }
-            } else {
-                emptyList()
-            }
-        } else {
-            emptyList()
-        }
+        val ncxMetadataMap: Map<String, NcxMetadata> = navigation.chapterMetadata
+        val pageTargets: List<EpubPageTarget> = navigation.pageList
+        Timber.d(
+            "Navigation: tocEntries=${navigation.tableOfContents.size} " +
+                "pageTargets=${pageTargets.size} metadata=${ncxMetadataMap.size}"
+        )
 
         val chaptersFromSpine = if (parseContent) {
             parseUsingSpine(document.spine, manifestItems, filesContentMap, ncxMetadataMap, extractionRoot)
@@ -604,7 +573,7 @@ class EpubParser(private val context: Context) {
 
         val logicalBookContent = materializeTocSections(
             spineChapters = chaptersFromSpine,
-            tableOfContents = tableOfContents,
+            tableOfContents = navigation.tableOfContents,
             extractionRoot = extractionRoot
         )
 
@@ -784,20 +753,6 @@ class EpubParser(private val context: Context) {
                 )
             }.toList()
 
-    private fun parseTableOfContents(navMapElement: Element, ncxParentDir: File): List<EpubTocEntry> =
-        flattenMobileEpubNcxNavigation(parseNavigationNodes(navMapElement, ncxParentDir))
-
-    private fun resolveTocFileItem(
-        spine: Node,
-        manifestItems: Map<String, EpubManifestItem>
-    ): EpubManifestItem? {
-        val id = resolveMobileEpubNcxManifestId(
-            spineTocId = spine.getAttributeValue("toc"),
-            manifest = manifestItems.values.toList()
-        ) ?: return null
-        return manifestItems[id]
-    }
-
     @Throws(EpubParserException::class)
     private fun createEpubDocument(files: Map<String, EpubFile>): EpubDocument {
         val containerFile = files["META-INF/container.xml"]
@@ -855,17 +810,6 @@ class EpubParser(private val context: Context) {
                         ?.trim()?.takeIf(String::isNotEmpty)
                 )
             }.associateBy { it.id }
-    }
-
-    private fun parseNavMapRecursive(
-        element: Element,
-        ncxFileParentDir: File
-    ): Map<String, NcxMetadata> {
-        val result = mobileEpubNcxChapterMetadata(parseNavigationNodes(element, ncxFileParentDir))
-        result.forEach { (path, metadata) ->
-            Timber.d("NCX Map: '$path' -> '${metadata.title}' (Depth ${metadata.depth})")
-        }
-        return result
     }
 
     private fun generateId(): String {

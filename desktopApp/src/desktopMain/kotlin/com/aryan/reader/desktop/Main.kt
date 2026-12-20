@@ -2,6 +2,9 @@ package com.aryan.reader.desktop
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -29,6 +32,28 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
+import com.aryan.reader.desktop.agent.DesktopAgentAccess
+import com.aryan.reader.desktop.agent.DesktopAgentBookResolver
+import com.aryan.reader.desktop.agent.DesktopAgentJobHost
+import com.aryan.reader.desktop.agent.DesktopAgentJobs
+import com.aryan.reader.desktop.agent.DesktopAgentReaderHost
+import com.aryan.reader.desktop.agent.DesktopAgentSurface
+import com.aryan.reader.desktop.agent.applyAgentNavigation
+import com.aryan.reader.desktop.agent.desktopAgentReaderContext
+import com.aryan.reader.desktop.agent.DesktopAgentRuntime
+import com.aryan.reader.desktop.agent.applyToDesktopState
+import com.aryan.reader.desktop.agent.desktopAgentSnapshot
+import com.aryan.reader.shared.agent.AgentEventBus
+import com.aryan.reader.shared.agent.AgentEventType
+import com.aryan.reader.shared.agent.AgentFailure
+import com.aryan.reader.shared.agent.AgentJobCatalog
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import com.aryan.reader.shared.SharedLibrarySnapshot
 import com.aryan.reader.shared.AnnotationExportFormat
 import com.aryan.reader.shared.AnnotationExportFormatter
 import com.aryan.reader.shared.AppAction
@@ -44,7 +69,12 @@ import com.aryan.reader.shared.LibraryAction
 import com.aryan.reader.shared.ReaderAiByokSettings
 import com.aryan.reader.shared.ReaderAiFeature
 import com.aryan.reader.shared.ReaderAiResultState
+import com.aryan.reader.shared.hasSpendableBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresCreditBalance
+import com.aryan.reader.shared.readerAiFeatureRequiresPro
 import com.aryan.reader.shared.ReaderCloudTtsState
+import com.aryan.reader.shared.ReaderTabKind
+import com.aryan.reader.shared.readerTabKind
 import com.aryan.reader.shared.ReaderContextExtractor
 import com.aryan.reader.shared.RecapResult
 import com.aryan.reader.shared.ReaderExternalLookupAction
@@ -287,6 +317,8 @@ internal fun EpistemeDesktopApp(
             currentUser = initialDesktopAccountSession?.user,
             isProUser = initialDesktopAccountProfile?.isProUser == true,
             credits = initialDesktopAccountProfile?.credits ?: 0,
+            walletMicros = initialDesktopAccountProfile?.walletMicros ?: 0L,
+            walletMigrated = initialDesktopAccountProfile?.walletMigrated == true,
             isSyncEnabled = initialDesktopCloudSyncSettings.isSyncEnabled,
             isFolderSyncEnabled = initialDesktopCloudSyncSettings.isFolderSyncEnabled
         )
@@ -311,10 +343,19 @@ internal fun EpistemeDesktopApp(
     fun requestDesktopAccountRefreshAfterUsage(usage: DesktopPaidAiUsage = DesktopPaidAiUsage()) {
         if (!featurePolicy.aiAndCloud || desktopBuildProfile.byokAiAvailable) return
         scope.launch {
-            val nextCredits = desktopCreditsAfterPaidAiUsage(state.credits, usage.cost)
-            if (nextCredits != state.credits) {
+            // Migrated accounts spend the USD wallet; legacy accounts keep
+            // spending credits (Android benchmark parity).
+            val nextCredits = if (state.walletMigrated) state.credits else {
+                desktopCreditsAfterPaidAiUsage(state.credits, usage.cost)
+            }
+            val nextWalletMicros = if (state.walletMigrated) {
+                desktopWalletMicrosAfterPaidAiUsage(state.walletMicros, usage.cost)
+            } else {
+                state.walletMicros
+            }
+            if (nextCredits != state.credits || nextWalletMicros != state.walletMicros) {
                 state = libraryProjector.projectDesktopLibraryState(
-                    state = state.copy(credits = nextCredits),
+                    state = state.copy(credits = nextCredits, walletMicros = nextWalletMicros),
                     shelfRecords = shelfRecords,
                     shelfRefs = shelfRefs
                 )
@@ -339,7 +380,7 @@ internal fun EpistemeDesktopApp(
                 serverBackedCloudTts = !byokCloudTtsAvailable &&
                     desktopCreditCloudTtsControlsAvailable &&
                     state.currentUser != null &&
-                    state.credits > 0
+                    hasSpendableBalance(state.credits, state.walletMicros)
             )
         }
     }
@@ -358,6 +399,8 @@ internal fun EpistemeDesktopApp(
                 currentSignedIn = { state.currentUser != null },
                 currentIsProUser = { state.isProUser },
                 currentCredits = { state.credits },
+                currentWalletMicros = { state.walletMicros },
+                currentWalletMigrated = { state.walletMigrated },
                 onUsageReported = ::requestDesktopAccountRefreshAfterUsage
             )
         }
@@ -381,6 +424,7 @@ internal fun EpistemeDesktopApp(
         mutableStateOf(initialLibrarySnapshot.customFonts.filterNot { it.isDeleted }.sortedBy { it.displayName.lowercase() })
     }
     var readerWindows by remember { mutableStateOf<List<DesktopReaderWindowState>>(emptyList()) }
+    var focusedReaderWindowId by remember { mutableStateOf<String?>(null) }
     var reflowingPdfBookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val desktopEpubPaginationCache = remember { SharedEpubPaginationCache() }
     var epubPaginationCacheGeneration by remember { mutableStateOf(0) }
@@ -402,6 +446,8 @@ internal fun EpistemeDesktopApp(
     var showDesktopLanguageDialog by remember { mutableStateOf(false) }
     var showClearBookCacheDialog by remember { mutableStateOf(false) }
     var showDesktopDevToolsDialog by remember { mutableStateOf(false) }
+    // Debug-build only, off until switched on: exposes the loopback agent endpoint.
+    var desktopAgentAccessEnabled by remember { mutableStateOf(DesktopAgentAccess.isEnabled()) }
     var desktopFeatureNoticeState by remember { mutableStateOf<DesktopFeatureNoticeState?>(null) }
     var settingsQuery by remember { mutableStateOf("") }
     var settingsDestination by remember { mutableStateOf(SharedSettingsDestination.ROOT) }
@@ -484,6 +530,20 @@ internal fun EpistemeDesktopApp(
         }
     }
 
+    /**
+     * Books and shelves changing — an import, a sync, a tag — in one event with counts
+     * rather than the whole catalogue, so an agent knows to re-read without being flooded.
+     */
+    fun publishCatalogChanged(next: SharedReaderScreenState, records: List<ShelfRecord>) {
+        AgentEventBus.publish(
+            AgentEventType.CatalogChanged,
+            buildJsonObject {
+                put("books", next.rawLibraryBooks.size)
+                put("shelves", records.size)
+            }
+        )
+    }
+
     fun replaceLibrary(
         next: SharedReaderScreenState,
         records: List<ShelfRecord> = shelfRecords,
@@ -496,6 +556,7 @@ internal fun EpistemeDesktopApp(
         val projected = projectState(next, records, refs)
         state = projected
         persistSnapshot(projected, records, refs, fonts, persistDebounceMillis)
+        publishCatalogChanged(projected, records)
     }
 
     fun updateState(next: SharedReaderScreenState, persistDebounceMillis: Long = 0L) {
@@ -584,20 +645,111 @@ internal fun EpistemeDesktopApp(
         }
     }
 
+    /**
+     * The reader events an agent follows the UI with: a book opened, a page turned, a book
+     * closed, a search run, an annotation added. Every place the windows change goes through
+     * here, so an agent following the app cannot miss a step.
+     */
+    fun publishReaderWindowEvents(before: DesktopReaderWindowState?, after: DesktopReaderWindowState?) {
+        val beforeSession = (before?.content as? DesktopReaderWindowContent.Text)?.session
+        val afterSession = (after?.content as? DesktopReaderWindowContent.Text)?.session
+        if (after == null) {
+            if (before == null) return
+            AgentEventBus.publish(
+                AgentEventType.ReaderClosed,
+                buildJsonObject {
+                    put("readerId", before.id)
+                    put("bookId", before.bookId)
+                    put("title", before.title)
+                }
+            )
+            return
+        }
+        if (before == null || beforeSession == null && afterSession != null) {
+            if (after.content is DesktopReaderWindowContent.Opening) return
+            AgentEventBus.publish(
+                AgentEventType.ReaderOpened,
+                buildJsonObject {
+                    put("readerId", after.id)
+                    put("bookId", after.bookId)
+                    put("title", after.title)
+                    put("format", after.formatLabel)
+                    afterSession?.let { session ->
+                        put("pageIndex", session.reader.currentPageIndex)
+                        put("pageCount", session.reader.pages.size)
+                    }
+                }
+            )
+            return
+        }
+        if (beforeSession == null || afterSession == null) return
+        if (beforeSession.reader.currentPageIndex != afterSession.reader.currentPageIndex) {
+            AgentEventBus.publish(
+                AgentEventType.ReaderPageChanged,
+                buildJsonObject {
+                    put("readerId", after.id)
+                    put("bookId", after.bookId)
+                    put("pageIndex", afterSession.reader.currentPageIndex)
+                    put("pageNumber", afterSession.reader.currentPageIndex + 1)
+                    put("pageCount", afterSession.reader.pages.size)
+                    put("progressPercent", afterSession.reader.progress)
+                }
+            )
+        }
+        if (afterSession.searchQuery.isNotBlank() &&
+            (beforeSession.searchQuery != afterSession.searchQuery ||
+                beforeSession.searchResults.size != afterSession.searchResults.size)
+        ) {
+            AgentEventBus.publish(
+                AgentEventType.ReaderSearchFinished,
+                buildJsonObject {
+                    put("readerId", after.id)
+                    put("bookId", after.bookId)
+                    put("query", afterSession.searchQuery)
+                    put("matchCount", afterSession.searchResults.size)
+                }
+            )
+        }
+        if (beforeSession.bookmarks.size != afterSession.bookmarks.size) {
+            AgentEventBus.publish(
+                AgentEventType.BookmarkChanged,
+                buildJsonObject {
+                    put("readerId", after.id)
+                    put("bookId", after.bookId)
+                    put("count", afterSession.bookmarks.size)
+                }
+            )
+        }
+        if (beforeSession.highlights.size != afterSession.highlights.size) {
+            AgentEventBus.publish(
+                AgentEventType.HighlightChanged,
+                buildJsonObject {
+                    put("readerId", after.id)
+                    put("bookId", after.bookId)
+                    put("count", afterSession.highlights.size)
+                }
+            )
+        }
+    }
+
     fun updateReaderWindow(
         windowId: String,
         transform: (DesktopReaderWindowState) -> DesktopReaderWindowState
     ) {
+        val before = readerWindows.firstOrNull { it.id == windowId }
         readerWindows = readerWindows.map { window ->
             if (window.id == windowId) transform(window) else window
         }
+        publishReaderWindowEvents(before, readerWindows.firstOrNull { it.id == windowId })
     }
 
     fun updateTextReaderWindow(
         windowId: String,
         transform: (DesktopReaderWindowContent.Text) -> DesktopReaderWindowContent.Text
     ) {
+        val before = readerWindows.firstOrNull { it.id == windowId }
         readerWindows = readerWindows.replaceDesktopTextReaderContent(windowId, transform)
+        publishReaderWindowEvents(before, readerWindows.firstOrNull { it.id == windowId })
     }
 
     fun textReaderWindowContent(windowId: String): DesktopReaderWindowContent.Text? {
@@ -752,14 +904,14 @@ internal fun EpistemeDesktopApp(
         val session = desktopAuthRepository.restoreSavedSession()
         if (session == null) {
             if (state.isSyncEnabled) saveDesktopCloudSyncSettings(syncEnabled = false)
-            updateState(state.copy(currentUser = null, isProUser = false, credits = 0, isSyncEnabled = false))
+            updateState(state.copy(currentUser = null, isProUser = false, credits = 0, walletMicros = 0L, walletMigrated = false, isSyncEnabled = false))
             desktopAccountProfileRefreshCompleted = true
             return
         }
         val token = desktopAuthRepository.freshIdToken()
         if (token.isNullOrBlank()) {
             if (state.isSyncEnabled) saveDesktopCloudSyncSettings(syncEnabled = false)
-            updateState(state.copy(currentUser = null, isProUser = false, credits = 0, isSyncEnabled = false))
+            updateState(state.copy(currentUser = null, isProUser = false, credits = 0, walletMicros = 0L, walletMigrated = false, isSyncEnabled = false))
             desktopAccountProfileRefreshCompleted = true
             return
         }
@@ -777,6 +929,8 @@ internal fun EpistemeDesktopApp(
                         currentUser = session.user,
                         isProUser = profile.isProUser,
                         credits = profile.credits,
+                        walletMicros = profile.walletMicros,
+                        walletMigrated = profile.walletMigrated,
                         isSyncEnabled = nextSyncEnabled
                     )
                 )
@@ -807,7 +961,7 @@ internal fun EpistemeDesktopApp(
             runCatching {
                 desktopAuthRepository.signIn(::openExternalUrl)
             }.onSuccess { session ->
-                updateState(state.copy(currentUser = session.user, isProUser = false, credits = 0))
+                updateState(state.copy(currentUser = session.user, isProUser = false, credits = 0, walletMicros = 0L, walletMigrated = false))
                 accountStatusMessage = "Signed in. Checking account and credits..."
                 desktopAccountProfileRefreshCompleted = false
                 refreshDesktopAccountProfile()
@@ -1339,11 +1493,12 @@ internal fun EpistemeDesktopApp(
         markReaderBooksClosing(closingBookIds)
         closing.cancelReaderWork()
         readerWindows = readerWindows.withoutDesktopReaderWindow(windowId)
+        publishReaderWindowEvents(closing, null)
         logDesktopReaderClose(
             "close_window_removed windowId=${closing.id.logPreview(80)} bookId=${closing.bookId.logPreview(80)} " +
                 "remainingWindows=${readerWindows.size}"
         )
-        updateState(state.reduce(AppAction.BookTabClosed(closing.bookId)))
+        updateState(state.reduce(AppAction.BookTabClosed(closing.readerTabKind(state.rawLibraryBooks), closing.bookId)))
         if (shouldStopTts) {
             scope.launch { desktopTtsAdapter.stop() }
         }
@@ -1370,7 +1525,7 @@ internal fun EpistemeDesktopApp(
         if (closingBookIds.isNotEmpty()) {
             var nextState = state
             closingBookIds.forEach { bookId ->
-                nextState = nextState.reduce(AppAction.BookTabClosed(bookId))
+                nextState = nextState.reduce(AppAction.BookTabClosed(nextState.readerTabKindForBookId(bookId), bookId))
             }
             updateState(nextState)
         }
@@ -1395,7 +1550,9 @@ internal fun EpistemeDesktopApp(
         if (desktopFeatureNoticeState?.placement?.readerWindowId != null) {
             dismissDesktopFeatureNotice()
         }
-        updateState(state.reduce(AppAction.AllTabsClosed))
+        updateState(ReaderTabKind.entries.fold(state) { acc, kind ->
+            acc.reduce(AppAction.BookTabsClosed(kind))
+        })
         if (shouldStopTts) {
             scope.launch { desktopTtsAdapter.stop() }
         }
@@ -1574,7 +1731,7 @@ internal fun EpistemeDesktopApp(
             )
         } else if (state.currentUser == null) {
             desktopString("desktop_cloud_tts_sign_in_required_desc", "Sign in with Google to use cloud TTS.")
-        } else if (state.credits <= 0) {
+        } else if (!hasSpendableBalance(state.credits, state.walletMicros)) {
             desktopString(
                 "desktop_out_of_credits_android_purchase_desc",
                 "Out of credits. Pro and credits can only be purchased from the Android app."
@@ -1612,7 +1769,7 @@ internal fun EpistemeDesktopApp(
                 messageFallback = "Sign in with Google to use smart dictionary on desktop."
             )
         }
-        if (feature == ReaderAiFeature.DEFINE && !state.isProUser) {
+        if (readerAiFeatureRequiresPro(feature) && !state.isProUser) {
             return desktopProRequiredNotice(
                 messageKey = "desktop_pro_required_multi_word_dictionary_desc",
                 messageFallback = "Smart dictionary requires Pro. Pro can only be purchased from the Android app, then desktop will use the upgraded account after sign-in."
@@ -1624,22 +1781,24 @@ internal fun EpistemeDesktopApp(
                 messageFallback = "Sign in with Google to use summaries on desktop."
             )
         }
-        if (feature == ReaderAiFeature.SUMMARIZE && !state.isProUser && state.credits <= 0) {
-            return desktopOutOfCreditsNotice(
-                messageKey = "desktop_out_of_credits_summaries_desc",
-                messageFallback = "Using summaries needs credits on desktop. Pro and credits can only be purchased from the Android app."
-            )
-        }
         if (feature == ReaderAiFeature.RECAP && state.currentUser == null) {
             return desktopSignInRequiredNotice(
                 messageKey = "desktop_sign_in_required_recaps_desc",
                 messageFallback = "Sign in with Google to use recaps on desktop."
             )
         }
-        if (feature == ReaderAiFeature.RECAP && state.credits <= 0) {
+        if (readerAiFeatureRequiresCreditBalance(feature, state.isProUser, state.credits, state.walletMicros)) {
             return desktopOutOfCreditsNotice(
-                messageKey = "desktop_out_of_credits_recaps_desc",
-                messageFallback = "Using recaps needs credits on desktop. Pro and credits can only be purchased from the Android app."
+                messageKey = if (feature == ReaderAiFeature.RECAP) {
+                    "desktop_out_of_credits_recaps_desc"
+                } else {
+                    "desktop_out_of_credits_summaries_desc"
+                },
+                messageFallback = if (feature == ReaderAiFeature.RECAP) {
+                    "Using recaps needs credits on desktop. Pro and credits can only be purchased from the Android app."
+                } else {
+                    "Using summaries needs credits on desktop. Pro and credits can only be purchased from the Android app."
+                }
             )
         }
         return null
@@ -1665,7 +1824,7 @@ internal fun EpistemeDesktopApp(
                 messageFallback = "Sign in with Google to use cloud TTS."
             )
         }
-        if (state.credits <= 0) {
+        if (!hasSpendableBalance(state.credits, state.walletMicros)) {
             return desktopOutOfCreditsNotice(
                 messageKey = "desktop_out_of_credits_cloud_tts_desc",
                 messageFallback = "Using cloud TTS needs credits on desktop. Pro and credits can only be purchased from the Android app."
@@ -2348,7 +2507,7 @@ internal fun EpistemeDesktopApp(
         desktopAccountProfileRefreshCompleted = true
         stopReaderCloudTts()
         saveDesktopCloudSyncSettings(syncEnabled = false)
-        updateState(state.copy(currentUser = null, isProUser = false, credits = 0, isSyncEnabled = false))
+        updateState(state.copy(currentUser = null, isProUser = false, credits = 0, walletMicros = 0L, walletMigrated = false, isSyncEnabled = false))
         accountStatusMessage = "Signed out."
     }
 
@@ -2878,8 +3037,8 @@ internal fun EpistemeDesktopApp(
         }
     }
 
-    fun importFiles(files: List<ImportedBookFile>, onImported: (List<BookItem>) -> Unit = {}) {
-        if (files.isEmpty()) return
+    fun importFiles(files: List<ImportedBookFile>, onImported: (List<BookItem>) -> Unit = {}): Job? {
+        if (files.isEmpty()) return null
         updateState(
             state.withBanner(
                 desktopQuantityString(
@@ -2891,7 +3050,7 @@ internal fun EpistemeDesktopApp(
                 )
             )
         )
-        scope.launch {
+        return scope.launch {
             val preparedImport = withContext(Dispatchers.IO) {
                 desktopBookImporter.prepareImports(files)
             }
@@ -2907,7 +3066,7 @@ internal fun EpistemeDesktopApp(
         targetFolder: File? = null,
         showBanner: Boolean = true,
         metadataOnly: Boolean = false
-    ) {
+    ): Job? {
         val mode = if (metadataOnly) "metadata" else "full"
         logDesktopFolderSync(
             "ui.sync.request mode=$mode target=\"${targetFolder?.absolutePath?.folderSyncPreview() ?: "ALL"}\" " +
@@ -2916,12 +3075,12 @@ internal fun EpistemeDesktopApp(
         if (targetFolder == null && state.syncedFolders.isEmpty()) {
             logDesktopFolderSync("ui.sync.skipNoFolders mode=$mode")
             updateState(state.withBanner("No local folders are linked yet.", isError = true))
-            return
+            return null
         }
         if (targetFolder == null && state.syncedFolders.none { it.localSyncEnabled }) {
             logDesktopFolderSync("ui.sync.skipNoEnabledFolders mode=$mode")
             updateState(state.withBanner("No local folders have sync enabled.", isError = true))
-            return
+            return null
         }
 
         val snapshotState = state
@@ -2935,7 +3094,7 @@ internal fun EpistemeDesktopApp(
             updateState(state.withBanner(message))
         }
 
-        scope.launch {
+        return scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     DesktopLocalFolderSync.sync(
@@ -3336,7 +3495,7 @@ internal fun EpistemeDesktopApp(
     fun recordBookOpened(bookId: String) {
         val now = System.currentTimeMillis()
         val next = SharedLibraryEditor.markBookOpened(state, bookId, now)
-        val openedState = next.reduce(AppAction.BookTabOpened(bookId))
+        val openedState = next.reduce(AppAction.BookTabOpened(next.readerTabKindForBookId(bookId), bookId))
         updateState(openedState, persistDebounceMillis = DesktopLibraryOpenPersistDebounceMillis)
         openedState.rawLibraryBooks.firstOrNull { it.id == bookId }?.let { book ->
             syncBookSidecars(book, debounceMillis = DesktopLibraryOpenPersistDebounceMillis)
@@ -3514,6 +3673,10 @@ internal fun EpistemeDesktopApp(
                 )
                 recordBookOpened(result.book.id)
             }
+        }
+        val applied = readerWindows.firstOrNull { it.opening.requestId == result.opening.requestId }
+        if (applied != null && applied.content !is DesktopReaderWindowContent.Opening) {
+            publishReaderWindowEvents(before = null, after = applied)
         }
         logDesktopReaderOpenTrace {
             result.opening.openTracePrefix("desktop_apply_done") +
@@ -3814,9 +3977,13 @@ internal fun EpistemeDesktopApp(
     ) {
         if (document.formatLabel != "PDF") return
         val reflowBookId = desktopPdfReflowBookId(sourceBook.id)
+        // A file written by an older generator is rebuilt rather than opened: the heuristics that decide
+        // lines, paragraphs and headings changed under it, and the reader cannot tell it is stale.
         val existingReflowBook = state.rawLibraryBooks.firstOrNull { book ->
-            book.id == reflowBookId &&
-                book.path?.takeIf { it.isNotBlank() }?.let { File(it).isFile } == true
+            if (book.id != reflowBookId) return@firstOrNull false
+            val path = book.path?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
+            val file = File(path)
+            file.isFile && !DesktopPdfReflowGenerator.isStale(file)
         }
         if (existingReflowBook != null) {
             openReader(
@@ -3892,7 +4059,7 @@ internal fun EpistemeDesktopApp(
     fun closeReaderTab(book: BookItem) {
         readerWindows.firstOrNull { it.bookId == book.id }?.let { window ->
             closeReaderWindow(window.id)
-        } ?: updateState(state.reduce(AppAction.BookTabClosed(book.id)))
+        } ?: updateState(state.reduce(AppAction.BookTabClosed(state.readerTabKindForBookId(book.id), book.id)))
     }
 
     fun closeAllReaderTabs() {
@@ -4132,7 +4299,7 @@ internal fun EpistemeDesktopApp(
         }
     }
 
-    LaunchedEffect(aiByokSettings, state.currentUser, state.credits) {
+    LaunchedEffect(aiByokSettings, state.currentUser, state.credits, state.walletMicros) {
         readerWindows = readerWindows.replaceAllDesktopTextReaderContent { content ->
             content.copy(
                 extrasState = content.extrasState.copy(
@@ -4322,6 +4489,8 @@ internal fun EpistemeDesktopApp(
                                     SharedSettingsAction.SIGN_IN -> signInDesktopAccount()
                                     SharedSettingsAction.SIGN_OUT -> signOutDesktopAccount()
                                     SharedSettingsAction.HIDE_READER_AI -> Unit
+                                    // Agent access has its own switch in this dialog, not a settings row.
+                                    SharedSettingsAction.AGENT_ACCESS -> Unit
                                     SharedSettingsAction.CUSTOM_FONTS -> selectAppTab(SharedAppTab.CUSTOM_FONTS)
                                     SharedSettingsAction.HELP_FEEDBACK -> selectAppTab(SharedAppTab.FEEDBACK)
                                     SharedSettingsAction.SUPPORT -> selectAppTab(SharedAppTab.SUPPORT)
@@ -4346,6 +4515,9 @@ internal fun EpistemeDesktopApp(
                                     SharedSettingsAction.TEXT_READER_DEFAULTS,
                                     SharedSettingsAction.READER_TOOLBAR,
                                     SharedSettingsAction.TTS_REPLACEMENTS,
+                                    // Desktop has no startup-behaviour dialog yet; the row is shown
+                                    // because the shared model includes it by default.
+                                    SharedSettingsAction.STARTUP_BEHAVIOR,
                                     SharedSettingsAction.LOCAL_OVERRIDE_NOTE -> Unit
                                     SharedSettingsAction.LANGUAGE -> showDesktopLanguageDialog = true
                                     SharedSettingsAction.CLOUD_SYNC -> setDesktopCloudSyncEnabled(!state.isSyncEnabled)
@@ -4630,6 +4802,16 @@ internal fun EpistemeDesktopApp(
                     DisposableEffect(readerAwtWindow, readerWindowDefaults.minimumSize) {
                         readerAwtWindow.minimumSize = readerWindowDefaults.minimumSize
                         onDispose {}
+                    }
+                    DisposableEffect(readerAwtWindow, readerWindow.id) {
+                        // Which reader is in front is what "this reader" means to an agent.
+                        val listener = object : java.awt.event.WindowAdapter() {
+                            override fun windowGainedFocus(event: java.awt.event.WindowEvent?) {
+                                focusedReaderWindowId = readerWindow.id
+                            }
+                        }
+                        readerAwtWindow.addWindowFocusListener(listener)
+                        onDispose { readerAwtWindow.removeWindowFocusListener(listener) }
                     }
                     LaunchedEffect(readerWindow.focusRequestId) {
                         EventQueue.invokeLater {
@@ -5153,11 +5335,240 @@ internal fun EpistemeDesktopApp(
             )
         }
 
+        val agentSnapshotProvider by rememberUpdatedState(
+            newValue = {
+                desktopAgentSnapshot(
+                    state = state,
+                    shelfRecords = shelfRecords,
+                    shelfRefs = shelfRefs,
+                    customFonts = customFonts,
+                    languageTag = desktopLanguageTag,
+                )
+            }
+        )
+        val agentSnapshotApplier by rememberUpdatedState(
+            newValue = { next: SharedLibrarySnapshot ->
+                val merged = next.applyToDesktopState(state)
+                replaceLibrary(
+                    next = merged,
+                    records = next.shelfRecords,
+                    refs = next.shelfRefs,
+                    fonts = next.customFonts,
+                )
+                if (next.appLanguageTag != desktopLanguageTag) {
+                    desktopLanguageTag = next.appLanguageTag
+                    desktopLanguageSettingsStore.save(DesktopLanguageSettings(next.appLanguageTag))
+                }
+            }
+        )
+        val agentJobHost = remember {
+            object : DesktopAgentJobHost {
+                override fun canStart(kind: String): Boolean = when (kind) {
+                    AgentJobCatalog.Import -> true
+                    AgentJobCatalog.OpdsDownload -> featurePolicy.opdsCatalogs
+                    AgentJobCatalog.FolderSync -> state.syncedFolders.any { it.localSyncEnabled }
+                    AgentJobCatalog.CloudSync -> state.isSyncEnabled
+                    AgentJobCatalog.Tts -> effectiveAiSettings().isCloudTtsAvailable
+                    else -> false
+                }
+
+                override suspend fun import(args: JsonObject, onProgress: suspend (String) -> Unit) {
+                    val paths = (args["paths"] as? JsonArray)
+                        .orEmpty()
+                        .mapNotNull { it.jsonPrimitive.contentOrNull }
+                        .filter { it.isNotBlank() }
+                    if (paths.isEmpty()) {
+                        throw AgentFailure.invalidArgument("paths", "one or more file paths")
+                    }
+                    val files = withContext(Dispatchers.IO) {
+                        paths.map { path ->
+                            val file = File(path)
+                            if (!file.exists()) throw AgentFailure.notFound("file", path)
+                            if (file.isDirectory) {
+                                file.walkTopDown()
+                                    .filter { it.isFile && !it.name.startsWith(".") }
+                                    .map { it.toDesktopImportedBookFile(sourceFolder = file.absolutePath) }
+                                    .toList()
+                            } else {
+                                listOf(file.toDesktopImportedBookFile())
+                            }
+                        }.flatten()
+                    }
+                    if (files.isEmpty()) {
+                        throw AgentFailure.conflict("There are no book files in what was given.", field = "paths")
+                    }
+                    onProgress("Importing ${files.size} file(s)…")
+                    val job = importFiles(files)
+                    job?.let { pending -> pending.join() }
+                }
+
+                override suspend fun download(
+                    url: String,
+                    catalogId: String?,
+                    onProgress: suspend (Float?) -> Unit,
+                ) {
+                    val catalog = catalogId?.let { id ->
+                        opdsRepository.catalogById(id) ?: throw AgentFailure.notFound("catalog", id)
+                    }
+                    val entry = OpdsEntry(
+                        id = url,
+                        title = url.substringAfterLast('/').substringBefore('?').ifBlank { "OPDS download" },
+                        summary = null,
+                        coverUrl = null,
+                        acquisitions = listOf(OpdsAcquisition(url = url, mimeType = "application/octet-stream")),
+                        navigationUrl = null
+                    )
+                    val file = opdsRepository.downloadBook(
+                        entry = entry,
+                        acquisition = entry.acquisitions.first(),
+                        catalog = catalog,
+                        onProgress = { fraction -> scope.launch { onProgress(fraction) } }
+                    )
+                    val job = importFiles(listOf(file.toDesktopImportedBookFile()))
+                    job?.let { pending -> pending.join() }
+                }
+
+                override suspend fun syncFolders(metadataOnly: Boolean, onProgress: suspend (String) -> Unit) {
+                    onProgress(if (metadataOnly) "Refreshing metadata…" else "Scanning folders…")
+                    val job = syncLocalFolders(showBanner = false, metadataOnly = metadataOnly)
+                    job?.let { pending -> pending.join() }
+                }
+
+                override suspend fun syncCloud(onProgress: suspend (String) -> Unit) {
+                    onProgress("Syncing…")
+                    syncDesktopCloud(showBanner = false).join()
+                }
+
+                override suspend fun readAloud(
+                    readerId: String?,
+                    scope: String,
+                    onChunk: suspend (Int, Int) -> Unit,
+                ) {
+                    val window = readerWindows.firstOrNull { it.id == readerId }
+                        ?: readerWindows.firstOrNull { it.id == focusedReaderWindowId }
+                        ?: throw AgentFailure.conflict(
+                            "No reader is open; open the book first, then read it aloud.",
+                            field = "readerId",
+                        )
+                    val content = window.content as? DesktopReaderWindowContent.Text
+                        ?: throw AgentFailure.conflict("This reader is not a text book.", field = "readerId")
+                    val session = content.session
+                    val chapterScope = scope == "chapter"
+                    val chunks = if (chapterScope) {
+                        ReaderTtsPlanner.chunksForCurrentChapter(session)
+                    } else {
+                        ReaderTtsPlanner.chunksForCurrentPage(session)
+                    }
+                    if (chunks.isEmpty()) {
+                        throw AgentFailure.conflict("There is no text here to read aloud.", field = "scope")
+                    }
+                    startReaderCloudTts(
+                        windowId = window.id,
+                        readScope = if (chapterScope) ReaderTtsReadScope.CHAPTER else ReaderTtsReadScope.PAGE,
+                        chunks = chunks
+                    )
+                    onChunk(1, 1)
+                }
+            }
+        }
+        val agentSurface = remember {
+            DesktopAgentSurface(
+                contextProvider = { desktopAgentReaderContext(readerWindows, focusedReaderWindowId) },
+                jobs = DesktopAgentJobs(scope, agentJobHost),
+                openAction = { bookId, password, force ->
+                    val book = state.rawLibraryBooks.firstOrNull { it.id == bookId }
+                        ?: throw AgentFailure.notFound("book", bookId)
+                    openReader(book = book, password = password, force = force)
+                },
+                focusAction = { readerId ->
+                    val window = readerWindows.firstOrNull { it.id == readerId }
+                        ?: throw AgentFailure.notFound("reader", readerId)
+                    readerWindows = readerWindows.focusDesktopReaderWindow(window.bookId)
+                },
+                navigateAction = { readerId, request ->
+                    val window = readerWindows.firstOrNull { it.id == readerId }
+                        ?: throw AgentFailure.notFound("reader", readerId)
+                    val content = window.content as? DesktopReaderWindowContent.Text
+                        ?: throw AgentFailure.conflict(
+                            "This reader is not showing a text book (${window.readerCloseContentLabel()}).",
+                            field = "readerId",
+                        )
+                    val session = content.applyAgentNavigation(request, readerEngine)
+                    // The same path a person's gesture takes: the window shows the new page and
+                    // the library remembers it, so nothing an agent does is thrown away.
+                    if (session != content.session) {
+                        updateTextReaderWindow(window.id) { it.copy(session = session) }
+                        updateBookReadingState(
+                            bookId = window.bookId,
+                            pageIndex = session.reader.currentPageIndex,
+                            progress = session.reader.progress,
+                            session = session,
+                        )
+                    }
+                    desktopAgentReaderContext(readerWindows, focusedReaderWindowId)
+                        .records.firstOrNull { it.id == window.id }
+                },
+                closeAction = { readerIds ->
+                    readerIds.forEach { readerId ->
+                        if (readerWindows.any { it.id == readerId }) closeReaderWindow(readerId)
+                    }
+                },
+                openBookProvider = { bookId ->
+                    readerWindows.firstOrNull { it.bookId == bookId }
+                        ?.let { it.content as? DesktopReaderWindowContent.Text }
+                        ?.session?.reader?.book
+                },
+                pdfProvider = { bookId ->
+                    readerWindows.firstOrNull { it.bookId == bookId }
+                        ?.let { it.content as? DesktopReaderWindowContent.Pdf }
+                        ?.document
+                },
+                pdfSearcher = { book, query ->
+                    val path = book.path?.takeIf { it.isNotBlank() }
+                        ?: throw AgentFailure.unsupported("This book has no local file to search.", field = "book")
+                    val document = DesktopPdfium.load(File(path), password = null, loadEmbeddedAnnotations = false)
+                    try {
+                        DesktopPdfium.search(document, query)
+                    } finally {
+                        document.close()
+                    }
+                },
+            )
+        }
+        LaunchedEffect(Unit) {
+            DesktopAgentRuntime.install(
+                snapshot = { agentSnapshotProvider() },
+                apply = { next -> agentSnapshotApplier(next) },
+                appVersion = desktopAppVersionName(),
+                reader = DesktopAgentReaderHost(agentSurface),
+                books = DesktopAgentBookResolver(agentSurface),
+                jobs = DesktopAgentJobs(scope, agentJobHost),
+            )
+        }
+        DisposableEffect(Unit) {
+            onDispose { DesktopAgentRuntime.uninstall() }
+        }
+        LaunchedEffect(desktopAgentAccessEnabled) {
+            if (desktopAgentAccessEnabled) {
+                DesktopAgentRuntime.start()
+            } else {
+                DesktopAgentRuntime.stop()
+            }
+        }
+
         if (showDesktopDevToolsDialog) {
             DesktopDevToolsDialog(
                 onClearBookCache = {
                     showDesktopDevToolsDialog = false
                     showClearBookCacheDialog = true
+                },
+                agentAccessAvailable = DesktopAgentAccess.isAvailable(),
+                agentAccessEnabled = desktopAgentAccessEnabled,
+                agentEndpoint = if (DesktopAgentRuntime.isRunning) "http://127.0.0.1:47615" else null,
+                agentError = DesktopAgentRuntime.lastError,
+                onAgentAccessChange = { enabled ->
+                    desktopAgentAccessEnabled = enabled
+                    DesktopAgentAccess.setEnabled(enabled)
                 },
                 onDismiss = { showDesktopDevToolsDialog = false }
             )
@@ -5368,18 +5779,51 @@ private fun DesktopFeatureNoticeDialog(
 @Composable
 private fun DesktopDevToolsDialog(
     onClearBookCache: () -> Unit,
+    agentAccessAvailable: Boolean,
+    agentAccessEnabled: Boolean,
+    agentEndpoint: String?,
+    agentError: String? = null,
+    onAgentAccessChange: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(readerString("desktop_dev_tools", "Dev tools")) },
         text = {
-            Text(
-                readerString(
-                    "desktop_dev_tools_desc",
-                    "Maintenance actions for debugging desktop reader behavior."
+            Column {
+                Text(
+                    readerString(
+                        "desktop_dev_tools_desc",
+                        "Maintenance actions for debugging desktop reader behavior."
+                    )
                 )
-            )
+                if (agentAccessAvailable) {
+                    Spacer(Modifier.height(16.dp))
+                    Text(readerString("desktop_agent_access_title", "Agent access"))
+                    Text(
+                        readerString(
+                            "desktop_agent_access_desc",
+                            "Let local agents and scripts drive the app over a loopback endpoint. " +
+                                "This build is a debug build, and the switch stays off until you turn it on."
+                        )
+                    )
+                    TextButton(onClick = { onAgentAccessChange(!agentAccessEnabled) }) {
+                        Text(
+                            if (agentAccessEnabled) {
+                                readerString("desktop_agent_access_on", "Agent access: on")
+                            } else {
+                                readerString("desktop_agent_access_off", "Agent access: off")
+                            }
+                        )
+                    }
+                    agentEndpoint?.let { endpoint ->
+                        Text(readerString("desktop_agent_access_url", "Listening on %1\$s", endpoint))
+                    }
+                    if (agentAccessEnabled && agentEndpoint == null && agentError != null) {
+                        Text(agentError)
+                    }
+                }
+            }
         },
         confirmButton = {
             TextButton(onClick = onClearBookCache) {
@@ -5462,7 +5906,8 @@ private fun desktopFeatureNoticeForError(errorMessage: String?): DesktopFeatureN
             message.contains("SUMMARY_LIMIT", ignoreCase = true) ||
             (message.contains("free summar", ignoreCase = true) && message.contains("limit", ignoreCase = true)) ||
             message.contains("needs credits", ignoreCase = true) ||
-            message.contains("This action needs credits", ignoreCase = true) ->
+            message.contains("This action needs credits", ignoreCase = true) ||
+            message.contains("needs balance", ignoreCase = true) ->
             desktopOutOfCreditsNotice(
                 messageKey = "desktop_out_of_credits_generic_feature_desc",
                 messageFallback = "Using this feature needs credits on desktop. Pro and credits can only be purchased from the Android app."
@@ -5487,6 +5932,10 @@ private fun desktopFeatureNoticeForError(errorMessage: String?): DesktopFeatureN
         else -> null
     }
 }
+
+/** The tab set a book opens into; a book with no tab kind falls back to the default set. */
+private fun SharedReaderScreenState.readerTabKindForBookId(bookId: String): ReaderTabKind =
+    rawLibraryBooks.firstOrNull { it.id == bookId }?.readerTabKind() ?: ReaderTabKind.DEFAULT
 
 private fun ReaderImageReference.desktopImageBytes(): ByteArray {
     val trimmedSource = source.trim()

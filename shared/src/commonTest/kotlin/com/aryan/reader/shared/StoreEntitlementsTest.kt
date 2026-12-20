@@ -23,6 +23,30 @@ class StoreEntitlementsTest {
     }
 
     @Test
+    fun `pro entitlement union reads the legacy flag and active store sources`() {
+        assertTrue(isProEntitlementActive(isProFlag = true))
+        assertTrue(isProEntitlementActive(isProFlag = false, legacy = PRO_ENTITLEMENT_ACTIVE))
+        assertTrue(isProEntitlementActive(isProFlag = false, googlePlayLifetime = PRO_ENTITLEMENT_ACTIVE))
+        assertTrue(isProEntitlementActive(isProFlag = false, appStoreLifetime = PRO_ENTITLEMENT_ACTIVE))
+        assertFalse(isProEntitlementActive(isProFlag = false))
+        assertFalse(
+            isProEntitlementActive(
+                isProFlag = false,
+                legacy = "revoked",
+                googlePlayLifetime = "revoked",
+                appStoreLifetime = "revoked",
+            )
+        )
+        assertEquals(
+            setOf(ProEntitlementSource.APP_STORE_LIFETIME, ProEntitlementSource.GOOGLE_PLAY_LIFETIME),
+            proEntitlementSources(
+                googlePlayLifetime = PRO_ENTITLEMENT_ACTIVE,
+                appStoreLifetime = PRO_ENTITLEMENT_ACTIVE,
+            ),
+        )
+    }
+
+    @Test
     fun `removing apple source does not erase google or legacy pro`() {
         val afterAppleRevocation = StoreEntitlementSnapshot(
             activeProSources = setOf(ProEntitlementSource.GOOGLE_PLAY_LIFETIME),

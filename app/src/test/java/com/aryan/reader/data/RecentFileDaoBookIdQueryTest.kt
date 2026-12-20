@@ -82,6 +82,20 @@ class RecentFileDaoBookIdQueryTest {
         assertTrue(dao.getAllBookIds().all { it.startsWith("heavy-") })
     }
 
+    @Test
+    fun `book names pair each id with its display name without the blobs`() = runTest {
+        val heavy = "x".repeat(20_000)
+        dao.insertOrUpdateFile(
+            entity(bookId = "a", uri = "content://books/a", index = 0)
+                .copy(displayName = "notes.txt", bookmarks = heavy, highlights = heavy)
+        )
+        dao.insertOrUpdateFile(entity(bookId = "b", uri = "content://books/b", index = 1))
+
+        val names = dao.getAllBookNames().associate { it.bookId to it.displayName }
+
+        assertEquals(mapOf("a" to "notes.txt", "b" to "Book 1.epub"), names)
+    }
+
     private fun entity(bookId: String, uri: String, index: Int): RecentFileEntity =
         RecentFileEntity(
             bookId = bookId,

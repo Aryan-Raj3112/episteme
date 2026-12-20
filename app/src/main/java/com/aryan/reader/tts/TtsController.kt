@@ -219,7 +219,12 @@ class TtsController(context: Context) : Player.Listener {
         continueSession: Boolean = false,
         ttsMode: TtsPlaybackManager.TtsMode,
         playbackSource: String = "READER",
-        authToken: String? = null
+        authToken: String? = null,
+        // Session speed/pitch. Default keeps the reader's stored prefs, which is what every
+        // existing caller wants; a surface that carries its own (Listen, the shared cloud
+        // adapter) passes them explicitly, mirroring Android's START bundle keys.
+        speechRate: Float = loadTtsSpeechRate(context),
+        pitch: Float = loadTtsPitch(context),
     ) {
         if (chunks.isEmpty()) {
             Timber.w("TtsController: start called with empty chunks!")
@@ -255,8 +260,8 @@ class TtsController(context: Context) : Player.Listener {
             putString(KEY_TTS_MODE, effectiveTtsMode.name)
             putString(KEY_PLAYBACK_SOURCE, playbackSource)
             putString(KEY_AUTH_TOKEN, authToken)
-            putFloat("playback_speed", loadTtsSpeechRate(context))
-            putFloat("playback_pitch", loadTtsPitch(context))
+            putFloat("playback_speed", speechRate)
+            putFloat("playback_pitch", pitch)
         }
         val controller = mediaController
         if (controller == null) {

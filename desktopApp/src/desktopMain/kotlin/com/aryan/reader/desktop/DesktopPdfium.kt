@@ -9,10 +9,13 @@ import com.aryan.reader.shared.FileType
 import com.aryan.reader.shared.PdfTocEntry
 import com.aryan.reader.shared.opds.OpdsCatalog
 import com.aryan.reader.shared.opds.OpdsStreamReference
+import com.aryan.reader.shared.pdf.PDF_MAX_ZOOM_SCALE
 import com.aryan.reader.shared.pdf.PdfPageBounds
 import com.aryan.reader.shared.pdf.PdfPagePoint
 import com.aryan.reader.shared.pdf.PdfZoomSpec
 import com.aryan.reader.shared.pdf.PdfiumAnnotationSubtype
+import com.aryan.reader.shared.pdf.SharedPdfReflowImagePlan
+import com.aryan.reader.shared.pdf.sharedPdfReflowImagePlan
 import com.aryan.reader.shared.pdf.SharedPdfAnnotation
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationExportMapper
 import com.aryan.reader.shared.pdf.SharedPdfEmbeddedAnnotation
@@ -20,12 +23,17 @@ import com.aryan.reader.shared.pdf.SharedPdfEmbeddedAnnotationThreads
 import com.aryan.reader.shared.pdf.SharedPdfHighlightAnnotationExport
 import com.aryan.reader.shared.pdf.SharedPdfInkAnnotationExport
 import com.aryan.reader.shared.pdf.SharedPdfIndexedPage
+import com.aryan.reader.shared.pdf.SharedPdfReflowCharBox
+import com.aryan.reader.shared.pdf.SharedPdfReflowHtml
 import com.aryan.reader.shared.pdf.SharedPdfReflowImageElement
+import com.aryan.reader.shared.pdf.SharedPdfReflowLineSource
 import com.aryan.reader.shared.pdf.SharedPdfReflowPage
-import com.aryan.reader.shared.pdf.SharedPdfReflowPageElement
 import com.aryan.reader.shared.pdf.SharedPdfReflowTextElement
 import com.aryan.reader.shared.pdf.SharedPdfReflowTextLine
-import com.aryan.reader.shared.pdf.SharedPdfReflowTextSpan
+import com.aryan.reader.shared.pdf.buildReaderReflowTextLines
+import com.aryan.reader.shared.pdf.isReflowJunkCode
+import com.aryan.reader.shared.pdf.sharedPdfReflowElementOrder
+import com.aryan.reader.shared.pdf.sharedPdfReflowSpanCueResolver
 import com.aryan.reader.shared.pdf.SharedPdfRichPageLayout
 import com.aryan.reader.shared.pdf.SharedPdfSearchIndex
 import com.aryan.reader.shared.pdf.SharedPdfSearchResult
@@ -49,6 +57,10 @@ import com.sun.jna.Structure
 import com.sun.jna.ptr.PointerByReference
 import java.io.ByteArrayOutputStream
 import java.awt.image.BufferedImage
+import javax.imageio.ImageWriter
+import javax.imageio.ImageWriteParam
+import javax.imageio.IIOImage
+import java.awt.RenderingHints
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteOrder
@@ -73,7 +85,7 @@ data class DesktopPdfDocument(
     var embeddedAnnotations: List<SharedPdfEmbeddedAnnotation> by mutableStateOf(initialEmbeddedAnnotations)
         private set
 
-    private val textPageCache = LinkedHashMap<Int, DesktopPdfTextPageData>()
+    private val textPageCache = boundedTextPageCache()
     private val searchIndex = SharedPdfSearchIndex(pageCount)
 
     fun replaceEmbeddedAnnotations(annotations: List<SharedPdfEmbeddedAnnotation>) {
@@ -143,7 +155,7 @@ data class DesktopPdfMetadata(
 )
 
 internal val DesktopPdfZoomSpec = PdfZoomSpec(
-    max = 8.0f,
+    max = PDF_MAX_ZOOM_SCALE,
     maxRenderPixels = 64_000_000
 )
 
@@ -175,6 +187,19 @@ data class DesktopPdfTextPageData(
     val text: String = "",
     val chars: List<DesktopPdfTextChar> = emptyList()
 )
+
+/**
+ * Per-document text-page cache. Access-ordered and capped so a long PDF does not keep every page's
+ * character geometry for the whole session; the search index keeps its own text, so evicting here
+ * only costs a re-extract on the next selection or hit-test.
+ */
+internal const val DesktopPdfTextPageCacheMaxEntries = 64
+
+internal fun boundedTextPageCache(): MutableMap<Int, DesktopPdfTextPageData> =
+    object : LinkedHashMap<Int, DesktopPdfTextPageData>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, DesktopPdfTextPageData>?): Boolean =
+            size > DesktopPdfTextPageCacheMaxEntries
+    }
 
 internal class DesktopPdfPasswordException(fileName: String) : IllegalStateException(
     "A password is required or the supplied password is incorrect for $fileName."
@@ -605,7 +630,24 @@ object DesktopPdfium {
         }
         val nativeDocument = openDocuments[document.handleId]?.pointer
             ?: return SharedPdfReflowPage(pageNumber = pageIndex + 1, elements = emptyList())
-        return extractReflowPage(nativeDocument, pageIndex, pageIndex + 1)
+        return extractReflowPageData(nativeDocument, pageIndex, pageIndex + 1).page
+    }
+
+    /** One page of Text View HTML, with the same footnote pass Android and iOS run. */
+    @Synchronized
+    fun buildReflowPageHtml(
+        document: DesktopPdfDocument,
+        pageIndex: Int,
+        headerFooterStrings: Set<String>,
+        documentBaseSize: Float?
+    ): String {
+        if (document.formatLabel != "PDF") {
+            return SharedPdfReflowHtml.buildEmptyPageSection(pageIndex + 1)
+        }
+        val nativeDocument = openDocuments[document.handleId]?.pointer
+            ?: return SharedPdfReflowHtml.buildEmptyPageSection(pageIndex + 1)
+        val data = extractReflowPageData(nativeDocument, pageIndex, pageIndex + 1)
+        return SharedPdfReflowHtml.buildPageHtml(data.page, headerFooterStrings, documentBaseSize, data.lineSource)
     }
 
     @Synchronized
@@ -1191,30 +1233,45 @@ object DesktopPdfium {
         }.getOrDefault(DesktopPdfTextPageData())
     }
 
-    private fun extractReflowPage(document: Pointer, pageIndex: Int, pageNumber: Int): SharedPdfReflowPage {
+    private class DesktopReflowPageData(
+        val page: SharedPdfReflowPage,
+        /** Rebuilds the page's lines against the document body size so footnote cues resolve. */
+        val lineSource: SharedPdfReflowLineSource?
+    )
+
+    private fun extractReflowPageData(document: Pointer, pageIndex: Int, pageNumber: Int): DesktopReflowPageData {
         return runCatching {
             loadPage(document, pageIndex).usePointer { page ->
                 val imageElements = extractReflowImageElements(page)
                 val textPage = api.FPDFText_LoadPage(page)
-                    ?: return@usePointer SharedPdfReflowPage(
-                        pageNumber = pageNumber,
-                        elements = imageElements.sortedByDescending { it.yPos }
+                    ?: return@usePointer DesktopReflowPageData(
+                        SharedPdfReflowPage(
+                            pageNumber = pageNumber,
+                            elements = sharedPdfReflowElementOrder(imageElements)
+                        ),
+                        lineSource = null
                     )
                 try {
                     val charCount = api.FPDFText_CountChars(textPage)
                     if (charCount <= 0) {
-                        return@usePointer SharedPdfReflowPage(
-                            pageNumber = pageNumber,
-                            elements = imageElements.sortedByDescending { it.yPos }
+                        return@usePointer DesktopReflowPageData(
+                            SharedPdfReflowPage(
+                                pageNumber = pageNumber,
+                                elements = sharedPdfReflowElementOrder(imageElements)
+                            ),
+                            lineSource = null
                         )
                     }
 
                     val rawText = extractText(textPage, charCount)
                     val actualCount = minOf(charCount, rawText.length)
                     if (actualCount <= 0) {
-                        return@usePointer SharedPdfReflowPage(
-                            pageNumber = pageNumber,
-                            elements = imageElements.sortedByDescending { it.yPos }
+                        return@usePointer DesktopReflowPageData(
+                            SharedPdfReflowPage(
+                                pageNumber = pageNumber,
+                                elements = sharedPdfReflowElementOrder(imageElements)
+                            ),
+                            lineSource = null
                         )
                     }
 
@@ -1223,139 +1280,72 @@ object DesktopPdfium {
                     val flags = reflowFontFlags(textPage, actualCount)
                     val charBoxes = reflowCharBoxes(textPage, actualCount)
 
-                    val textLines = buildReflowTextLines(
+                    fun lines(bodySize: Float?): List<SharedPdfReflowTextElement> = buildReflowTextLines(
                         rawText = rawText,
                         actualCount = actualCount,
                         sizes = sizes,
                         weights = weights,
                         flags = flags,
-                        charBoxes = charBoxes
-                    )
-                    SharedPdfReflowPage(
+                        charBoxes = charBoxes,
+                        bodySize = bodySize
+                    ).map { line -> SharedPdfReflowTextElement(line) }
+
+                    val page = SharedPdfReflowPage(
                         pageNumber = pageNumber,
-                        elements = mergeReflowElements(textLines, imageElements)
+                        elements = sharedPdfReflowElementOrder(lines(bodySize = null) + imageElements)
                     )
+                    val lineSource = SharedPdfReflowLineSource { bodySize ->
+                        sharedPdfReflowElementOrder(lines(bodySize) + imageElements)
+                    }
+                    DesktopReflowPageData(page, lineSource)
                 } finally {
                     api.FPDFText_ClosePage(textPage)
                 }
             }
-        }.getOrDefault(SharedPdfReflowPage(pageNumber = pageNumber, elements = emptyList()))
+        }.getOrDefault(DesktopReflowPageData(SharedPdfReflowPage(pageNumber = pageNumber, elements = emptyList()), null))
     }
 
+    /**
+     * Text lines for one page, through the shared builder so desktop reads a PDF the way the phones do.
+     *
+     * Element 1 of [reflowCharBoxes] is pdfium's lower-left `bottom`, the same orientation the image tops
+     * use, so lines and images sort through [sharedPdfReflowElementOrder] rather than by a merge sweep.
+     */
     private fun buildReflowTextLines(
         rawText: String,
         actualCount: Int,
         sizes: FloatArray,
         weights: IntArray,
         flags: IntArray,
-        charBoxes: FloatArray
+        charBoxes: FloatArray,
+        bodySize: Float?
     ): List<SharedPdfReflowTextLine> {
-        val textLines = mutableListOf<SharedPdfReflowTextLine>()
-        val currentSpans = mutableListOf<SharedPdfReflowTextSpan>()
-        val currentSpanBuf = StringBuilder()
-        var curSize = -1f
-        var curBold = false
-        var curItalic = false
-        var lineBaseline = 0f
-
-        fun commitSpan() {
-            if (currentSpanBuf.isNotEmpty()) {
-                currentSpans.add(
-                    SharedPdfReflowTextSpan(
-                        text = currentSpanBuf.toString(),
-                        size = curSize,
-                        isBold = curBold,
-                        isItalic = curItalic
-                    )
-                )
-                currentSpanBuf.clear()
+        fun textAt(index: Int): String = rawText[index].toReflowText()
+        fun sizeAt(index: Int): Float = sizes.getOrElse(index) { 12f }.coerceAtLeast(0f)
+        fun topAt(index: Int): Float = SharedPdfReflowCharBox(charBoxes, index).top
+        fun leftAt(index: Int): Float = SharedPdfReflowCharBox(charBoxes, index).left
+        return buildReaderReflowTextLines(
+            count = actualCount,
+            textAt = ::textAt,
+            sizeAt = ::sizeAt,
+            boldAt = { index -> weights.getOrElse(index) { 0 } > 600 },
+            italicAt = { index -> (flags.getOrElse(index) { 0 } and FPDF_TEXT_FONT_FLAG_ITALIC) != 0 },
+            penXAt = ::leftAt,
+            glyphTopAt = ::topAt,
+            isWrapped = true,
+            glyphRightAt = { index -> SharedPdfReflowCharBox(charBoxes, index).right },
+            spanCueAt = bodySize?.let { size ->
+                sharedPdfReflowSpanCueResolver(actualCount, ::textAt, ::sizeAt, ::topAt, ::leftAt, size)
             }
-        }
-
-        fun commitLine() {
-            commitSpan()
-            if (currentSpans.isNotEmpty()) {
-                val text = currentSpans.joinToString("") { it.text }
-                if (text.isNotBlank()) {
-                    textLines += SharedPdfReflowTextLine(
-                        spans = currentSpans.toList(),
-                        yPos = lineBaseline,
-                        charCount = text.length
-                    )
-                }
-                currentSpans.clear()
-            }
-            lineBaseline = 0f
-        }
-
-        for (index in 0 until actualCount) {
-            val char = rawText[index]
-            if (char.code == 0) continue
-
-            if (char == '\r') {
-                commitLine()
-                continue
-            }
-            if (char == '\n') {
-                if (index > 0 && rawText[index - 1] == '\r') continue
-                commitLine()
-                continue
-            }
-
-            val charToProcess = when (char) {
-                '\u00A0' -> ' '
-                '\u00AD' -> '-'
-                '\t' -> ' '
-                else -> char
-            }
-            if (char.isDesktopPdfReflowJunk()) continue
-
-            val size = sizes.getOrElse(index) { 12f }.coerceAtLeast(0f)
-            val isBold = weights.getOrElse(index) { 0 } > 600
-            val isItalic = (flags.getOrElse(index) { 0 } and FPDF_TEXT_FONT_FLAG_ITALIC) != 0
-
-            if (currentSpanBuf.isEmpty() && currentSpans.isEmpty() && !charToProcess.isWhitespace()) {
-                lineBaseline = if (index * 4 + 1 < charBoxes.size) charBoxes[index * 4 + 1] else 0f
-            }
-
-            if (currentSpanBuf.isEmpty()) {
-                curSize = size
-                curBold = isBold
-                curItalic = isItalic
-                currentSpanBuf.append(charToProcess)
-            } else if (!charToProcess.isWhitespace() && (size != curSize || isBold != curBold || isItalic != curItalic)) {
-                commitSpan()
-                curSize = size
-                curBold = isBold
-                curItalic = isItalic
-                currentSpanBuf.append(charToProcess)
-            } else {
-                currentSpanBuf.append(charToProcess)
-            }
-        }
-        commitLine()
-        return textLines
+        )
     }
 
-    private fun mergeReflowElements(
-        textLines: List<SharedPdfReflowTextLine>,
-        imageElements: List<SharedPdfReflowImageElement>
-    ): List<SharedPdfReflowPageElement> {
-        val finalElements = mutableListOf<SharedPdfReflowPageElement>()
-        val sortedImages = imageElements.sortedByDescending { it.yPos }
-        var imageIndex = 0
-        for (line in textLines) {
-            while (imageIndex < sortedImages.size && sortedImages[imageIndex].yPos >= line.yPos) {
-                finalElements += sortedImages[imageIndex]
-                imageIndex += 1
-            }
-            finalElements += SharedPdfReflowTextElement(line)
-        }
-        while (imageIndex < sortedImages.size) {
-            finalElements += sortedImages[imageIndex]
-            imageIndex += 1
-        }
-        return finalElements
+    /** One character normalised for Text View; an empty string means the character is dropped. */
+    private fun Char.toReflowText(): String = when {
+        code == 0 || isReflowJunkCode(code) -> ""
+        this == '\r' || this == '\n' -> toString()
+        this == '\u00A0' || this == '\t' -> " "
+        else -> toString()
     }
 
     private fun reflowFontSizes(textPage: Pointer, count: Int): FloatArray {
@@ -1425,15 +1415,22 @@ object DesktopPdfium {
                 val height = runCatching { api.FPDFBitmap_GetHeight(bitmap) }.getOrDefault(0)
                 val stride = runCatching { api.FPDFBitmap_GetStride(bitmap) }.getOrDefault(0)
                 val buffer = runCatching { api.FPDFBitmap_GetBuffer(bitmap) }.getOrNull()
-                if (width > 0 && height > 0 && stride > 0 && buffer != null) {
-                    val image = buffer.toDesktopReflowImage(width, height, stride)
+                // The same policy Android uses: skip what is too small to be a figure, cap the stored width.
+                val plan = if (width > 0 && height > 0 && stride > 0 && buffer != null) {
+                    sharedPdfReflowImagePlan(width, height)
+                } else {
+                    null
+                }
+                if (plan != null && buffer != null) {
+                    val image = buffer.toDesktopReflowImage(width, height, stride).scaledForReflow(plan)
                     val output = ByteArrayOutputStream()
-                    if (ImageIO.write(image, "jpg", output)) {
+                    if (writeReflowJpeg(image, plan.quality, output)) {
                         images += SharedPdfReflowImageElement(
                             base64Data = Base64.getEncoder().encodeToString(output.toByteArray()),
-                            width = width,
-                            height = height,
-                            yPos = top[0],
+                            // The page reserves the raster's own size; only the stored bytes are scaled.
+                            width = plan.layoutWidth,
+                            height = plan.layoutHeight,
+                            orderY = top[0],
                             mimeType = "image/jpeg"
                         )
                     }
@@ -2110,6 +2107,45 @@ object DesktopPdfium {
         return image
     }
 
+    /** This image resized to the plan's size, smoothly; already right-sized costs nothing. */
+    private fun BufferedImage.scaledForReflow(plan: SharedPdfReflowImagePlan): BufferedImage {
+        if (width == plan.width && height == plan.height) return this
+        val scaled = BufferedImage(plan.width, plan.height, BufferedImage.TYPE_INT_RGB)
+        val graphics = scaled.createGraphics()
+        try {
+            graphics.setRenderingHint(
+                RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_BILINEAR
+            )
+            graphics.drawImage(this, 0, 0, plan.width, plan.height, null)
+        } finally {
+            graphics.dispose()
+        }
+        return scaled
+    }
+
+    /** JPEG at [quality]/100, falling back to write-without-quality where the encoder has no quality. */
+    private fun writeReflowJpeg(image: BufferedImage, quality: Int, output: ByteArrayOutputStream): Boolean {
+        val writer = ImageIO.getImageWritersByFormatName("jpeg").asSequence().firstOrNull()
+            ?: return ImageIO.write(image, "jpg", output)
+        val params = writer.defaultWriteParam
+        if (params.canWriteCompressed()) {
+            params.compressionMode = ImageWriteParam.MODE_EXPLICIT
+            params.compressionQuality = quality / 100f
+        }
+        ImageIO.createImageOutputStream(output).use { stream ->
+            writer.output = stream
+            return try {
+                writer.write(null, IIOImage(image, null, null), params)
+                true
+            } catch (_: Exception) {
+                false
+            } finally {
+                writer.dispose()
+            }
+        }
+    }
+
     private fun Pointer.toDesktopReflowImage(width: Int, height: Int, stride: Int): BufferedImage {
         val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
         val buffer = getByteBuffer(0, stride.toLong() * height.toLong()).order(ByteOrder.LITTLE_ENDIAN)
@@ -2144,17 +2180,6 @@ object DesktopPdfium {
         }
         image.setRGB(0, 0, width, height, pixels, 0, width)
         return image
-    }
-
-    private fun Char.isDesktopPdfReflowJunk(): Boolean {
-        val type = Character.getType(this)
-        return code == 0xFFFE ||
-            code == 0xFFFF ||
-            code == 0xFFFD ||
-            type == Character.PRIVATE_USE.toInt() ||
-            type == Character.SURROGATE.toInt() ||
-            type == Character.UNASSIGNED.toInt() ||
-            (type == Character.CONTROL.toInt() && code > 31)
     }
 
     private fun pdfiumLoadErrorMessage(errorCode: Int): String {

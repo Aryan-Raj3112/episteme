@@ -4,15 +4,28 @@ import com.aryan.reader.shared.DockLocation
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SharedPdfAnnotationDockPolicyTest {
     @Test
-    fun `full bar when sticky or not minimized`() {
-        assertTrue(isSharedPdfAnnotationDockFullBar(isSticky = true, isMinimized = true))
-        assertTrue(isSharedPdfAnnotationDockFullBar(isSticky = true, isMinimized = false))
-        assertTrue(isSharedPdfAnnotationDockFullBar(isSticky = false, isMinimized = false))
-        assertFalse(isSharedPdfAnnotationDockFullBar(isSticky = false, isMinimized = true))
+    fun `minimized collapses to the compact handle at every location`() {
+        // Edge-docked (sticky) and floating docks both collapse when
+        // minimized, so an edge dock stops eating the full-width band / wheel.
+        assertTrue(isSharedPdfAnnotationDockFullBar(isMinimized = false))
+        assertFalse(isSharedPdfAnnotationDockFullBar(isMinimized = true))
+    }
+
+    @Test
+    fun `dock hides only while a stroke is drawn in edit mode`() {
+        assertTrue(isSharedPdfAnnotationDockHiddenWhileDrawing(isEditMode = true, isStrokeInProgress = true))
+        assertFalse(isSharedPdfAnnotationDockHiddenWhileDrawing(isEditMode = true, isStrokeInProgress = false))
+        assertFalse(isSharedPdfAnnotationDockHiddenWhileDrawing(isEditMode = false, isStrokeInProgress = true))
+    }
+
+    @Test
+    fun `side rail is slimmer than the side wheel`() {
+        assertTrue(SharedPdfAnnotationSideRailWidth < SharedPdfSideWheelWidth)
     }
 
     @Test
@@ -174,6 +187,65 @@ class SharedPdfAnnotationDockPolicyTest {
             ),
         )
     }
+    @Test
+    fun `snap preview has hysteresis around the bottom threshold`() {
+        // 400x56 bar, 300px from the left: no side contact. At y = 660 the
+        // dock bottom is 284px from the bottom -> past the 250px enter
+        // threshold, so a fresh drag floats; but the active BOTTOM preview
+        // keeps its edge within the 50px leave margin (300px threshold).
+        assertNull(
+            resolveSharedPdfDockSnapLocation(
+                dockOffsetX = 300f, dockOffsetY = 660f,
+                boxWidthPx = 1000f, boxHeightPx = 1000f,
+                dockWidthPx = 400f, dockHeightPx = 56f,
+            ),
+        )
+        assertEquals(
+            DockLocation.BOTTOM,
+            resolveSharedPdfDockSnapLocation(
+                dockOffsetX = 300f, dockOffsetY = 660f,
+                boxWidthPx = 1000f, boxHeightPx = 1000f,
+                dockWidthPx = 400f, dockHeightPx = 56f,
+                currentPreview = DockLocation.BOTTOM,
+                leaveMarginPx = 50f,
+            ),
+        )
+        // Pulled past the leave margin (dock bottom 324px from the bottom)
+        // the preview lets go instead of sticking.
+        assertNull(
+            resolveSharedPdfDockSnapLocation(
+                dockOffsetX = 300f, dockOffsetY = 620f,
+                boxWidthPx = 1000f, boxHeightPx = 1000f,
+                dockWidthPx = 400f, dockHeightPx = 56f,
+                currentPreview = DockLocation.BOTTOM,
+                leaveMarginPx = 50f,
+            ),
+        )
+    }
+
+    @Test
+    fun `compact floating dock snapping on both sides picks the nearer edge`() {
+        // 240x80 compact palette at x = 100 on a 400px box touches both sides
+        // with equal 80px contact: its centre (220) is closer to the right
+        // edge, so RIGHT wins instead of always LEFT from list order.
+        assertEquals(
+            DockLocation.RIGHT,
+            resolveSharedPdfDockSnapLocation(
+                dockOffsetX = 100f, dockOffsetY = 400f,
+                boxWidthPx = 400f, boxHeightPx = 1000f,
+                dockWidthPx = 240f, dockHeightPx = 80f,
+            ),
+        )
+        assertEquals(
+            DockLocation.LEFT,
+            resolveSharedPdfDockSnapLocation(
+                dockOffsetX = 60f, dockOffsetY = 400f,
+                boxWidthPx = 400f, boxHeightPx = 1000f,
+                dockWidthPx = 240f, dockHeightPx = 80f,
+            ),
+        )
+    }
+
     @Test
     fun `popup max height matches android modal sizing`() {
         // Android ToolSettingsPopup call: fraction 0.8, margin 64, min 240.

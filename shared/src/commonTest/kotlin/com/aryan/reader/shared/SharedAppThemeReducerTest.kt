@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -26,6 +27,19 @@ class SharedAppThemeReducerTest {
         assertEquals(0.65f, state.appTextDimFactorDark)
         assertEquals(seedColor, state.appSeedColor)
         assertEquals(AppFontPreference.Monospace, state.appFontPreference)
+    }
+
+    @Test
+    fun `winter theme toggle updates shared appearance and defaults on`() {
+        assertTrue(SharedReaderScreenState().appWinterThemeEnabled)
+        assertTrue(AppAppearanceState().winterThemeEnabled)
+
+        val disabled = SharedReaderScreenState().reduce(AppAction.AppWinterThemeChanged(false))
+        assertFalse(disabled.appWinterThemeEnabled)
+        assertFalse(disabled.reduce(AppAction.AppThemeChanged(AppThemeMode.DARK)).appWinterThemeEnabled)
+
+        val reenabled = disabled.reduce(AppAction.AppWinterThemeChanged(true))
+        assertTrue(reenabled.appWinterThemeEnabled)
     }
 
     @Test

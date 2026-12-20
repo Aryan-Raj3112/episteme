@@ -93,13 +93,24 @@ fun initialPdfPageCamera(
     lockedState.first to Offset(lockedState.second, lockedState.third)
 } else 1f to Offset.Zero
 
+/**
+ * Camera reset when bubble-zoom detection tears down.
+ *
+ * Only the **on -> off transition** of bubble zoom may reset: while bubble zoom is
+ * inactive the detector still re-runs whenever the page re-renders (runtime
+ * permissions, the base bitmap fitting, the low-res -> high-res tile swap). Those
+ * runs are cleanup-only and must leave the reader's pinch/double-tap zoom alone —
+ * resetting on them silently dragged the camera back to 100% mid-gesture.
+ */
 fun shouldResetPdfZoomAfterBubbleZoomCleanup(
     isBubbleZoomModeActive: Boolean,
+    wasBubbleZoomModeActive: Boolean,
     scale: Float,
     isVerticalScroll: Boolean,
     isZoomEnabled: Boolean,
     isScrollLocked: Boolean,
-): Boolean = !isBubbleZoomModeActive && scale > 1f && !isVerticalScroll && isZoomEnabled && !isScrollLocked
+): Boolean = wasBubbleZoomModeActive && !isBubbleZoomModeActive &&
+    scale > 1f && !isVerticalScroll && isZoomEnabled && !isScrollLocked
 
 fun shouldRenderPdfHighResTiles(
     effectiveScale: Float,

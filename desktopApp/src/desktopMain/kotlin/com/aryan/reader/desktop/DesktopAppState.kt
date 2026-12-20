@@ -9,6 +9,7 @@ import com.aryan.reader.shared.SharedReaderScreenState
 import com.aryan.reader.shared.ShelfRecord
 import com.aryan.reader.shared.toLibraryFeatureState
 import com.aryan.reader.shared.withLibraryFeatureState
+import com.aryan.reader.shared.reader.DefaultPdfReaderSettings
 import com.aryan.reader.shared.reader.ReaderSettings
 import com.aryan.reader.shared.reader.SharedEpubBook
 import com.aryan.reader.shared.reader.SharedEpubChapter
@@ -39,7 +40,7 @@ internal fun SharedLibrarySnapshot.withDesktopDefaults(): SharedLibrarySnapshot 
     } else {
         readerDefaultSettings
     }
-    val migratedPdfDefaults = if (shouldMigrateReaderDefaults && pdfReaderDefaultSettings == ReaderSettings(themeId = "no_theme")) {
+    val migratedPdfDefaults = if (shouldMigrateReaderDefaults && pdfReaderDefaultSettings == DefaultPdfReaderSettings) {
         DesktopDefaultPdfReaderSettings
     } else {
         pdfReaderDefaultSettings
@@ -50,7 +51,7 @@ internal fun SharedLibrarySnapshot.withDesktopDefaults(): SharedLibrarySnapshot 
                 book.usesDesktopReaderSettingsEngine(DesktopReaderSettingsEngine.TEXT) &&
                     book.readerSettings == ReaderSettings() -> book.copy(readerSettings = migratedTextDefaults)
                 book.usesDesktopReaderSettingsEngine(DesktopReaderSettingsEngine.PDF) &&
-                    book.readerSettings == ReaderSettings(themeId = "no_theme") -> book.copy(readerSettings = migratedPdfDefaults)
+                    book.readerSettings == DefaultPdfReaderSettings -> book.copy(readerSettings = migratedPdfDefaults)
                 else -> book
             }
         }

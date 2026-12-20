@@ -79,6 +79,7 @@ class PdfZoomLockStateTest {
         assertFalse(
             shouldResetPdfZoomAfterBubbleZoomCleanup(
                 isBubbleZoomModeActive = false,
+                wasBubbleZoomModeActive = true,
                 scale = 1.8f,
                 isVerticalScroll = false,
                 isZoomEnabled = true,
@@ -88,6 +89,7 @@ class PdfZoomLockStateTest {
         assertTrue(
             shouldResetPdfZoomAfterBubbleZoomCleanup(
                 isBubbleZoomModeActive = false,
+                wasBubbleZoomModeActive = true,
                 scale = 1.8f,
                 isVerticalScroll = false,
                 isZoomEnabled = true,

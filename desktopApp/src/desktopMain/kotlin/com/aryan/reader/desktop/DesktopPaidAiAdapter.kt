@@ -3,7 +3,9 @@ package com.aryan.reader.desktop
 import com.aryan.reader.shared.AiAdapter
 import com.aryan.reader.shared.AiDefinitionResult
 import com.aryan.reader.shared.RecapResult
+import com.aryan.reader.shared.ReaderAiFeature
 import com.aryan.reader.shared.SummarizationResult
+import com.aryan.reader.shared.readerAiFeatureRequiresCreditBalance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -26,6 +28,8 @@ internal class DesktopPaidAiAdapter(
     private val currentSignedIn: () -> Boolean,
     private val currentIsProUser: () -> Boolean,
     private val currentCredits: () -> Int,
+    private val currentWalletMicros: () -> Long = { 0L },
+    private val currentWalletMigrated: () -> Boolean = { false },
     private val onUsageReported: (DesktopPaidAiUsage) -> Unit = {}
 ) : AiAdapter {
     override val isAvailable: Boolean
@@ -79,7 +83,7 @@ internal class DesktopPaidAiAdapter(
     override suspend fun summarize(text: String): SummarizationResult {
         val trimmed = text.trim()
         if (trimmed.isBlank()) return SummarizationResult(error = "There is no text to summarize.")
-        val gate = paidGenerationGate(freeProSummaryAllowed = true)
+        val gate = paidGenerationGate(ReaderAiFeature.SUMMARIZE)
         if (gate != null) return SummarizationResult(error = gate)
         val result = callWorker(
             path = "/summarize",
@@ -105,7 +109,7 @@ internal class DesktopPaidAiAdapter(
     ): SummarizationResult {
         val trimmed = text.trim()
         if (trimmed.isBlank()) return SummarizationResult(error = "There is no text to summarize.")
-        val gate = paidGenerationGate(freeProSummaryAllowed = true)
+        val gate = paidGenerationGate(ReaderAiFeature.SUMMARIZE)
         if (gate != null) return SummarizationResult(error = gate)
         val result = callWorker(
             path = "/summarize",
@@ -133,7 +137,7 @@ internal class DesktopPaidAiAdapter(
     suspend fun recapWithContext(pastSummaries: List<String>, currentText: String): RecapResult {
         val trimmed = currentText.trim()
         if (trimmed.isBlank()) return RecapResult(error = "There is no reading context for a recap.")
-        val gate = paidGenerationGate(freeProSummaryAllowed = false)
+        val gate = paidGenerationGate(ReaderAiFeature.RECAP)
         if (gate != null) return RecapResult(error = gate)
         val result = callWorker(
             path = "/recap",
@@ -159,13 +163,25 @@ internal class DesktopPaidAiAdapter(
         )
     }
 
-    private fun paidGenerationGate(freeProSummaryAllowed: Boolean): String? {
+    private fun paidGenerationGate(feature: ReaderAiFeature): String? {
         if (!config.isAiWorkerConfigured) return "Desktop AI is not configured."
         if (!networkAccess()) return "AI features are unavailable in this desktop build."
         if (hideReaderAiFeatures()) return "Reader AI features are hidden."
         if (!currentSignedIn()) return "Sign in with Google to use this AI feature."
-        if (!(freeProSummaryAllowed && currentIsProUser()) && currentCredits() <= 0) {
-            return "This action needs credits. Pro and credits can only be purchased from the Android app."
+        // Pro gets free summaries (10/day enforced by the worker) even with
+        // an empty wallet; recaps need the wallet or legacy credits.
+        if (readerAiFeatureRequiresCreditBalance(
+                feature = feature,
+                isProUser = currentIsProUser(),
+                credits = currentCredits(),
+                walletMicros = currentWalletMicros(),
+            )
+        ) {
+            return if (currentWalletMigrated()) {
+                "This action needs balance. Top up your wallet to continue."
+            } else {
+                "This action needs credits. Pro and credits can only be purchased from the Android app."
+            }
         }
         return null
     }
@@ -241,6 +257,13 @@ internal fun desktopCreditsAfterPaidAiUsage(currentCredits: Int, cost: Double?):
         ?.let { ceil(it).toInt() }
         ?: return currentCredits
     return (currentCredits - deducted).coerceAtLeast(0)
+}
+
+/** Mirrors [desktopCreditsAfterPaidAiUsage] for USD wallet micro-dollars. */
+internal fun desktopWalletMicrosAfterPaidAiUsage(currentWalletMicros: Long, cost: Double?): Long {
+    val usable = cost?.takeIf { it.isFinite() && it > 0.0 } ?: return currentWalletMicros
+    val deducted = (usable * 1_000_000.0).toLong()
+    return (currentWalletMicros - deducted).coerceAtLeast(0L)
 }
 
 private data class DesktopPaidAiResponse(

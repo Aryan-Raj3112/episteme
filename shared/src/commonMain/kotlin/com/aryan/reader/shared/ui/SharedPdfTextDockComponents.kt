@@ -23,8 +23,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 
 @Composable
 fun SharedPdfTextDockFontItem(
@@ -63,8 +61,15 @@ fun SharedPdfTextDockPopupOffset(
     focusable: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    Popup(alignment = alignment, offset = offset, onDismissRequest = onDismissRequest,
-        properties = PopupProperties(focusable = focusable, dismissOnBackPress = true, dismissOnClickOutside = true)) { content() }
+    SharedTapDismissPopup(
+        onDismissRequest = onDismissRequest,
+        popupPositionProvider = remember(alignment, offset) {
+            sharedAlignmentPopupPositionProvider(alignment, offset)
+        },
+        focusable = focusable,
+    ) {
+        content()
+    }
 }
 
 @Composable

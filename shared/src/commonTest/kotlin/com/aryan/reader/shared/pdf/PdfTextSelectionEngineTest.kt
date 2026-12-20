@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class PdfTextSelectionEngineTest {
 
@@ -49,6 +50,96 @@ class PdfTextSelectionEngineTest {
                 pageCharCount = text.length,
                 initialCharIndex = 8,
                 charAt = { text[it] }
+            )
+        )
+    }
+
+    @Test
+    fun `text window word boundaries resolve an interior word in one fetch`() = runTest {
+        val text = "Start A1b2 end"
+        var fetches = 0
+
+        val range = PdfTextSelectionEngine.wordBoundariesFromTextWindows(
+            pageCharCount = text.length,
+            initialCharIndex = 8,
+            windowSize = 8,
+            fetchText = { start, count ->
+                fetches++
+                text.substring(start, start + count)
+            }
+        )
+
+        assertEquals(PdfTextSelectionRange(6, 10), range)
+        assertEquals(1, fetches)
+    }
+
+    @Test
+    fun `text window word boundaries expand a word crossing the window edge`() = runTest {
+        val text = "abcdefghijklmnopqrstuvwxyz"
+        val fetched = mutableListOf<Pair<Int, Int>>()
+
+        val range = PdfTextSelectionEngine.wordBoundariesFromTextWindows(
+            pageCharCount = text.length,
+            initialCharIndex = 10,
+            windowSize = 8,
+            fetchText = { start, count ->
+                fetched.add(start to count)
+                text.substring(start, start + count)
+            }
+        )
+
+        // The touched index starts near the right edge of the first window, which
+        // is filled by a single long word, so the window must widen until the
+        // page end pins the real boundary.
+        assertEquals(PdfTextSelectionRange(0, text.length), range)
+        assertTrue(fetched.size > 1)
+    }
+
+    @Test
+    fun `text window word boundaries stop at punctuation inside a window`() = runTest {
+        val text = "can't stop"
+        val ranges = listOf(2, 4).map { index ->
+            PdfTextSelectionEngine.wordBoundariesFromTextWindows(
+                pageCharCount = text.length,
+                initialCharIndex = index,
+                windowSize = 4,
+                fetchText = { start, count -> text.substring(start, start + count) }
+            )
+        }
+
+        assertEquals(listOf(PdfTextSelectionRange(0, 3), PdfTextSelectionRange(4, 5)), ranges)
+    }
+
+    @Test
+    fun `text window word boundaries return null when slices fail or char is not selectable`() = runTest {
+        val text = "word."
+
+        assertNull(
+            PdfTextSelectionEngine.wordBoundariesFromTextWindows(
+                pageCharCount = text.length,
+                initialCharIndex = 1,
+                fetchText = { _, _ -> null }
+            )
+        )
+        assertNull(
+            PdfTextSelectionEngine.wordBoundariesFromTextWindows(
+                pageCharCount = text.length,
+                initialCharIndex = 1,
+                fetchText = { start, count -> text.substring(start, start + count - 1) }
+            )
+        )
+        assertNull(
+            PdfTextSelectionEngine.wordBoundariesFromTextWindows(
+                pageCharCount = text.length,
+                initialCharIndex = 4,
+                fetchText = { start, count -> text.substring(start, start + count) }
+            )
+        )
+        assertNull(
+            PdfTextSelectionEngine.wordBoundariesFromTextWindows(
+                pageCharCount = text.length,
+                initialCharIndex = -1,
+                fetchText = { start, count -> text.substring(start, start + count) }
             )
         )
     }

@@ -1,6 +1,7 @@
 package com.aryan.reader.shared.ui
 
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -68,4 +69,22 @@ fun SharedAndroidHomeWidthClass.bookGridColumns(availableWidth: Dp): Int {
     return ((availableWidth + SharedMobileBookGridSpacing) / (minCell + SharedMobileBookGridSpacing))
         .toInt()
         .coerceAtLeast(3)
+}
+
+/**
+ * Resolves how many columns a [GridCells] configuration lays out in [availableWidth]. Used
+ * where a per-row visual needs the row index without asking the lazy grid itself, so it
+ * delegates to Compose's own cross-axis math and stays correct for Fixed, Adaptive and
+ * FixedSize cells alike.
+ */
+fun Density.sharedGridColumnCount(
+    cells: GridCells,
+    availableWidth: Dp,
+    spacing: Dp = SharedMobileBookGridSpacing,
+): Int {
+    val availablePx = availableWidth.roundToPx()
+    if (availablePx <= 0) return 1
+    return with(cells) {
+        this@sharedGridColumnCount.calculateCrossAxisCellSizes(availablePx, spacing.roundToPx())
+    }.size.coerceAtLeast(1)
 }

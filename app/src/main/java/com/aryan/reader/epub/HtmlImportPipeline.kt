@@ -32,7 +32,7 @@ private val blockTagsWithAlign = listOf(
  */
 internal fun buildHtmlImportSafelist(): Safelist {
     val safelist = Safelist.relaxed()
-        .addTags("article", "aside", "details", "div", "figcaption", "figure", "footer", "header", "main", "section", "summary")
+        .addTags("article", "aside", "details", "div", "figcaption", "figure", "footer", "header", "hr", "main", "section", "summary")
         .addAttributes(":all", "class", "dir", "id", "lang", "title")
         .addAttributes("a", "name", "target")
         // Chapters are parsed against [HTML_IMPORT_BASE_URI], so book-relative link targets

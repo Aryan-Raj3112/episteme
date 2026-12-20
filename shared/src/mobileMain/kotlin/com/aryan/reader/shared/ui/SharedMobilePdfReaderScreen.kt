@@ -177,6 +177,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import com.aryan.reader.shared.chainsForTocEntries
+import com.aryan.reader.shared.filterReaderTocEntries
 import com.aryan.reader.shared.LocalEInkDisplay
 import com.aryan.reader.shared.readerShadowColor
 import com.aryan.reader.shared.SearchResult
@@ -251,12 +253,19 @@ import com.aryan.reader.shared.pdf.animatesPagination
 import com.aryan.reader.shared.pdf.PdfZoomCamera
 import com.aryan.reader.shared.pdf.PdfZoomPoint
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationDefaults
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationDockCompactSize
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationDockHeight
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockHeight
+import com.aryan.reader.shared.pdf.SharedPdfFloatingDockWidth
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationHighlighterTools
 import com.aryan.reader.shared.pdf.SharedPdfAnnotationPenTools
+import com.aryan.reader.shared.pdf.SharedPdfDockSnapLeaveMargin
+import com.aryan.reader.shared.pdf.SharedPdfAnnotationSideRailWidth
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelWidth
 import com.aryan.reader.shared.pdf.SharedPdfSideWheelHeight
 import com.aryan.reader.shared.pdf.isPdfTextDockSideDocked
 import com.aryan.reader.shared.pdf.isPdfTextDockTopAnchored
+import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockHiddenWhileDrawing
 import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockInBottomHalf
 import com.aryan.reader.shared.pdf.isSharedPdfAnnotationDockSide
 import com.aryan.reader.shared.pdf.resolveSharedPdfBarDropX
@@ -468,6 +477,7 @@ fun SharedMobilePdfReaderScreen(
     onShowBottomToolbarChange: (Boolean) -> Unit = {},
     isPdfExportBusy: Boolean = false,
     isDebugBuild: Boolean = false,
+    onBannerMessage: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     SharedMobilePdfReaderHost(
         book = book,
@@ -564,6 +574,7 @@ fun SharedMobilePdfReaderScreen(
         modifier = modifier,
         hostConfig = SharedPdfReaderHostConfig.fullScreen(book.id),
         isDebugBuild = isDebugBuild,
+        onBannerMessage = onBannerMessage,
     )
 }
 
@@ -684,6 +695,11 @@ fun SharedMobilePdfReaderHost(
      * debug builds expose the "Try Episteme" demo artwork action.
      */
     isDebugBuild: Boolean = false,
+    /**
+     * Transient confirmation/error text, shown by the host's banner (Android parity: the
+     * benchmark's `showBanner` for page edits and reader errors).
+     */
+    onBannerMessage: (String, Boolean) -> Unit = { _, _ -> },
     /**
      * Library inside-files hit to land on. The host opens at the hit's page
      * (via a book copy carrying it in `lastPageIndex`), pre-loads [query] in
@@ -826,6 +842,10 @@ fun SharedMobilePdfReaderHost(
     // Android parity: the selection menu's palette (spectrum) button opens the
     // highlight palette editor (HighlightColorPickerDialog).
     var showHighlightPaletteEditor by remember(readerSessionKey) { mutableStateOf(false) }
+    // Text selection state lifted from the per-page overlays: a tap outside a page's canvas or
+    // on another page must dismiss the active selection instead of toggling chrome/turning pages.
+    var textSelectionClearTrigger by remember(readerSessionKey) { mutableStateOf(0L) }
+    val textSelectionActivePages = remember(readerSessionKey) { mutableStateMapOf<Int, Boolean>() }
     // Android parity (AnnotationSettingsRepository.selectedTool survives edit-mode
     // toggles): shared edit mode IS the selected tool (NONE = off), so the last
     // non-NONE tool is remembered here and restored when edit mode reopens —
@@ -1233,6 +1253,10 @@ fun SharedMobilePdfReaderHost(
     // allows free drawing like Android; a second concurrent claim is
     // rejected so points from two pages can never interleave in one stroke.
     var activeStrokeOwnerPdfPage by remember(readerSessionKey) { mutableStateOf<Int?>(null) }
+    // True while a pen/highlighter/eraser stroke is down: the annotation dock
+    // hides out of the page's way (Android parity: PdfDrawingState.
+    // isStrokeInProgress) and returns on lift/cancel.
+    var isAnnotationStrokeInProgress by remember(readerSessionKey) { mutableStateOf(false) }
     // Android parity (PdfViewerScreen erasedAnnotationsFromStroke): ink hit by
     // the current erase drag, grouped per page. Live-removed immediately for
     // eraser feedback; recorded as ONE undo step on stroke end.
@@ -1486,7 +1510,14 @@ fun SharedMobilePdfReaderHost(
                 ttsProcessed = planned.processed
                 if (planned.chunks.isNotEmpty()) {
                     pdfCloudTtsBookId = book.id
-                    controller.start(planned.chunks, pdfCardTitle, book.id)
+                    controller.start(
+                        chunks = planned.chunks,
+                        bookTitle = pdfCardTitle,
+                        bookId = book.id,
+                        // Same rate/pitch the device engine reads from the reader settings.
+                        speechRate = pdfTts.speechRate,
+                        speechPitch = pdfTts.speechPitch,
+                    )
                 }
             }
         }
@@ -1516,9 +1547,20 @@ fun SharedMobilePdfReaderHost(
         )
     }
 
+    // `readerString` is @Composable, but the page-edit handlers below are plain functions called
+    // from toolbar callbacks. Capture the resolver in composition (as the jump-history bar does) so
+    // they can still post Android's `showBanner` confirmations.
+    val pdfStrings = LocalSharedStringResolver.current
+    val pageDeletedBanner = readerString("msg_page_deleted", "Page deleted")
+
     fun insertBlankPageAtCurrentPosition() {
         val insertAt = readerState.pageIndex.coerceIn(0, (displayPageCount - 1).coerceAtLeast(0))
         val aspectRatio = currentPageRender.aspectRatio.coerceIn(0.1f, 10f)
+        // Android benchmark (PdfViewerScreen: `showBanner("Page added at ${targetIndex + 1}")`).
+        onBannerMessage(
+            pdfStrings.string("msg_page_added_at", "Page added at %1\$d", insertAt + 1),
+            false,
+        )
         dispatch(
             SharedPdfReaderAction.InsertBlankPageAt(
                 displayIndex = insertAt,
@@ -1534,6 +1576,8 @@ fun SharedMobilePdfReaderHost(
     }
 
     fun deleteBlankPageAtCurrentPosition() {
+        // Android benchmark (PdfViewerScreen: `showBanner("Page deleted")`).
+        onBannerMessage(pageDeletedBanner, false)
         dispatch(SharedPdfReaderAction.DeleteBlankPageAt(readerState.pageIndex))
         navigationRequestPage = readerState.pageIndex
         navigationCenterFraction = 0.5f
@@ -1822,6 +1866,7 @@ fun SharedMobilePdfReaderHost(
     fun closeAnnotationDock() {
         showAnnotationToolSettings = false
         isAnnotationDockMinimized = false
+        isAnnotationStrokeInProgress = false
         setTool(PdfInkTool.NONE)
         showChrome = true
     }
@@ -1861,6 +1906,7 @@ fun SharedMobilePdfReaderHost(
     fun finishInkStroke(pageIndex: Int, eraserOverride: Boolean = false) {
         // The gesture is over: release stroke ownership on every path below.
         activeStrokeOwnerPdfPage = null
+        isAnnotationStrokeInProgress = false
         // Android parity: minimized dock stops drawing
         // (isDrawingActive = isEditMode && !isDockMinimized).
         if (isAnnotationDockMinimized && !eraserOverride) {
@@ -1909,12 +1955,16 @@ fun SharedMobilePdfReaderHost(
             showAnnotationToolSettings = false
             activeStroke.clear()
             activeStrokeOwnerPdfPage = null
+            isAnnotationStrokeInProgress = false
             return true
         }
         if (sharedPdfResolveInkStrokeOwner(activeStrokeOwnerPdfPage, pageIndex) != pageIndex) {
             return true
         }
         activeStrokeOwnerPdfPage = pageIndex
+        isAnnotationStrokeInProgress = readerState.selectedTool != PdfInkTool.TEXT &&
+            readerState.selectedTool != PdfInkTool.SELECT &&
+            readerState.selectedTool != PdfInkTool.NONE
         return false
     }
 
@@ -1922,7 +1972,10 @@ fun SharedMobilePdfReaderHost(
     // without [finishInkStroke] (cancelled or swallowed), so a stale owner
     // can never block later strokes.
     fun onInkStrokeEnd(pageIndex: Int) {
-        if (activeStrokeOwnerPdfPage == pageIndex) activeStrokeOwnerPdfPage = null
+        if (activeStrokeOwnerPdfPage == pageIndex) {
+            activeStrokeOwnerPdfPage = null
+            isAnnotationStrokeInProgress = false
+        }
     }
 
     // Android parity (onDrawStable eraser branch): live-removes hit ink and
@@ -2148,6 +2201,7 @@ fun SharedMobilePdfReaderHost(
     // eraser. Exiting edit mode or switching to TEXT always dismisses it, and
     // minimizing dismisses it so a dimmed dock never sits under an open popup.
     LaunchedEffect(readerSessionKey, readerState.selectedTool, isAnnotationDockMinimized) {
+        isAnnotationStrokeInProgress = false
         if (readerState.selectedTool == PdfInkTool.NONE ||
             readerState.selectedTool == PdfInkTool.TEXT ||
             isAnnotationDockMinimized
@@ -2164,6 +2218,7 @@ fun SharedMobilePdfReaderHost(
     // it; the owner must reset together or later strokes stay blocked.
     LaunchedEffect(readerSessionKey, readerState.pageIndex) {
         activeStrokeOwnerPdfPage = null
+        isAnnotationStrokeInProgress = false
     }
 
     // Android parity (PdfViewerScreen LaunchedEffect(isEditMode)): leaving
@@ -2215,7 +2270,13 @@ fun SharedMobilePdfReaderHost(
         }
     }
 
-    LaunchedEffect(readerSessionKey, readerState, richTextDocumentJson) {
+    LaunchedEffect(
+        readerSessionKey,
+        readerState,
+        richTextDocumentJson,
+        useTwoPageSpread,
+        firstPageStandaloneInSpread,
+    ) {
         val state = readerState.copy(richTextDocumentJson = richTextDocumentJson)
         publishReaderState(state)
     }
@@ -2326,7 +2387,13 @@ fun SharedMobilePdfReaderHost(
             ttsProcessed = planned.processed
             pdfTts.stop()
             pdfCloudTtsBookId = book.id
-            cloudTts.start(planned.chunks, pdfCardTitle, book.id)
+            cloudTts.start(
+                chunks = planned.chunks,
+                bookTitle = pdfCardTitle,
+                bookId = book.id,
+                speechRate = pdfTts.speechRate,
+                speechPitch = pdfTts.speechPitch,
+            )
         } else {
             pendingTtsStart = null
             pendingTtsCloud = false
@@ -2415,7 +2482,14 @@ fun SharedMobilePdfReaderHost(
                 if (planned.chunks.isNotEmpty()) {
                     pendingTtsStart = null
                     ttsProcessed = planned.processed
-                    controller.start(planned.chunks, pdfCardTitle, book.id, continueSession = true)
+                    controller.start(
+                        chunks = planned.chunks,
+                        bookTitle = pdfCardTitle,
+                        bookId = book.id,
+                        continueSession = true,
+                        speechRate = pdfTts.speechRate,
+                        speechPitch = pdfTts.speechPitch,
+                    )
                 } else {
                     pendingTtsStart = 0
                     pendingTtsCloud = true
@@ -2933,6 +3007,14 @@ fun SharedMobilePdfReaderHost(
                             ?: SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
                         onInkStrokeStart = ::onInkStrokeStart,
                         onEraseAnnotations = ::onEraseAnnotations,
+                        textSelectionClearTrigger = textSelectionClearTrigger,
+                        onTextSelectionActiveChange = { page, active ->
+                            if (active) textSelectionActivePages[page] = true
+                            else textSelectionActivePages.remove(page)
+                        },
+                        isTextSelectionActiveElsewhere = { page ->
+                            textSelectionActivePages.keys.any { it != page }
+                        },
                         selectionHost = selectionHost,
                         onPageSurfaceWindowRectChanged = { page, rect -> selectionPageWindowRects[page] = rect },
                         onExternalLink = { url -> if (ownsGlobalModal) pendingExternalLink = url },
@@ -2974,7 +3056,15 @@ fun SharedMobilePdfReaderHost(
                         showAllTextHighlights = showAllTextHighlights,
                         onAllTextHighlightsLoadingChange = { isAllTextHighlightLoading = it },
                         onToggleChrome = {
-                            if (!(autoScrollMusicianMode && autoScrollModeActive)) showChrome = !showChrome
+                            if (textSelectionActivePages.isNotEmpty()) {
+                                textSelectionClearTrigger++
+                            } else if (showAnnotationToolSettings) {
+                                // Android benchmark parity (onDrawStartStable): while the
+                                // tool-settings popup is open, a tap only dismisses it.
+                                showAnnotationToolSettings = false
+                            } else if (!(autoScrollMusicianMode && autoScrollModeActive)) {
+                                showChrome = !showChrome
+                            }
                         },
                         onTextBoxMenuAction = ::onTextBoxMenuAction,
                         modifier = Modifier.fillMaxSize().then(
@@ -3011,7 +3101,7 @@ fun SharedMobilePdfReaderHost(
                         customFontFamilies = customPdfFontFamilies,
                         highlighterSnapEnabled = readerState.isHighlighterSnapEnabled,
                         isStylusOnlyMode = isStylusOnlyMode,
-                        tapToTurnPages = tapToTurnPages,
+                        tapToTurnPages = tapToTurnPages && !showAnnotationToolSettings && textSelectionActivePages.isEmpty(),
                         pageTurnAnimationEnabled = pageTurnAnimationEnabled && readerState.displayMode == PdfDisplayMode.PAGINATION,
                         positionController = pdfPaginationPositionController,
                         onExternalLink = { url -> if (ownsGlobalModal) pendingExternalLink = url },
@@ -3054,7 +3144,15 @@ fun SharedMobilePdfReaderHost(
                         onAllTextHighlightsLoadingChange = { isAllTextHighlightLoading = it },
                         onPageChanged = { dispatch(SharedPdfReaderAction.GoToPage(it)) },
                         onManualPageTurnStarted = ::stopPdfTtsForManualPagination,
-                        onToggleChrome = { showChrome = !showChrome },
+                        onToggleChrome = {
+                            if (textSelectionActivePages.isNotEmpty()) {
+                                textSelectionClearTrigger++
+                            } else if (showAnnotationToolSettings) {
+                                showAnnotationToolSettings = false
+                            } else {
+                                showChrome = !showChrome
+                            }
+                        },
                         onTextBoxMenuAction = ::onTextBoxMenuAction,
                         onCanvasSizeChanged = { canvasSize = it },
                         onFinishInkStroke = { page, eraserOverride -> finishInkStroke(page, eraserOverride) },
@@ -3063,6 +3161,14 @@ fun SharedMobilePdfReaderHost(
                             ?: SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
                         onInkStrokeStart = ::onInkStrokeStart,
                         onEraseAnnotations = ::onEraseAnnotations,
+                        textSelectionClearTrigger = textSelectionClearTrigger,
+                        onTextSelectionActiveChange = { page, active ->
+                            if (active) textSelectionActivePages[page] = true
+                            else textSelectionActivePages.remove(page)
+                        },
+                        isTextSelectionActiveElsewhere = { page ->
+                            textSelectionActivePages.keys.any { it != page }
+                        },
                         selectionHost = selectionHost,
                         onPageSurfaceWindowRectChanged = { page, rect -> selectionPageWindowRects[page] = rect },
                         modifier = Modifier.fillMaxSize()
@@ -3522,6 +3628,7 @@ fun SharedMobilePdfReaderHost(
                             credits = aiCredits,
                             walletMicros = walletMicros,
                             walletMigrated = walletMigrated,
+                            onSpeechParametersPersist = pdfTts::setSpeechParameters,
                         )
                     }
                 }
@@ -3741,11 +3848,15 @@ fun SharedMobilePdfReaderHost(
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val boxMaxWidthPx = with(density) { maxWidth.toPx() }
                         val boxMaxHeightPx = with(density) { maxHeight.toPx() }
-                        val annotationDockHeight = 56.dp
+                        val annotationDockHeight = SharedPdfAnnotationDockHeight
                         val annotationDockHeightPx = with(density) { annotationDockHeight.toPx() }
-                        val annotationDockWidth = SharedPdfSideWheelWidth
-                        val annotationWheelWidthPx = with(density) { SharedPdfSideWheelWidth.toPx() }
+                        val annotationDockWidth = SharedPdfAnnotationSideRailWidth
+                        val annotationWheelWidthPx = with(density) { SharedPdfAnnotationSideRailWidth.toPx() }
                         val annotationWheelHeightPx = with(density) { SharedPdfSideWheelHeight.toPx() }
+                        val annotationCompactSizePx = with(density) { SharedPdfAnnotationDockCompactSize.toPx() }
+                        val annotationSnapLeaveMarginPx = with(density) { SharedPdfDockSnapLeaveMargin.toPx() }
+                        val floatingDockWidthPx = with(density) { SharedPdfFloatingDockWidth.toPx() }
+                        val floatingDockHeightPx = with(density) { SharedPdfFloatingDockHeight.toPx() }
                         val statusTopPx = WindowInsets.safeDrawing.getTop(density).toFloat()
                         val annotationBottomInsetPx = with(density) { effectiveBottomSystemInset.toPx() }
                         // Side wheels slide freely along the edge: Y lives in
@@ -3910,20 +4021,25 @@ fun SharedMobilePdfReaderHost(
                             }
 
                             annotationSnapPreview?.let { location ->
+                                // Ghost of the landing slot: the live dock
+                                // keeps its origin form while dragging, so
+                                // the target is drawn here instead of
+                                // morphing the dock mid-drag.
+                                val previewColor = Color.Black.copy(alpha = 0.35f)
                                 when (location) {
                                     DockLocation.LEFT -> Box(
                                         modifier = Modifier
                                             .fillMaxHeight()
                                             .width(annotationDockWidth)
                                             .align(Alignment.CenterStart)
-                                            .background(Color.Black),
+                                            .background(previewColor),
                                     )
                                     DockLocation.RIGHT -> Box(
                                         modifier = Modifier
                                             .fillMaxHeight()
                                             .width(annotationDockWidth)
                                             .align(Alignment.CenterEnd)
-                                            .background(Color.Black),
+                                            .background(previewColor),
                                     )
                                     else -> Box(
                                         modifier = Modifier
@@ -3933,7 +4049,7 @@ fun SharedMobilePdfReaderHost(
                                                 if (location == DockLocation.TOP) Alignment.TopCenter
                                                 else Alignment.BottomCenter,
                                             )
-                                            .background(Color.Black),
+                                            .background(previewColor),
                                     )
                                 }
                             }
@@ -3941,31 +4057,38 @@ fun SharedMobilePdfReaderHost(
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                             ) {
+                                val isAnnotationDockCompact = isAnnotationDockMinimized && !isAnnotationDockDragging
+                                val isDraggingOrFloating = isAnnotationDockDragging || annotationDockLocation == DockLocation.FLOATING
                                 val isTopBottomSticky =
                                     (annotationDockLocation == DockLocation.TOP || annotationDockLocation == DockLocation.BOTTOM) && !isAnnotationDockDragging
                                 val isSideSticky = isAnnotationSideDocked
-                                // While dragging, the dock renders as it will
-                                // land (preview edge or floating): hovering
-                                // the right edge flips the wheel to its
-                                // right-edge appearance live.
-                                val annotationDragPreview =
-                                    if (isAnnotationDockDragging) annotationSnapPreview else null
-                                val annotationRenderLocation = annotationDragPreview ?: annotationDockLocation
-                                val renderSideWhileDragging = isAnnotationDockDragging &&
-                                    isSharedPdfAnnotationDockSide(annotationRenderLocation)
-                                val renderTopBottomWhileDragging = isAnnotationDockDragging &&
-                                    (annotationRenderLocation == DockLocation.TOP || annotationRenderLocation == DockLocation.BOTTOM)
-                                val dragModifier =
-                                    if (isAnnotationDockDragging || annotationDockLocation == DockLocation.FLOATING || isSideSticky) {
+                                // Dragging shows the compact floating palette
+                                // (or the 48dp handle when minimized), never
+                                // the origin bar/wheel: the lifted dock stays
+                                // small at the center, and the snap resolver
+                                // no longer sees a full-width bar touching
+                                // both sides (which only ever offered LEFT).
+                                val dragModifier = when {
+                                    isDraggingOrFloating ->
                                         Modifier.offset {
                                             IntOffset(
                                                 annotationDockOffset.x.roundToInt(),
                                                 annotationDockOffset.y.roundToInt(),
                                             )
                                         }
-                                    } else {
-                                        Modifier
-                                    }
+                                    // Compact edge handles pin by alignment; a
+                                    // side handle keeps its free Y slide.
+                                    isAnnotationDockCompact && isSharedPdfAnnotationDockSide(annotationDockLocation) ->
+                                        Modifier.offset { IntOffset(0, annotationDockOffset.y.roundToInt()) }
+                                    isSideSticky ->
+                                        Modifier.offset {
+                                            IntOffset(
+                                                annotationDockOffset.x.roundToInt(),
+                                                annotationDockOffset.y.roundToInt(),
+                                            )
+                                        }
+                                    else -> Modifier
+                                }
                                 // Settle glide applied under the live drag
                                 // offset: the dock eases into its slot.
                                 val glideModifier =
@@ -3980,7 +4103,18 @@ fun SharedMobilePdfReaderHost(
                                         }
                                     }
                                 val alignModifier = when {
-                                    isAnnotationDockDragging || annotationDockLocation == DockLocation.FLOATING -> Modifier
+                                    isDraggingOrFloating -> Modifier
+                                    // Minimized collapses to the compact handle
+                                    // at every location: centered on
+                                    // top/bottom, flush to the side edge
+                                    // (keeping the free Y) on LEFT/RIGHT.
+                                    isAnnotationDockCompact -> when (annotationDockLocation) {
+                                        DockLocation.TOP -> Modifier.align(Alignment.TopCenter)
+                                        DockLocation.BOTTOM -> Modifier.align(Alignment.BottomCenter)
+                                        DockLocation.LEFT -> Modifier.align(Alignment.TopStart)
+                                        DockLocation.RIGHT -> Modifier.align(Alignment.TopEnd)
+                                        else -> Modifier
+                                    }
                                     annotationDockLocation == DockLocation.TOP -> Modifier.align(Alignment.TopCenter)
                                     annotationDockLocation == DockLocation.BOTTOM -> Modifier.align(Alignment.BottomCenter)
                                     // Side wheels pin to the top edge; the
@@ -3990,13 +4124,24 @@ fun SharedMobilePdfReaderHost(
                                     else -> Modifier
                                 }
                                 val widthModifier = when {
+                                    isDraggingOrFloating || isAnnotationDockMinimized -> Modifier
                                     isTopBottomSticky -> Modifier.fillMaxWidth()
                                     isSideSticky -> Modifier
-                                    renderTopBottomWhileDragging -> Modifier.fillMaxWidth()
-                                    renderSideWhileDragging -> Modifier
-                                    else -> Modifier.padding(horizontal = 16.dp)
+                                    else -> Modifier
                                 }
                                 val paddingModifier = when {
+                                    isDraggingOrFloating -> Modifier
+                                    isAnnotationDockCompact && (annotationDockLocation == DockLocation.TOP || annotationDockLocation == DockLocation.BOTTOM) ->
+                                        Modifier.padding(
+                                            bottom = if (annotationDockLocation == DockLocation.BOTTOM) effectiveBottomSystemInset else 0.dp,
+                                            top = if (annotationDockLocation == DockLocation.TOP) statusTopDp else 0.dp,
+                                        )
+                                    isAnnotationDockCompact && isSharedPdfAnnotationDockSide(annotationDockLocation) ->
+                                        Modifier.padding(
+                                            start = if (annotationDockLocation == DockLocation.LEFT) safeLeftDp else 0.dp,
+                                            end = if (annotationDockLocation == DockLocation.RIGHT) safeRightDp else 0.dp,
+                                        )
+                                    isAnnotationDockCompact -> Modifier
                                     isTopBottomSticky -> Modifier.padding(
                                         bottom = if (annotationDockLocation == DockLocation.BOTTOM) effectiveBottomSystemInset else 0.dp,
                                         top = if (annotationDockLocation == DockLocation.TOP) statusTopDp else 0.dp,
@@ -4008,16 +4153,13 @@ fun SharedMobilePdfReaderHost(
                                         start = if (annotationDockLocation == DockLocation.LEFT) safeLeftDp else 0.dp,
                                         end = if (annotationDockLocation == DockLocation.RIGHT) safeRightDp else 0.dp,
                                     )
-                                    renderTopBottomWhileDragging -> Modifier.padding(
-                                        bottom = if (annotationRenderLocation == DockLocation.BOTTOM) effectiveBottomSystemInset else 0.dp,
-                                        top = if (annotationRenderLocation == DockLocation.TOP) statusTopDp else 0.dp,
-                                    )
-                                    renderSideWhileDragging -> Modifier.padding(
-                                        start = if (annotationRenderLocation == DockLocation.LEFT) safeLeftDp else 0.dp,
-                                        end = if (annotationRenderLocation == DockLocation.RIGHT) safeRightDp else 0.dp,
-                                    )
-                                    else -> Modifier.padding(vertical = 16.dp)
+                                    else -> Modifier
                                 }
+                                val hideAnnotationDockWhileDrawing = isSharedPdfAnnotationDockHiddenWhileDrawing(
+                                    isEditMode = isPdfEditMode,
+                                    isStrokeInProgress = isAnnotationStrokeInProgress,
+                                )
+                                if (!hideAnnotationDockWhileDrawing) {
                                 Box(
                                     modifier = Modifier
                                         .then(alignModifier)
@@ -4045,27 +4187,42 @@ fun SharedMobilePdfReaderHost(
                                                     )
                                                 }
                                             }
-                                            val onDragStart: (androidx.compose.ui.geometry.Offset) -> Unit = {
+                                            val onDragStart: (androidx.compose.ui.geometry.Offset) -> Unit = { startOffset ->
                                                 isAnnotationDockDragging = true
+                                                annotationSnapPreview = null
                                                 scope.launch { annotationGlide.stop() }
-                                                val startX = (boxMaxWidthPx / 2) - (size.width / 2)
-                                                if (annotationDockLocation == DockLocation.BOTTOM) {
+                                                if (annotationDockLocation != DockLocation.FLOATING) {
+                                                    // Lift into the compact
+                                                    // palette centered on the
+                                                    // finger: a small floating
+                                                    // dock fits the middle of
+                                                    // the page and stays clear
+                                                    // of the side snap zones
+                                                    // there.
+                                                    val dragWidth = if (isAnnotationDockMinimized) {
+                                                        annotationCompactSizePx
+                                                    } else {
+                                                        floatingDockWidthPx
+                                                    }
+                                                    val dragHeight = if (isAnnotationDockMinimized) {
+                                                        annotationCompactSizePx
+                                                    } else {
+                                                        floatingDockHeightPx
+                                                    }
+                                                    val anchorX = (annotationDockMeasuredRect?.left
+                                                        ?: annotationDockOffset.x) + startOffset.x
+                                                    val anchorY = (annotationDockMeasuredRect?.top
+                                                        ?: annotationDockOffset.y) + startOffset.y
                                                     annotationDockOffset = androidx.compose.ui.geometry.Offset(
-                                                        startX,
-                                                        boxMaxHeightPx - annotationDockHeightPx - 50f,
-                                                    )
-                                                } else if (annotationDockLocation == DockLocation.TOP) {
-                                                    annotationDockOffset = androidx.compose.ui.geometry.Offset(startX, 50f)
-                                                } else if (annotationDockLocation == DockLocation.LEFT ||
-                                                    annotationDockLocation == DockLocation.RIGHT
-                                                ) {
-                                                    // Stay where the wheel
-                                                    // sits (free Y slide),
-                                                    // just re-pin X to the
-                                                    // edge for this box.
-                                                    annotationDockOffset = androidx.compose.ui.geometry.Offset(
-                                                        annotationSideSlotX(annotationDockLocation),
-                                                        annotationDockOffset.y,
+                                                        (anchorX - dragWidth / 2f).coerceIn(
+                                                            0f,
+                                                            (boxMaxWidthPx - dragWidth).coerceAtLeast(0f),
+                                                        ),
+                                                        (anchorY - dragHeight / 2f).coerceIn(
+                                                            statusTopPx,
+                                                            (boxMaxHeightPx - annotationBottomInsetPx - dragHeight)
+                                                                .coerceAtLeast(statusTopPx),
+                                                        ),
                                                     )
                                                 }
                                             }
@@ -4074,18 +4231,57 @@ fun SharedMobilePdfReaderHost(
                                                 androidx.compose.ui.geometry.Offset,
                                             ) -> Unit = { change, dragAmount ->
                                                 change.consume()
-                                                annotationDockOffset += dragAmount
+                                                // Drag size is the compact
+                                                // palette (or the 48dp handle),
+                                                // independent of the origin
+                                                // bar/wheel and re-measure timing.
+                                                val dragWidth = if (isAnnotationDockMinimized) {
+                                                    annotationCompactSizePx
+                                                } else {
+                                                    floatingDockWidthPx
+                                                }
+                                                val dragHeight = if (isAnnotationDockMinimized) {
+                                                    annotationCompactSizePx
+                                                } else {
+                                                    floatingDockHeightPx
+                                                }
+                                                // Keep the dock inside the usable
+                                                // area so the release point is
+                                                // already near its slot.
+                                                val maxX = (boxMaxWidthPx - dragWidth).coerceAtLeast(0f)
+                                                val maxY = (boxMaxHeightPx - annotationBottomInsetPx - dragHeight)
+                                                    .coerceAtLeast(statusTopPx)
+                                                annotationDockOffset = androidx.compose.ui.geometry.Offset(
+                                                    (annotationDockOffset.x + dragAmount.x).coerceIn(0f, maxX),
+                                                    (annotationDockOffset.y + dragAmount.y)
+                                                        .coerceIn(statusTopPx, maxY),
+                                                )
                                                 // Contact-based: snaps to the edge
                                                 // the dock touches most (a wide
                                                 // bar in the corner snaps to
                                                 // the bottom, not the side).
+                                                // Resolve against the safe usable
+                                                // area so tall safe-area insets
+                                                // (notch/status bar) never push
+                                                // an edge out of threshold reach.
+                                                // Hysteresis keeps the active
+                                                // preview from flapping while
+                                                // the dock hovers a threshold.
+                                                val safeLeftPx = with(density) { safeLeftDp.toPx() }
+                                                val safeRightPx = with(density) { safeRightDp.toPx() }
+                                                val usableWidthPx = (boxMaxWidthPx - safeLeftPx - safeRightPx)
+                                                    .coerceAtLeast(1f)
+                                                val usableHeightPx = (boxMaxHeightPx -
+                                                    annotationBottomInsetPx - statusTopPx).coerceAtLeast(1f)
                                                 annotationSnapPreview = resolveSharedPdfDockSnapLocation(
-                                                    dockOffsetX = annotationDockOffset.x,
-                                                    dockOffsetY = annotationDockOffset.y,
-                                                    boxWidthPx = boxMaxWidthPx,
-                                                    boxHeightPx = boxMaxHeightPx,
-                                                    dockWidthPx = size.width.toFloat(),
-                                                    dockHeightPx = size.height.toFloat(),
+                                                    dockOffsetX = annotationDockOffset.x - safeLeftPx,
+                                                    dockOffsetY = annotationDockOffset.y - statusTopPx,
+                                                    boxWidthPx = usableWidthPx,
+                                                    boxHeightPx = usableHeightPx,
+                                                    dockWidthPx = dragWidth,
+                                                    dockHeightPx = dragHeight,
+                                                    currentPreview = annotationSnapPreview,
+                                                    leaveMarginPx = annotationSnapLeaveMarginPx,
                                                 )
                                             }
                                             fun settleTo(target: DockLocation) {
@@ -4100,20 +4296,55 @@ fun SharedMobilePdfReaderHost(
                                                 // (same-side stacking or a
                                                 // top/bottom text bar).
                                                 val docked = when (target) {
-                                                    DockLocation.TOP -> Offset(0f, 0f)
-                                                    DockLocation.BOTTOM -> Offset(
-                                                        0f,
-                                                        boxMaxHeightPx - annotationDockHeightPx - annotationBottomInsetPx,
-                                                    )
+                                                    DockLocation.TOP -> if (isAnnotationDockMinimized) {
+                                                        Offset(
+                                                            (boxMaxWidthPx - annotationCompactSizePx) / 2f,
+                                                            statusTopPx,
+                                                        )
+                                                    } else {
+                                                        Offset(0f, 0f)
+                                                    }
+                                                    DockLocation.BOTTOM -> if (isAnnotationDockMinimized) {
+                                                        Offset(
+                                                            (boxMaxWidthPx - annotationCompactSizePx) / 2f,
+                                                            boxMaxHeightPx - annotationBottomInsetPx - annotationCompactSizePx,
+                                                        )
+                                                    } else {
+                                                        Offset(
+                                                            0f,
+                                                            boxMaxHeightPx - annotationDockHeightPx - annotationBottomInsetPx,
+                                                        )
+                                                    }
                                                     DockLocation.LEFT, DockLocation.RIGHT -> {
-                                                        val slotX = annotationSideSlotX(target)
+                                                        val safeLeftPx = with(density) { safeLeftDp.toPx() }
+                                                        val safeRightPx = with(density) { safeRightDp.toPx() }
+                                                        val ownWidthPx = if (isAnnotationDockMinimized) {
+                                                            annotationCompactSizePx
+                                                        } else {
+                                                            annotationWheelWidthPx
+                                                        }
+                                                        val ownHeightPx = if (isAnnotationDockMinimized) {
+                                                            annotationCompactSizePx
+                                                        } else {
+                                                            annotationWheelHeightPx
+                                                        }
+                                                        val slotX = if (isAnnotationDockMinimized) {
+                                                            if (target == DockLocation.RIGHT) {
+                                                                (boxMaxWidthPx - annotationCompactSizePx - safeRightPx)
+                                                                    .coerceAtLeast(0f)
+                                                            } else {
+                                                                safeLeftPx
+                                                            }
+                                                        } else {
+                                                            annotationSideSlotX(target)
+                                                        }
                                                         Offset(
                                                             slotX,
                                                             resolveSharedPdfSideWheelDropY(
                                                                 proposedY = annotationDockOffset.y,
                                                                 ownLeftPx = slotX,
-                                                                ownWidthPx = annotationWheelWidthPx,
-                                                                ownHeightPx = annotationWheelHeightPx,
+                                                                ownWidthPx = ownWidthPx,
+                                                                ownHeightPx = ownHeightPx,
                                                                 edgeTopPx = statusTopPx,
                                                                 edgeBottomPx = boxMaxHeightPx - annotationBottomInsetPx,
                                                                 gapPx = dockOverlapGapPx,
@@ -4121,28 +4352,40 @@ fun SharedMobilePdfReaderHost(
                                                             ),
                                                         )
                                                     }
-                                                    DockLocation.FLOATING -> Offset(
-                                                        resolveSharedPdfBarDropX(
-                                                            proposedX = annotationDockOffset.x.coerceIn(
-                                                                0f,
-                                                                boxMaxWidthPx - 100f,
-                                                            ),
-                                                            ownTopPx = annotationDockOffset.y,
-                                                            ownWidthPx = size.width.toFloat(),
-                                                            ownHeightPx = size.height.toFloat(),
-                                                            rootWidthPx = boxMaxWidthPx,
-                                                            gapPx = dockOverlapGapPx,
-                                                            sideWheel = textDockMeasuredRect
-                                                                ?.takeIf {
-                                                                    isPdfTextDockSideDocked(textDockLocation) &&
-                                                                        !isTextDockDragging
+                                                    DockLocation.FLOATING -> {
+                                                        val floatingHeightPx = if (isAnnotationDockMinimized) {
+                                                            annotationCompactSizePx
+                                                        } else {
+                                                            floatingDockHeightPx
+                                                        }
+                                                        Offset(
+                                                            resolveSharedPdfBarDropX(
+                                                                proposedX = annotationDockOffset.x.coerceIn(
+                                                                    0f,
+                                                                    boxMaxWidthPx - 100f,
+                                                                ),
+                                                                ownTopPx = annotationDockOffset.y,
+                                                                ownWidthPx = if (isAnnotationDockMinimized) {
+                                                                    annotationCompactSizePx
+                                                                } else {
+                                                                    floatingDockWidthPx
                                                                 },
-                                                        ),
-                                                        annotationDockOffset.y.coerceIn(
-                                                            0f,
-                                                            boxMaxHeightPx - annotationDockHeightPx,
-                                                        ),
-                                                    )
+                                                                ownHeightPx = floatingHeightPx,
+                                                                rootWidthPx = boxMaxWidthPx,
+                                                                gapPx = dockOverlapGapPx,
+                                                                sideWheel = textDockMeasuredRect
+                                                                    ?.takeIf {
+                                                                        isPdfTextDockSideDocked(textDockLocation) &&
+                                                                            !isTextDockDragging
+                                                                    },
+                                                            ),
+                                                            annotationDockOffset.y.coerceIn(
+                                                                0f,
+                                                                (boxMaxHeightPx - annotationBottomInsetPx - floatingHeightPx)
+                                                                    .coerceAtLeast(0f),
+                                                            ),
+                                                        )
+                                                    }
                                                 }
                                                 glideToDocked(docked)
                                                 // A full-width bar cannot
@@ -4150,7 +4393,11 @@ fun SharedMobilePdfReaderHost(
                                                 // side-hugging text wheel
                                                 // slides clear of the landed
                                                 // bar instead (with a glide).
-                                                if ((target == DockLocation.TOP || target == DockLocation.BOTTOM) &&
+                                                // A minimized dock lands as a
+                                                // centered 48dp handle, so it
+                                                // never covers a side wheel.
+                                                if (!isAnnotationDockMinimized &&
+                                                    (target == DockLocation.TOP || target == DockLocation.BOTTOM) &&
                                                     isPdfTextDockSideDocked(textDockLocation) && !isTextDockDragging
                                                 ) {
                                                     val barFromY = if (target == DockLocation.TOP) {
@@ -4242,9 +4489,13 @@ fun SharedMobilePdfReaderHost(
                                             .then(widthModifier)
                                             .then(paddingModifier),
                                         isMinimized = isAnnotationDockMinimized,
-                                        onToggleMinimize = { isAnnotationDockMinimized = !isAnnotationDockMinimized },
-                                        dockLocation = annotationRenderLocation,
+                                        onToggleMinimize = {
+                                            isAnnotationDockMinimized = !isAnnotationDockMinimized
+                                            if (isAnnotationDockMinimized) showAnnotationToolSettings = false
+                                        },
+                                        dockLocation = if (isAnnotationDockDragging) DockLocation.FLOATING else annotationDockLocation,
                                     )
+                                }
                                 }
                             }
                         }
@@ -6054,8 +6305,8 @@ private fun SharedMobilePdfToolbarCustomizationSheet(
             SharedToolbarDragDropList(
                 flatItems = flatItems,
                 dragDropState = dragDropState,
-                emptyPlaceholderTitle = "Drop tools here",
-                moreMenuTitle = "More Menu",
+                emptyPlaceholderTitle = readerString("toolbar_drop_tools_here", "Drop tools here"),
+                moreMenuTitle = readerString("toolbar_more_menu", "More menu"),
                 toolRow = { item, isDragging ->
                     val tool = item.toolId?.let(PdfReaderTool::fromId)
                     if (tool != null) {
@@ -6513,7 +6764,7 @@ private fun SharedMobilePdfPagesDrawerPage(
                     }
                 }
             ) {
-                Text("Locate")
+                Text(readerString("action_locate", "Locate"))
             }
         }
         HorizontalDivider()
@@ -6635,9 +6886,14 @@ private fun SharedMobilePdfChaptersDrawerPage(
     var query by remember(entries) { mutableStateOf("") }
     val activeIndex = entries.indexOfLast { it.pageIndex <= currentPageIndex }
     val visibleEntries = if (query.isNotBlank()) {
-        entries.mapIndexedNotNull { index, entry ->
-            (index to entry).takeIf { entry.title.contains(query.trim(), ignoreCase = true) }
-        }
+        // Android benchmark (`filterReaderTocEntries`): a hit keeps its ancestor chain so the
+        // match stays readable in context, instead of flattening to bare titles.
+        filterReaderTocEntries(
+            entries = entries,
+            query = query,
+            labelOf = { it.title },
+            depthOf = { it.nestLevel },
+        ).map { it.originalIndex to it.entry }
     } else {
         buildList {
             val visibleAtLevel = BooleanArray(65)
@@ -6661,19 +6917,52 @@ private fun SharedMobilePdfChaptersDrawerPage(
             trailingIcon = if (query.isNotEmpty()) {
                 { IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = readerString("content_desc_clear_query", "Clear search")) } }
             } else null,
-            placeholder = { Text("Search chapters") },
+            placeholder = { Text(readerString("search_chapters_placeholder", "Search chapters")) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton(onClick = { expandedIndices = parentIndices }) { Text("Expand all") }
-            TextButton(onClick = { expandedIndices = emptySet() }) { Text("Collapse all") }
+            TextButton(onClick = { expandedIndices = parentIndices }) {
+                Text(readerString("action_expand_all", "Expand All"))
+            }
+            TextButton(onClick = { expandedIndices = emptySet() }) {
+                Text(readerString("action_collapse_all", "Collapse All"))
+            }
             TextButton(onClick = {
-                val target = visibleEntries.indexOfFirst { it.first == activeIndex }
-                if (target >= 0) scope.launch { listState.animateScrollToItem(target) }
-            }) { Text("Locate") }
+                // Android parity (`onScrollToCurrent`): expand the chain first, otherwise the
+                // entry is not in `visibleEntries` and Locate silently did nothing.
+                expandedIndices = expandedIndices +
+                    chainsForTocEntries(
+                        entries = entries,
+                        indices = listOf(activeIndex).filter { it >= 0 },
+                        depthOf = { it.nestLevel },
+                    )
+                scope.launch {
+                    val target = visibleEntries.indexOfFirst { it.first == activeIndex }
+                    if (target >= 0) listState.animateScrollToItem(target)
+                }
+            }) { Text(readerString("action_locate", "Locate")) }
         }
         HorizontalDivider()
         Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (visibleEntries.isEmpty()) {
+                // Android parity (`no_chapters_matching`): a search with no hits says so instead
+                // of leaving a blank drawer.
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = readerString(
+                            "no_chapters_matching",
+                            "No chapters found for \"%1\$s\".",
+                            query.trim(),
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().padding(end = 10.dp),
@@ -6697,7 +6986,7 @@ private fun SharedMobilePdfChaptersDrawerPage(
                                         if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
                                         contentDescription = readerString(
                                             if (expanded) "content_desc_collapse" else "content_desc_expand",
-                                            if (expanded) "Collapse chapter" else "Expand chapter",
+                                            if (expanded) "Collapse" else "Expand",
                                         )
                                     )
                                 }
@@ -6753,7 +7042,10 @@ private fun SharedMobilePdfBookmarksDrawerPage(
 ) {
     if (state.bookmarks.isEmpty()) {
         Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text("No bookmarks yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                readerString("no_bookmarks_yet", "You haven't added any bookmarks yet."),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         return
     }
@@ -6774,8 +7066,8 @@ private fun SharedMobilePdfBookmarksDrawerPage(
                     Box {
                         IconButton(onClick = { menuBookmark = bookmark }) { Icon(Icons.Default.MoreVert, contentDescription = readerString("content_desc_more_options_bookmark", "Bookmark options"), modifier = Modifier.size(18.dp)) }
                         SharedDropdownMenu(expanded = menuBookmark?.pageIndex == bookmark.pageIndex, onDismissRequest = { menuBookmark = null }) {
-                            DropdownMenuItem(text = { Text("Rename") }, onClick = { renameBookmark = bookmark; menuBookmark = null })
-                            DropdownMenuItem(text = { Text("Delete") }, onClick = { deleteBookmark = bookmark; menuBookmark = null })
+                            DropdownMenuItem(text = { Text(readerString("action_rename", "Rename")) }, onClick = { renameBookmark = bookmark; menuBookmark = null })
+                            DropdownMenuItem(text = { Text(readerString("action_delete", "Delete")) }, onClick = { deleteBookmark = bookmark; menuBookmark = null })
                         }
                     }
                 },
@@ -6787,19 +7079,19 @@ private fun SharedMobilePdfBookmarksDrawerPage(
         var label by remember(bookmark.pageIndex, bookmark.createdAt) { mutableStateOf(bookmark.label) }
         AlertDialog(
             onDismissRequest = { renameBookmark = null },
-            title = { Text("Rename Bookmark") },
-            text = { OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("New name") }, singleLine = true) },
-            confirmButton = { TextButton(onClick = { onRenameBookmark(bookmark.pageIndex, label); renameBookmark = null }) { Text("Rename") } },
-            dismissButton = { TextButton(onClick = { renameBookmark = null }) { Text("Cancel") } }
+            title = { Text(readerString("dialog_rename_bookmark", "Rename Bookmark")) },
+            text = { OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text(readerString("label_new_name", "New Name")) }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { onRenameBookmark(bookmark.pageIndex, label); renameBookmark = null }) { Text(readerString("action_rename", "Rename")) } },
+            dismissButton = { TextButton(onClick = { renameBookmark = null }) { Text(readerString("action_cancel", "Cancel")) } }
         )
     }
     deleteBookmark?.let { bookmark ->
         AlertDialog(
             onDismissRequest = { deleteBookmark = null },
-            title = { Text("Delete Bookmark?") },
-            text = { Text("This bookmark will be removed from the document.") },
-            confirmButton = { TextButton(onClick = { onDeleteBookmark(bookmark.pageIndex); deleteBookmark = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { deleteBookmark = null }) { Text("Cancel") } }
+            title = { Text(readerString("dialog_delete_bookmark", "Delete Bookmark?")) },
+            text = { Text(readerString("dialog_delete_bookmark_message", "This bookmark will be removed from the book.")) },
+            confirmButton = { TextButton(onClick = { onDeleteBookmark(bookmark.pageIndex); deleteBookmark = null }) { Text(readerString("action_delete", "Delete"), color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { deleteBookmark = null }) { Text(readerString("action_cancel", "Cancel")) } }
         )
     }
 }
@@ -6815,7 +7107,10 @@ private fun SharedMobilePdfAnnotationsDrawerPage(
     val highlights = state.annotations.filter { it.kind == PdfAnnotationKind.HIGHLIGHT }
     if (highlights.isEmpty()) {
         Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text("No highlights yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                readerString("no_highlights_yet", "No highlights yet."),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         return
     }
@@ -6842,14 +7137,18 @@ private fun SharedMobilePdfAnnotationsDrawerPage(
                 var menuExpanded by remember(annotation.id) { mutableStateOf(false) }
                 ListItem(
                     headlineContent = {
-                        Text(annotation.text.ifBlank { "Highlighted section" }, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            annotation.text.ifBlank {
+                                readerString("msg_highlighted_section_default", "Highlighted section")
+                            },
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     },
                     supportingContent = {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(12.dp).background(Color(annotation.colorArgb), CircleShape))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Page ${annotation.pageIndex + 1}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(readerString("pdf_page_short", "Page %1\$d", annotation.pageIndex + 1), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (annotation.comments.any { it.contents.isNotBlank() }) {
                                     Spacer(Modifier.width(8.dp)); Text("${annotation.comments.count { it.contents.isNotBlank() }} comments", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -6864,13 +7163,21 @@ private fun SharedMobilePdfAnnotationsDrawerPage(
                     },
                     trailingContent = {
                         Box {
-                            IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, "Highlight options") }
+                            IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, readerString("content_desc_more_options", "More options")) }
                             SharedDropdownMenu(menuExpanded, { menuExpanded = false }) {
                                 DropdownMenuItem(
-                                    text = { Text(if (annotation.note.isNullOrBlank()) "Add note" else "Edit note") },
+                                    text = {
+                                        Text(
+                                            if (annotation.note.isNullOrBlank()) {
+                                                readerString("menu_add_note", "Add Note")
+                                            } else {
+                                                readerString("menu_edit_note", "Edit Note")
+                                            }
+                                        )
+                                    },
                                     onClick = { menuExpanded = false; onEditNote(annotation) }
                                 )
-                                DropdownMenuItem(text = { Text("Delete") }, onClick = { menuExpanded = false; deleteTarget = annotation })
+                                DropdownMenuItem(text = { Text(readerString("action_delete", "Delete")) }, onClick = { menuExpanded = false; deleteTarget = annotation })
                             }
                         }
                     },
@@ -6883,10 +7190,10 @@ private fun SharedMobilePdfAnnotationsDrawerPage(
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete highlight?") },
-            text = { Text("This highlight, its note, and its comments will be removed.") },
-            confirmButton = { TextButton(onClick = { onDeleteHighlight(target); deleteTarget = null }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+            title = { Text(readerString("dialog_delete_highlight", "Delete Highlight?")) },
+            text = { Text(readerString("desktop_delete_highlight_desc", "This removes the highlight and its note.")) },
+            confirmButton = { TextButton(onClick = { onDeleteHighlight(target); deleteTarget = null }) { Text(readerString("action_delete", "Delete")) } },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text(readerString("action_cancel", "Cancel")) } }
         )
     }
 }

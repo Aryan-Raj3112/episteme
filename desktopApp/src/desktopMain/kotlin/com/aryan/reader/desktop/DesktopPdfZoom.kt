@@ -25,6 +25,42 @@ private const val DesktopPdfZoomGestureFrameMillis = 16L
 private const val DesktopPdfZoomPreviewTolerance = 0.0001f
 internal const val DesktopPdfPaginationFastFirstRenderMaxScale = 2.0f
 
+/**
+ * Rendered pixels the paginated render cache may hold around the active page.
+ *
+ * A letter page at the zoom ceiling renders at the 64M-pixel render budget on its own, so the cache
+ * keeps the active page plus whatever neighbours fit instead of a fixed page count.
+ */
+internal const val DesktopPdfPaginationRenderCachePixelBudget = 96_000_000L
+
+/**
+ * Cached pages to drop: those outside [radius] of [activePageIndex], then the pages farthest from it
+ * until [cachedPagePixels] fits [pixelBudget]. The active page render is never dropped.
+ */
+internal fun desktopPdfRenderCachePagesToEvict(
+    cachedPagePixels: Map<Int, Long>,
+    activePageIndex: Int,
+    radius: Int,
+    pixelBudget: Long
+): Set<Int> {
+    if (cachedPagePixels.isEmpty()) return emptySet()
+    val evicted = cachedPagePixels.keys
+        .filter { abs(it - activePageIndex) > radius }
+        .toMutableSet()
+    val kept = cachedPagePixels.filterKeys { it !in evicted }
+    var totalPixels = kept.values.sum()
+    val farthestFirst = kept.keys.sortedWith(
+        compareByDescending<Int> { abs(it - activePageIndex) }.thenByDescending { it }
+    )
+    for (page in farthestFirst) {
+        if (totalPixels <= pixelBudget) break
+        if (page == activePageIndex) continue
+        totalPixels -= kept.getValue(page)
+        evicted += page
+    }
+    return evicted
+}
+
 internal fun desktopPdfScrollZoomFactor(scrollDelta: Float): Float {
     if (!scrollDelta.isFinite() || abs(scrollDelta) < 0.01f) return 1f
     val normalizedDelta = scrollDelta.coerceIn(-8f, 8f)

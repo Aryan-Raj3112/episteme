@@ -24,14 +24,19 @@ data class LocalTtsInterruptionTransition(
 fun LocalTtsInterruptionState.reduce(
     event: LocalTtsInterruptionEvent,
 ): LocalTtsInterruptionTransition = when (event) {
-    is LocalTtsInterruptionEvent.Began -> LocalTtsInterruptionTransition(
-        state = copy(resumeWhenInterruptionEnds = event.playbackWasActive),
-        action = if (event.playbackWasActive) {
-            LocalTtsInterruptionAction.PAUSE
-        } else {
-            LocalTtsInterruptionAction.NONE
-        },
-    )
+    is LocalTtsInterruptionEvent.Began -> {
+        // Focus losses can overlap: an app already paused by a transient loss can receive a second
+        // Began with playbackWasActive=false. That must not erase the resume intent of the first.
+        val shouldResume = resumeWhenInterruptionEnds || event.playbackWasActive
+        LocalTtsInterruptionTransition(
+            state = copy(resumeWhenInterruptionEnds = shouldResume),
+            action = if (event.playbackWasActive) {
+                LocalTtsInterruptionAction.PAUSE
+            } else {
+                LocalTtsInterruptionAction.NONE
+            },
+        )
+    }
     is LocalTtsInterruptionEvent.Ended -> LocalTtsInterruptionTransition(
         state = LocalTtsInterruptionState(),
         action = if (resumeWhenInterruptionEnds && event.systemAllowsResume) {

@@ -20,6 +20,8 @@
 package com.aryan.reader
 
 import android.app.Application
+import com.aryan.reader.agent.AndroidAgentHost
+import com.aryan.reader.agent.AndroidAgentLogs
 import android.content.ComponentCallbacks2
 import android.util.Log
 import android.webkit.WebView
@@ -47,6 +49,16 @@ class MyApplication : Application(), ImageLoaderFactory, Configuration.Provider 
     @Volatile
     private var imageLoader: ImageLoader? = null
 
+    /**
+     * The screen that is in front, for the agent's look-and-press ops.
+     *
+     * Those ops need a window to read and a window to draw into a screenshot, and a view
+     * hierarchy is reachable from an Activity, not from a Context. Held weakly: a leaked
+     * Activity is worse than a missing screenshot.
+     */
+    @Volatile
+    private var currentActivity: java.lang.ref.WeakReference<android.app.Activity>? = null
+
     // WorkManager auto-init is disabled in the manifest so initialization
     // happens on first use through SafeWorkManager. This only supplies the
     // configuration; it never touches JobScheduler itself.
@@ -64,6 +76,26 @@ class MyApplication : Application(), ImageLoaderFactory, Configuration.Provider 
             SharedAndroidMobileEpubTtsFactory(::SharedMobileEpubTtsAdapter)
         )
         installSharedAndroidPdfOcrAdapter(SharedMobilePdfOcrAdapter)
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            // Tracked until the activity is destroyed, not until it pauses: a dozing screen
+            // pauses the app but its hierarchy is still there to read, and an agent poking
+            // at a stopped screen learns more than an agent told there is no screen.
+            override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) {
+                currentActivity = java.lang.ref.WeakReference(activity)
+            }
+
+            override fun onActivityDestroyed(activity: android.app.Activity) {
+                if (currentActivity?.get() === activity) currentActivity = null
+            }
+
+            override fun onActivityStarted(activity: android.app.Activity) = Unit
+            override fun onActivityResumed(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivityStopped(activity: android.app.Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) = Unit
+        })
+        AndroidAgentLogs.install(this)
+        AndroidAgentHost.install(this)
         AndroidBackupRestoreCoordinator.start(this)
         // The coordinator uses application lifecycle callbacks only; it never
         // retains an Activity.  MainViewModel supplies the signed-in Pro and
@@ -74,6 +106,9 @@ class MyApplication : Application(), ImageLoaderFactory, Configuration.Provider 
             WebView.setWebContentsDebuggingEnabled(true)
         }
     }
+
+    /** The resumed screen, or null when the app is in the background. */
+    fun screen(): android.app.Activity? = currentActivity?.get()
 
     override fun newImageLoader(): ImageLoader {
         Timber.d("MyApplication: Creating custom ImageLoader with SvgStringFetcher.")

@@ -587,13 +587,30 @@ internal fun PaginatedReaderContent(
         }
 
         val onGeneralTapCallback: (Offset) -> Unit = { offset ->
-            Timber.tag(TAG_PAGINATED_LINK_DIAG).d(
-                "page_general_tap source=content page=$bookPageIndex x=${offset.x.roundToInt()} y=${offset.y.roundToInt()}"
-            )
-            activeSelection = null
-            onTap(offset)
+            if (activeSelection != null) {
+                // A tap outside the selection menu only dismisses the selection; it must not
+                // also toggle the bars, turn a page or activate content under the finger.
+                activeSelection = null
+            } else {
+                Timber.tag(TAG_PAGINATED_LINK_DIAG).d(
+                    "page_general_tap source=content page=$bookPageIndex x=${offset.x.roundToInt()} y=${offset.y.roundToInt()}"
+                )
+                onTap(offset)
+            }
         }
-        val onLinkClickCallback: (String) -> Unit = { href ->
+        val onHighlightTapCallback: (UserHighlight, Rect) -> Unit = { highlight, _ ->
+            if (activeSelection != null) {
+                activeSelection = null
+            } else {
+                onNoteRequested(highlight.cfi)
+                activeSelection = null
+            }
+        }
+        val onLinkClickCallback: (String) -> Unit = link@{ href ->
+            if (activeSelection != null) {
+                activeSelection = null
+                return@link
+            }
             Timber.tag(TAG_PAGINATED_LINK_DIAG).d(
                 "link_click_callback page=$bookPageIndex currentPagerPage=${pagerState.currentPage} " +
                     "chapterPath=${currentChapterPath.orEmpty().readerLinkDiagPreview()} " +
@@ -715,12 +732,15 @@ internal fun PaginatedReaderContent(
                 Box(modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                     detectTapGestures(
                         onTap = { offset ->
-                            Timber.tag(TAG_PAGINATED_LINK_DIAG).d(
-                                "page_general_tap source=background page=$bookPageIndex " +
-                                    "x=${offset.x.roundToInt()} y=${offset.y.roundToInt()}"
-                            )
-                            activeSelection = null
-                            onTap(offset)
+                            if (activeSelection != null) {
+                                activeSelection = null
+                            } else {
+                                Timber.tag(TAG_PAGINATED_LINK_DIAG).d(
+                                    "page_general_tap source=background page=$bookPageIndex " +
+                                        "x=${offset.x.roundToInt()} y=${offset.y.roundToInt()}"
+                                )
+                                onTap(offset)
+                            }
                         })
                 })
                 Box(modifier = Modifier.fillMaxSize().padding(
@@ -762,10 +782,7 @@ internal fun PaginatedReaderContent(
                                     fallbackTextColor = effectiveText,
                                     onLinkClick = onLinkClickCallback,
                                     onGeneralTap = onGeneralTapCallback,
-                                    onHighlightClick = { highlight ->
-                                        onNoteRequested(highlight.cfi)
-                                        activeSelection = null
-                                    }
+                                    onHighlightClick = { highlight -> onHighlightTapCallback(highlight, Rect.Zero) }
                                 )
                             }
                         } else {
@@ -1087,10 +1104,7 @@ internal fun PaginatedReaderContent(
                                                 onSelectionChange = { sel ->
                                                     activeSelection = sel
                                                 },
-                                                onHighlightClick = { highlight, _ ->
-                                                    onNoteRequested(highlight.cfi)
-                                                    activeSelection = null
-                                                },
+                                                onHighlightClick = onHighlightTapCallback,
                                                 isDarkTheme = isDarkTheme,
                                                 themeBackgroundColor = effectiveBg,
                                                 themeTextColor = effectiveText,
@@ -1142,12 +1156,7 @@ internal fun PaginatedReaderContent(
                                                 onSelectionChange = { sel ->
                                                     activeSelection = sel
                                                 },
-                                                onHighlightClick = { highlight, _ ->
-                                                    onNoteRequested(
-                                                        highlight.cfi
-                                                    )
-                                                    activeSelection = null
-                                                },
+                                                onHighlightClick = onHighlightTapCallback,
                                                 isDarkTheme = isDarkTheme,
                                                 themeBackgroundColor = effectiveBg,
                                                 themeTextColor = effectiveText,
@@ -1200,10 +1209,7 @@ internal fun PaginatedReaderContent(
                                                 onSelectionChange = { sel ->
                                                     activeSelection = sel
                                                 },
-                                                onHighlightClick = { highlight, _ ->
-                                                    onNoteRequested(highlight.cfi)
-                                                    activeSelection = null
-                                                },
+                                                onHighlightClick = onHighlightTapCallback,
                                                 isDarkTheme = isDarkTheme,
                                                 themeBackgroundColor = effectiveBg,
                                                 themeTextColor = effectiveText,
@@ -1289,10 +1295,7 @@ internal fun PaginatedReaderContent(
                                                     onSelectionChange = { sel ->
                                                         activeSelection = sel
                                                     },
-                                                    onHighlightClick = { highlight, _ ->
-                                                        onNoteRequested(highlight.cfi)
-                                                        activeSelection = null
-                                                    },
+                                                    onHighlightClick = onHighlightTapCallback,
                                                     isDarkTheme = isDarkTheme,
                                                     themeBackgroundColor = effectiveBg,
                                                     themeTextColor = effectiveText,
@@ -1374,13 +1377,7 @@ internal fun PaginatedReaderContent(
                                                                 activeSelection =
                                                                     sel
                                                             },
-                                                            onHighlightClick = { highlight, _ ->
-                                                                onNoteRequested(
-                                                                    highlight.cfi
-                                                                )
-                                                                activeSelection =
-                                                                    null
-                                                            },
+                                                            onHighlightClick = onHighlightTapCallback,
                                                             isDarkTheme = isDarkTheme,
                                                             themeBackgroundColor = effectiveBg,
                                                             themeTextColor = effectiveText,

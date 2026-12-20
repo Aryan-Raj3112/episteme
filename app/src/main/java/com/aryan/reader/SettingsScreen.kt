@@ -1,5 +1,7 @@
 package com.aryan.reader
 
+import com.aryan.reader.agent.AndroidAgentHost
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -104,7 +106,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private const val ANDROID_SETTINGS_GLOBAL_BOOK_ID = "__global_reader_defaults__"
+internal const val ANDROID_SETTINGS_GLOBAL_BOOK_ID = "__global_reader_defaults__"
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
@@ -148,6 +150,8 @@ fun SettingsScreen(
     // Home > More owned the FPS toggle before that screen was retired; the store is
     // process-wide so Settings reads it to render the same switch state.
     val fpsOverlayEnabled = rememberDebugFpsEnabled()
+    // The switch is read once per visit; toggling it updates this so the row redraws.
+    var agentAccessEnabled by remember { mutableStateOf(AndroidAgentHost.isEnabled()) }
     val debugMarketingThemeEnabled by DebugMarketingThemeState.enabled.collectAsStateWithLifecycle()
     var epubReaderDefaults by remember(context, uiState.renderMode) {
         mutableStateOf(loadAndroidEpubReaderDefaultSettings(context, uiState.renderMode))
@@ -234,6 +238,7 @@ fun SettingsScreen(
         hideReaderAi,
         fpsOverlayEnabled,
         debugMarketingThemeEnabled,
+        agentAccessEnabled,
         settingsItemValues,
     ) {
         sharedSettingsHubModel(
@@ -242,6 +247,7 @@ fun SettingsScreen(
                 hideReaderAi = hideReaderAi,
                 fpsOverlayEnabled = fpsOverlayEnabled,
                 debugMarketingThemeEnabled = debugMarketingThemeEnabled,
+                agentAccessEnabled = agentAccessEnabled,
             ).copy(itemValues = settingsItemValues)
         )
     }
@@ -435,6 +441,10 @@ fun SettingsScreen(
                     SharedSettingsAction.EXPORT_LOGS -> viewModel.exportLogsToFile(context)
                     SharedSettingsAction.FPS_OVERLAY ->
                         DebugFpsStore.setEnabled(context, !fpsOverlayEnabled)
+                    SharedSettingsAction.AGENT_ACCESS -> {
+                        AndroidAgentHost.setEnabled(!agentAccessEnabled)
+                        agentAccessEnabled = AndroidAgentHost.isEnabled()
+                    }
                     SharedSettingsAction.DEBUG_MARKETING_THEME ->
                         DebugMarketingThemeStore.setEnabled(context, !debugMarketingThemeEnabled)
                     SharedSettingsAction.HELP_FEEDBACK -> navController.navigateIfReady(com.aryan.reader.shared.ui.SharedMobileAppDestination.FEEDBACK)
@@ -542,6 +552,7 @@ fun SettingsScreen(
             onSeedColorChanged = viewModel::setAppSeedColor,
             onCustomThemeAdded = viewModel::addCustomAppTheme,
             onCustomThemeDeleted = viewModel::deleteCustomAppTheme,
+            onWinterThemeChanged = viewModel::setAppWinterThemeEnabled,
             onDismiss = { showAppThemePanel = false }
         )
     }
@@ -596,36 +607,18 @@ fun SettingsScreen(
     }
 }
 
-private fun loadAndroidEpubReaderDefaultSettings(
+private fun saveAndroidPdfReaderDefaultSettings(
     context: Context,
-    renderMode: RenderMode
-): ReaderSettings {
-    val format = loadFormatSettings(context, ANDROID_SETTINGS_GLOBAL_BOOK_ID, isLocal = false)
-    val horizontalMargin = (48f * format.horizontalMargin).roundToInt().coerceIn(0, 160)
-    val verticalMargin = (48f * format.verticalMargin).roundToInt().coerceIn(0, 160)
-    val base = ReaderSettings(
-        fontSize = (18f * format.fontSize).roundToInt().coerceIn(12, 42),
-        fontWeight = format.fontWeight,
-        letterSpacing = format.letterSpacing,
-        lineSpacing = (1.45f * format.lineHeight).coerceIn(1.0f, 2.8f),
-        margin = max(horizontalMargin, verticalMargin),
-        readingMode = renderMode.toSharedReaderReadingMode(),
-        textAlign = format.textAlign.toSharedReaderTextAlign(),
-        fontFamily = format.toSharedFontFamilyName(),
-        paragraphSpacing = format.paragraphGap.coerceIn(0.5f, 2.5f),
-        imageScale = format.imageSize.coerceIn(0.5f, 2.0f),
-        horizontalMargin = horizontalMargin,
-        verticalMargin = verticalMargin,
-        themeId = loadReaderThemeId(context),
-        textureAlpha = (1f - loadGlobalTextureTransparency(context)).coerceIn(0f, 1f),
-        customFontPath = format.customPath?.takeIf { it.isNotBlank() },
-        systemUiMode = loadSystemUiMode(context),
-        pageInfoMode = loadPageInfoMode(context),
-        pageInfoPosition = loadPageInfoPosition(context),
-        seamlessChapterNavigation = loadPullToTurn(context),
-        chapterTurnDragMultiplier = loadPullToTurnMultiplier(context)
-    )
-    return readerThemeById(base.themeId)?.toReaderSettings(base) ?: base
+    settings: ReaderSettings
+) {
+    savePdfSystemUiMode(context, settings.systemUiMode)
+    savePdfThemeId(context, settings.themeId ?: "no_theme")
+    savePdfVerticalPageGapVisible(context, settings.pdfVerticalPageGapVisible)
+    savePdfPageNumberOverlayVisible(context, settings.pdfPageNumberOverlayVisible)
+    savePdfReverseColorMode(context, settings.pdfReverseColorMode)
+    saveExcludeImages(context, settings.pdfPreserveImageColors)
+    saveTapToNavigateSetting(context, settings.tapToNavigateEnabled)
+    saveGlobalTextureTransparency(context, 1f - settings.textureAlpha.coerceIn(0f, 1f))
 }
 
 private fun loadAndroidPdfReaderDefaultSettings(
@@ -644,47 +637,6 @@ private fun loadAndroidPdfReaderDefaultSettings(
     return BuiltInPdfReaderThemes.firstOrNull { it.id == base.themeId }?.toReaderSettings(base) ?: base
 }
 
-private fun saveAndroidEpubReaderDefaultSettings(
-    context: Context,
-    settings: ReaderSettings
-) {
-    saveReaderSettings(
-        context = context,
-        fontSize = (settings.fontSize / 18f).coerceIn(0.65f, 2.4f),
-        lineHeight = (settings.lineSpacing / 1.45f).coerceIn(0.7f, 2.0f),
-        paragraphGap = settings.paragraphSpacing.coerceIn(0.5f, 2.5f),
-        imageSize = settings.imageScale.coerceIn(0.5f, 2.0f),
-        horizontalMargin = (settings.resolvedHorizontalMargin / 48f).coerceIn(0f, 3.4f),
-        verticalMargin = (settings.resolvedVerticalMargin / 48f).coerceIn(0f, 3.4f),
-        fontFamily = settings.toAndroidReaderFont(),
-        customFontPath = settings.customFontPath,
-        textAlign = settings.textAlign.toAndroidTextAlign(),
-        fontWeight = settings.fontWeight,
-        letterSpacing = settings.letterSpacing
-    )
-    saveSystemUiMode(context, settings.systemUiMode)
-    savePageInfoMode(context, settings.pageInfoMode)
-    savePageInfoPosition(context, settings.pageInfoPosition)
-    savePullToTurn(context, settings.pullToTurnEnabled)
-    savePullToTurnMultiplier(context, settings.chapterTurnDragMultiplier)
-    saveReaderThemeId(context, settings.themeId ?: "system")
-    saveGlobalTextureTransparency(context, 1f - settings.textureAlpha.coerceIn(0f, 1f))
-}
-
-private fun saveAndroidPdfReaderDefaultSettings(
-    context: Context,
-    settings: ReaderSettings
-) {
-    savePdfSystemUiMode(context, settings.systemUiMode)
-    savePdfThemeId(context, settings.themeId ?: "no_theme")
-    savePdfVerticalPageGapVisible(context, settings.pdfVerticalPageGapVisible)
-    savePdfPageNumberOverlayVisible(context, settings.pdfPageNumberOverlayVisible)
-    savePdfReverseColorMode(context, settings.pdfReverseColorMode)
-    saveExcludeImages(context, settings.pdfPreserveImageColors)
-    saveTapToNavigateSetting(context, settings.tapToNavigateEnabled)
-    saveGlobalTextureTransparency(context, 1f - settings.textureAlpha.coerceIn(0f, 1f))
-}
-
 private fun List<CustomFontEntity>.toSharedCustomFontItems(): List<CustomFontItem> {
     return filterNot { it.isDeleted }
         .sortedBy { it.displayName.lowercase() }
@@ -701,12 +653,12 @@ private fun List<CustomFontEntity>.toSharedCustomFontItems(): List<CustomFontIte
         }
 }
 
-private fun AndroidFormatSettings.toSharedFontFamilyName(): String {
+internal fun AndroidFormatSettings.toSharedFontFamilyName(): String {
     return customPath?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() }
         ?: font.toReaderSettingsFontFamily()
 }
 
-private fun ReaderSettings.toAndroidReaderFont(): AndroidReaderFont {
+internal fun ReaderSettings.toAndroidReaderFont(): AndroidReaderFont {
     return when (fontFamily) {
         "Serif" -> AndroidReaderFont.LORA
         "Sans" -> AndroidReaderFont.LATO
@@ -715,7 +667,7 @@ private fun ReaderSettings.toAndroidReaderFont(): AndroidReaderFont {
     }
 }
 
-private fun SharedReaderTextAlign.toAndroidTextAlign(): AndroidReaderTextAlign {
+internal fun SharedReaderTextAlign.toAndroidTextAlign(): AndroidReaderTextAlign {
     return when (this) {
         SharedReaderTextAlign.JUSTIFY -> AndroidReaderTextAlign.JUSTIFY
         SharedReaderTextAlign.RIGHT -> AndroidReaderTextAlign.RIGHT
@@ -725,7 +677,7 @@ private fun SharedReaderTextAlign.toAndroidTextAlign(): AndroidReaderTextAlign {
     }
 }
 
-private fun RenderMode.toSharedReaderReadingMode(): ReaderReadingMode {
+internal fun RenderMode.toSharedReaderReadingMode(): ReaderReadingMode {
     return when (this) {
         RenderMode.PAGINATED -> ReaderReadingMode.PAGINATED
         RenderMode.VERTICAL_SCROLL -> ReaderReadingMode.VERTICAL

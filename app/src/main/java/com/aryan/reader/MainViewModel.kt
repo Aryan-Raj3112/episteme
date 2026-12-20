@@ -25,6 +25,7 @@ package com.aryan.reader
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import com.aryan.reader.agent.AndroidAgentHost
 import android.content.Intent
 import android.content.SharedPreferences
 import android.database.Cursor
@@ -115,6 +116,8 @@ import com.aryan.reader.pdf.toSharedPdfHighlightAnnotation
 import com.aryan.reader.pdf.PdfiumCoreProvider
 import com.aryan.reader.pdf.PdfiumEngineProvider
 import com.aryan.reader.pdf.PdfiumAnnotationExporter
+import com.aryan.reader.data.AndroidBookArtifactPaths
+import com.aryan.reader.pdf.PdfToHtmlGenerator
 import com.aryan.reader.pdf.ReflowWorker
 import com.aryan.reader.pdf.pdfLayoutDebugSummary
 import com.aryan.reader.pdf.remapPdfAnnotationsForLayoutChange
@@ -855,6 +858,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                 textDimFactorLight = prefs.getFloat(KEY_APP_TEXT_DIM_FACTOR_LIGHT, prefs.getFloat(KEY_APP_TEXT_DIM_FACTOR, 1.0f)),
                 textDimFactorDark = prefs.getFloat(KEY_APP_TEXT_DIM_FACTOR_DARK, prefs.getFloat(KEY_APP_TEXT_DIM_FACTOR, 1.0f)),
                 seedColor = if (prefs.contains(KEY_APP_SEED_COLOR)) androidx.compose.ui.graphics.Color(prefs.getInt(KEY_APP_SEED_COLOR, 0)) else null,
+                winterThemeEnabled = prefs.getBoolean(KEY_APP_WINTER_THEME_ENABLED, true),
                 fontPreference = loadAppFontPreference(prefs),
                 customThemes = loadCustomAppThemes(prefs),
             )
@@ -902,7 +906,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
     val incomingCloudFolderPrompt: StateFlow<CloudFolderIncomingFolderPrompt?> =
         _incomingCloudFolderPrompt.asStateFlow()
 
-    private suspend fun prepareBookForImport(externalUri: Uri): AndroidPreparedImport? = withContext(Dispatchers.IO) {
+    private suspend fun prepareBookForImport(externalUri: Uri): PreparedImport = withContext(Dispatchers.IO) {
         val displayName = getFileNameFromUri(externalUri, appContext)
         var type = getFileTypeFromUri(externalUri, appContext)
 
@@ -911,7 +915,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (hash == null) {
             Timber.e("Failed to process file hash for $externalUri")
-            return@withContext null
+            return@withContext PreparedImport.Unusable
         }
 
         val existingItem = bookStore.getFileByBookId(hash)
@@ -924,7 +928,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             } else {
                 Timber.i("Book with ID: $hash already exists. Skipping import.")
-                return@withContext null
+                return@withContext PreparedImport.Duplicate(bookId = hash)
             }
         }
 
@@ -935,27 +939,32 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             Timber.d("MainViewModel: Calibre processZip returned: $bundleResult")
 
             if (bundleResult != null) {
-                return@withContext AndroidPreparedImport(
-                    internalUri = bundleResult.internalBookUri,
-                    result = com.aryan.reader.shared.ImportResult(
-                        uriString = bundleResult.internalBookUri.toString(),
-                        bookId = hash,
-                        type = bundleResult.type,
-                    ),
-                    bundleResult = bundleResult
+                return@withContext PreparedImport.Ready(
+                    AndroidPreparedImport(
+                        internalUri = bundleResult.internalBookUri,
+                        result = com.aryan.reader.shared.ImportResult(
+                            uriString = bundleResult.internalBookUri.toString(),
+                            bookId = hash,
+                            type = bundleResult.type,
+                        ),
+                        bundleResult = bundleResult
+                    )
                 )
             }
             if (type == null) type = FileType.CBZ
         }
 
-        if (type == null) return@withContext null
+        if (type == null) return@withContext PreparedImport.Unusable
 
         Timber.i("Importing new book with ID: $hash")
-        val internalFile = bookImporter.importBook(externalUri) ?: return@withContext null
+        val internalFile = bookImporter.importBook(externalUri)
+            ?: return@withContext PreparedImport.Unusable
         val internalUri = internalFile.toUri()
-        return@withContext AndroidPreparedImport(
-            internalUri = internalUri,
-            result = com.aryan.reader.shared.ImportResult(internalUri.toString(), hash, type),
+        return@withContext PreparedImport.Ready(
+            AndroidPreparedImport(
+                internalUri = internalUri,
+                result = com.aryan.reader.shared.ImportResult(internalUri.toString(), hash, type),
+            )
         )
     }
 
@@ -1992,6 +2001,9 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         Timber.d("ViewModel instance created.")
+
+        // The agent endpoint reports the reader this screen is showing.
+        AndroidAgentHost.attach(this)
 
         // Library readiness drives the splash gate and defers heavy startup
         // work. Timeout guarantees the gate passes even on a slow DB.
@@ -5743,6 +5755,22 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             ?.let { accountId -> CloudFolderSyncPrefs.load(appContext, accountId) }
             ?: CloudFolderSyncSelection.Default
 
+    /**
+     * A setting changed outside the screen — an agent's write. The app's own writes already
+     * refresh the screen; this is the door the agent's come in by.
+     */
+    internal fun notifyAgentSettingsChanged() {
+        _prefsUpdateFlow.value = System.currentTimeMillis()
+    }
+
+    /**
+     * Syncs the library with the signed-in account now, the way a person's sync gesture does.
+     * Silence when there is nothing to sync to; the caller reports that before getting here.
+     */
+    fun syncLibraryWithCloud() {
+        syncWithCloud(showBanner = false)
+    }
+
     fun setCloudFolderSyncSelection(selection: CloudFolderSyncSelection) {
         val accountId = activeCloudFolderSyncAccountId() ?: run {
             Timber.w("Ignoring cloud-folder selection without an entitled Pro account")
@@ -7178,7 +7206,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             if (type == FileType.PDF) {
                 try {
                     appContext.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                        PdfiumEngineProvider.withPdfium {
+                        PdfiumEngineProvider.withPdfiumBackground {
                             PdfiumCoreProvider.core.newDocument(pfd).use { pdfDocument ->
                                 val meta = pdfDocument.getDocumentMeta()
 
@@ -7509,8 +7537,9 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
 
             withContext(Dispatchers.IO) {
                 for (externalUri in uris) {
-                    val importResult = prepareBookForImport(externalUri)
-                    if (importResult != null) {
+                    val prepared = prepareBookForImport(externalUri)
+                    if (prepared is PreparedImport.Ready) {
+                        val importResult = prepared.import
                         val internalUri = importResult.internalUri
                         val bookId = importResult.bookId
                         val type = importResult.type
@@ -7570,6 +7599,47 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
     }
+
+    /**
+     * Files [uris] into the library and reports what happened to each, without opening any of
+     * them. [onFilesSelected] is the person's path — it adds the books and leaves the feedback
+     * to a banner; an agent asks here so it can say which files landed.
+     */
+    suspend fun importIntoLibrary(uris: List<Uri>): List<LibraryImportOutcome> =
+        withContext(Dispatchers.IO) {
+            uris.map { uri ->
+                runCatching { prepareBookForImport(uri) }
+                    .fold(
+                        onSuccess = { prepared ->
+                            val ready = when (prepared) {
+                                is PreparedImport.Ready -> prepared.import
+                                is PreparedImport.Duplicate ->
+                                    return@fold LibraryImportOutcome.AlreadyPresent(prepared.bookId)
+                                PreparedImport.Unusable ->
+                                    return@fold LibraryImportOutcome.Failed(
+                                        appContext.getString(R.string.error_import_file_failed),
+                                    )
+                            }
+                            addFileToRecent(
+                                uri = ready.internalUri,
+                                type = ready.type,
+                                bookId = ready.bookId,
+                                customDisplayName = getFileNameFromUri(uri, appContext) ?: "Unknown File",
+                                isRecent = false,
+                                sourceFolderUri = null,
+                                bundleResult = ready.bundleResult,
+                            )
+                            LibraryImportOutcome.Imported(bookId = ready.bookId)
+                        },
+                        onFailure = { error ->
+                            LibraryImportOutcome.Failed(
+                                message = error.message
+                                    ?: appContext.getString(R.string.error_import_file_failed),
+                            )
+                        },
+                    )
+            }
+        }
 
     fun onFileSelected(
         uri: Uri,
@@ -7688,9 +7758,10 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val importResult = prepareBookForImport(externalUri)
+                val prepared = prepareBookForImport(externalUri)
 
-                if (importResult != null) {
+                if (prepared is PreparedImport.Ready) {
+                    val importResult = prepared.import
                     val internalUri = importResult.internalUri
                     val bookId = importResult.bookId
                     val type = importResult.type
@@ -7961,12 +8032,21 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val existing = bookStore.getFileByBookId(reflowBookId)
             if (existing != null) {
-                if (autoOpenPage != null) {
-                    switchToFileSeamlessly(existing, autoOpenPage)
+                // A Text View written by an older generator is rebuilt rather than served: the
+                // heuristics that decide lines, paragraphs and headings changed under it, and the
+                // reader cannot tell it is stale. Deleting the row also drops its cached chapters, so
+                // the rebuild starts from the PDF again.
+                if (existing.isStaleReflowOutput()) {
+                    Timber.tag("PdfToMdPerf").d("reflow output stale | rebuilding | bookId=$pdfBookId")
+                    bookStore.deleteFilePermanently(listOf(reflowBookId))
                 } else {
-                    onRecentFileClicked(existing)
+                    if (autoOpenPage != null) {
+                        switchToFileSeamlessly(existing, autoOpenPage)
+                    } else {
+                        onRecentFileClicked(existing)
+                    }
+                    return@launch
                 }
-                return@launch
             }
 
             val inputData =
@@ -8036,6 +8116,18 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+    }
+
+    /**
+     * Whether this book's Text View output was written by an older generator.
+     *
+     * Only a derived reading answers: the file lives beside the source's artifacts, and a missing file
+     * counts as stale so the worker simply rebuilds it.
+     */
+    private fun RecentFileItem.isStaleReflowOutput(): Boolean {
+        if (!bookId.endsWith("_reflow")) return false
+        val file = AndroidBookArtifactPaths.reflowFile(appContext.filesDir, bookId.removeSuffix("_reflow"))
+        return PdfToHtmlGenerator.isStale(file)
     }
 
     protected open suspend fun cleanupBookDataLocally(bookId: String) {
@@ -8644,6 +8736,12 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
                     cfiForWebView = cfiForWebView,
                     progress = progress
                 )
+                if (it.isDerivedReflowBookId()) {
+                    val sourcePdfId = it.removeSuffix("_reflow")
+                    if (bookStore.updatePdfReadingProgressFromReflow(sourcePdfId, progress)) {
+                        scheduleReadingPositionFlush(sourcePdfId, reason = "reflow_pdf_position")
+                    }
+                }
                 val writeResult = if (positionWritten) "success" else "missing"
                 logCloudSyncTrace {
                     "android.reader.position_save_done book=$it result=$writeResult " +
@@ -8820,8 +8918,13 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         job.start()
     }
 
-    suspend fun savePdfReadingPosition(uri: Uri, page: Int, totalPages: Int) {
-        val progress = com.aryan.reader.shared.pdfReadingProgressPercentage(page, totalPages)
+    suspend fun savePdfReadingPosition(
+        uri: Uri,
+        page: Int,
+        totalPages: Int,
+        progressPercentage: Float,
+    ) {
+        val progress = progressPercentage.coerceIn(0f, 100f)
         Timber.tag("PdfPositionDebug").i(
             "ViewModel: Save request triggered | Page: $page | Total: $totalPages | Progress: $progress | URI: ${uri.lastPathSegment}"
         )
@@ -9704,8 +9807,8 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
             val shelf = db.shelfDao().getShelfById(shelfId) ?: return@launch
             if (shelf.isSmart) return@launch
             val crossRefs = db.shelfDao().getCrossRefsForShelf(shelfId)
-            val manualOnlyBookIds = bookStore.getAllFilesForSync()
-                .filter { it.isManualOnlyReaderFile() }
+            val manualOnlyBookIds = bookStore.getAllBookNamesForFilter()
+                .filter { isManualOnlyReaderFileName(it.displayName) }
                 .mapTo(mutableSetOf()) { it.bookId }
             val bookIds = crossRefs.map { it.bookId }
                 .filterNot { it in manualOnlyBookIds }
@@ -9967,6 +10070,8 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        // The endpoint keeps running without a screen; it just has no reader to report.
+        AndroidAgentHost.attach(null)
         CloudFolderHeadListenerCoordinator.clearEligibility(appContext)
         prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         firestoreRepository.removeListener(feedbackListener)
@@ -10414,6 +10519,11 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setAppWinterThemeEnabled(enabled: Boolean) {
+        _internalState.update { it.withSharedAppAction(SharedAppAction.AppWinterThemeChanged(enabled)) }
+        prefs.edit { putBoolean(KEY_APP_WINTER_THEME_ENABLED, enabled) }
+    }
+
     fun addCustomAppTheme(theme: CustomAppTheme) {
         _internalState.update { it.withSharedAppAction(SharedAppAction.CustomAppThemeAdded(theme)) }
         val current = _internalState.value.customAppThemes
@@ -10654,6 +10764,7 @@ open class MainViewModel(application: Application) : AndroidViewModel(applicatio
         private const val KEY_APP_THEME_MODE = "app_theme_mode"
         private const val KEY_APP_CONTRAST_OPTION = "app_contrast_option"
         private const val KEY_APP_SEED_COLOR = "app_seed_color"
+        private const val KEY_APP_WINTER_THEME_ENABLED = "app_winter_theme_enabled"
         private const val KEY_APP_TEXT_DIM_FACTOR = "app_text_dim_factor"
         private const val KEY_APP_TEXT_DIM_FACTOR_LIGHT = "app_text_dim_factor_light"
         private const val KEY_APP_TEXT_DIM_FACTOR_DARK = "app_text_dim_factor_dark"

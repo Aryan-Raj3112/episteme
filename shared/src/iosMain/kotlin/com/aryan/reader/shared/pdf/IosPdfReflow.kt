@@ -85,6 +85,10 @@ internal suspend fun generateIosPdfReflowHtml(
             val headerFooterStrings = IosPdfiumRuntime.mutex.withLock {
                 detectIosReflowHeaderFooter(document, totalPages)
             }
+            // Same sample as the header/footer pass, so heading levels are relative to the passing.
+            val documentBaseSize = IosPdfiumRuntime.mutex.withLock {
+                detectIosDocumentBaseSize(document, totalPages)
+            }
 
             val output = StringBuilder()
             output.append(SharedPdfReflowHtml.buildGlobalHtmlHeader())
@@ -93,7 +97,7 @@ internal suspend fun generateIosPdfReflowHtml(
                 if (pageIndex > 0) output.append("\n<page-break></page-break>\n")
                 output.append(
                     IosPdfiumRuntime.mutex.withLock {
-                        extractIosReflowPage(document, pageIndex, pageIndex + 1, headerFooterStrings)
+                        extractIosReflowPage(document, pageIndex, pageIndex + 1, headerFooterStrings, documentBaseSize)
                     }
                 )
                 if (pageIndex % 5 == 0 || pageIndex == totalPages - 1) {
@@ -151,11 +155,43 @@ private fun detectIosReflowHeaderFooter(document: com.aryan.reader.shared.pdfium
     return SharedPdfReflowHtml.detectRepeatingHeaderFooter(samplePageLines)
 }
 
+/**
+ * Body type size over a sample of pages: the size carrying the most glyphs, with samples dominated by an
+ * outlier (a title page) left out. Null when no page yields type, which keeps the per-page fallback.
+ */
+private fun detectIosDocumentBaseSize(
+    document: com.aryan.reader.shared.pdfium.c.FPDF_DOCUMENT,
+    totalPages: Int,
+): Float? {
+    if (totalPages <= 0) return null
+    val step = maxOf(1, totalPages / 8)
+    val weights = HashMap<Int, Int>()
+    for (pageIndex in (0 until totalPages).filter { it % step == 0 }.take(8)) {
+        val page = FPDF_LoadPage(document, pageIndex) ?: continue
+        val textPage = com.aryan.reader.shared.pdfium.c.FPDFText_LoadPage(page)
+        if (textPage != null) {
+            try {
+                val charCount = FPDFText_CountChars(textPage)
+                for (index in 0 until charCount) {
+                    if (FPDFText_GetUnicode(textPage, index).toInt().toChar().isWhitespace()) continue
+                    val size = FPDFText_GetFontSize(textPage, index).toFloat().roundToInt().coerceAtLeast(1)
+                    weights[size] = (weights[size] ?: 0) + 1
+                }
+            } finally {
+                com.aryan.reader.shared.pdfium.c.FPDFText_ClosePage(textPage)
+            }
+        }
+        FPDF_ClosePage(page)
+    }
+    return weights.maxByOrNull { it.value }?.key?.toFloat()
+}
+
 private fun extractIosReflowPage(
     document: com.aryan.reader.shared.pdfium.c.FPDF_DOCUMENT,
     pageIndex: Int,
     pageNumber: Int,
     headerFooterStrings: Set<String>,
+    documentBaseSize: Float?,
 ): String {
     val page = FPDF_LoadPage(document, pageIndex)
         ?: return SharedPdfReflowHtml.buildEmptyPageSection(pageNumber)
@@ -167,6 +203,7 @@ private fun extractIosReflowPage(
             ?: return SharedPdfReflowHtml.buildPageHtml(
                 SharedPdfReflowPage(pageNumber, imageElements),
                 headerFooterStrings,
+                documentBaseSize,
             )
         try {
             val charCount = FPDFText_CountChars(textPage)
@@ -174,55 +211,56 @@ private fun extractIosReflowPage(
                 return SharedPdfReflowHtml.buildPageHtml(
                     SharedPdfReflowPage(pageNumber, imageElements),
                     headerFooterStrings,
+                    documentBaseSize,
                 )
             }
 
-            val rawText = buildString {
-                for (index in 0 until charCount) append(FPDFText_GetUnicode(textPage, index).toInt().toChar())
-            }
-            val actualCount = minOf(charCount, rawText.length)
+            val actualCount = charCount
             if (actualCount == 0) {
                 return SharedPdfReflowHtml.buildPageHtml(
                     SharedPdfReflowPage(pageNumber, imageElements),
                     headerFooterStrings,
+                    documentBaseSize,
                 )
             }
 
+            val texts = Array(actualCount) { index -> reflowCharText(textPage, index) }
             val sizes = FloatArray(actualCount)
             val weights = IntArray(actualCount)
             val italicFlags = IntArray(actualCount)
-            val boxTops = FloatArray(actualCount)
-            var boxesAvailable = true
+            // Boxes reach the shared builder as [left, right, bottom, top] in smallest-lower-left space,
+            // which is the orientation pdfium reports before this page is flipped through pageHeight.
+            val boxes = FloatArray(actualCount * 4) { Float.NaN }
             for (index in 0 until actualCount) {
                 sizes[index] = FPDFText_GetFontSize(textPage, index).toFloat()
                 weights[index] = FPDFText_GetFontWeight(textPage, index)
                 italicFlags[index] = reflowItalicFlag(textPage, index)
-                val top = reflowCharBoxTop(textPage, index)
-                if (top == null) {
-                    boxesAvailable = false
-                } else {
-                    boxTops[index] = pageHeight - top
+                reflowCharBox(textPage, index)?.let { box ->
+                    val offset = index * 4
+                    // SharedPdfReflowCharBox reads `[left, bottom, right, top]`. Listing image tops are
+                    // measured from the page's top edge, so both verticals are flipped through pageHeight
+                    // to compare the whole page in one orientation; the flip keeps bottom below top.
+                    boxes[offset] = box.left
+                    boxes[offset + 1] = pageHeight - box.bottom
+                    boxes[offset + 2] = box.right
+                    boxes[offset + 3] = pageHeight - box.top
                 }
             }
 
-            val textLines = buildReaderReflowTextLines(
-                rawText = rawText,
-                charCount = actualCount,
-                sizeAt = { index -> sizes[index] },
-                weightAt = { index -> weights[index] },
-                flagsAt = { index -> italicFlags[index] },
-                boxTopYAt = { index -> if (boxesAvailable) boxTops[index] else null },
+            val chars = IosReflowChars(texts, sizes, weights, italicFlags, boxes)
+            val page = SharedPdfReflowPage(
+                pageNumber,
+                sharedPdfReflowElementOrder(chars.lines() + imageElements)
             )
-
-            val elements = mutableListOf<SharedPdfReflowPageElement>()
-            elements.addAll(imageElements)
-            elements.addAll(textLines.map { line -> SharedPdfReflowTextElement(line) })
-            elements.sortByDescending { it.yPos }
-
+            // The emitter knows the document's body size and a raised reference is defined against it:
+            // it asks for the page again with that one extra fact, as Android does.
             return SharedPdfReflowHtml.buildPageHtml(
-                SharedPdfReflowPage(pageNumber, elements),
+                page,
                 headerFooterStrings,
-            )
+                documentBaseSize
+            ) { bodySize ->
+                sharedPdfReflowElementOrder(chars.lines(bodySize) + imageElements)
+            }
         } finally {
             com.aryan.reader.shared.pdfium.c.FPDFText_ClosePage(textPage)
         }
@@ -231,6 +269,41 @@ private fun extractIosReflowPage(
     } finally {
         FPDF_ClosePage(page)
     }
+}
+
+private class IosReflowChars(
+    private val texts: Array<String>,
+    private val sizes: FloatArray,
+    private val weights: IntArray,
+    private val italicFlags: IntArray,
+    private val boxes: FloatArray
+) {
+    private fun textAt(index: Int): String = texts[index]
+    private fun sizeAt(index: Int): Float = sizes[index]
+    private fun topAt(index: Int): Float = SharedPdfReflowCharBox(boxes, index).top
+    private fun leftAt(index: Int): Float = SharedPdfReflowCharBox(boxes, index).left
+
+    /**
+     * This page's lines.
+     *
+     * @param bodySize the document's body size once the emitter has it; null resolves the lines as
+     * they are, with no footnote cues.
+     */
+    fun lines(bodySize: Float? = null): List<SharedPdfReflowTextElement> =
+        buildReaderReflowTextLines(
+            count = texts.size,
+            textAt = ::textAt,
+            sizeAt = ::sizeAt,
+            boldAt = { index -> weights[index] > 600 },
+            italicAt = { index -> (italicFlags[index] and 64) != 0 },
+            penXAt = ::leftAt,
+            glyphTopAt = ::topAt,
+            isWrapped = true,
+            glyphRightAt = { index: Int -> SharedPdfReflowCharBox(boxes, index).right },
+            spanCueAt = bodySize?.let { size ->
+                sharedPdfReflowSpanCueResolver(texts.size, ::textAt, ::sizeAt, ::topAt, ::leftAt, size)
+            }
+        ).map(::SharedPdfReflowTextElement)
 }
 
 private fun reflowItalicFlag(textPage: com.aryan.reader.shared.pdfium.c.FPDF_TEXTPAGE, index: Int): Int {
@@ -242,14 +315,45 @@ private fun reflowItalicFlag(textPage: com.aryan.reader.shared.pdfium.c.FPDF_TEX
     }
 }
 
-private fun reflowCharBoxTop(textPage: com.aryan.reader.shared.pdfium.c.FPDF_TEXTPAGE, index: Int): Float? {
-    return memScoped {
-        val left = alloc<DoubleVar>()
-        val right = alloc<DoubleVar>()
-        val bottom = alloc<DoubleVar>()
-        val top = alloc<DoubleVar>()
-        val ok = FPDFText_GetCharBox(textPage, index, left.ptr, right.ptr, bottom.ptr, top.ptr)
-        if (ok != 0) top.value.toFloat() else null
+private data class IosReflowCharBox(
+    val left: Float,
+    /** pdfium's own lower-left bottom, before any orientation flip. */
+    val bottom: Float,
+    val right: Float,
+    val top: Float,
+)
+
+private fun reflowCharBox(
+    textPage: com.aryan.reader.shared.pdfium.c.FPDF_TEXTPAGE,
+    index: Int,
+): IosReflowCharBox? = memScoped {
+    val left = alloc<DoubleVar>()
+    val right = alloc<DoubleVar>()
+    val bottom = alloc<DoubleVar>()
+    val top = alloc<DoubleVar>()
+    val ok = FPDFText_GetCharBox(textPage, index, left.ptr, right.ptr, bottom.ptr, top.ptr)
+    if (ok == 0) return@memScoped null
+    IosReflowCharBox(
+        left = left.value.toFloat(),
+        bottom = bottom.value.toFloat(),
+        right = right.value.toFloat(),
+        top = top.value.toFloat(),
+    )
+}
+
+/** One character normalised for Text View; an empty string means the character is dropped. */
+private fun reflowCharText(
+    textPage: com.aryan.reader.shared.pdfium.c.FPDF_TEXTPAGE,
+    index: Int,
+): String {
+    val character = FPDFText_GetUnicode(textPage, index).toInt().toChar()
+    return when {
+        character.code == 0 -> ""
+        character == '\r' || character == '\n' -> character.toString()
+        isReflowJunkCode(character.code) -> ""
+        character == '\u00A0' || character == '\u0009' -> " "
+        // A soft hyphen stays: it is the line-end break opportunity the paragraph joiner reads.
+        else -> character.toString()
     }
 }
 
@@ -265,25 +369,32 @@ private fun extractIosReflowImages(
         val pageObject = FPDFPage_GetObject(page, objectIndex) ?: continue
         if (FPDFPageObj_GetType(pageObject) != FPDF_PAGEOBJ_IMAGE) continue
         val bounds = reflowObjectBounds(pageObject, pageHeight) ?: continue
-        if (bounds.width <= 0 || bounds.height <= 0 || bounds.width > 4096 || bounds.height > 4096) continue
+        if (bounds.width > 4096 || bounds.height > 4096) continue
+        // The same policy Android uses: skip what is too small to be a figure, cap the stored width.
+        val plan = sharedPdfReflowImagePlan(bounds.width, bounds.height) ?: continue
 
-        val bitmap = FPDFBitmap_Create(bounds.width, bounds.height, FPDFBitmap_BGRA) ?: continue
+        // Rendered straight at the size that will be stored: a pdfium render already resamples, so
+        // scaling afterwards would only throw away bytes that were about to be discarded anyway.
+        val storageWidth = (bounds.width * minOf(1f, plan.ratio)).roundToInt().coerceAtLeast(1)
+        val storageHeight = (bounds.height * minOf(1f, plan.ratio)).roundToInt().coerceAtLeast(1)
+        val bitmap = FPDFBitmap_Create(storageWidth, storageHeight, FPDFBitmap_BGRA) ?: continue
         try {
-            FPDF_RenderPageBitmap(bitmap, page, bounds.left, bounds.top, bounds.width, bounds.height, 0, 0)
+            FPDF_RenderPageBitmap(bitmap, page, bounds.left, bounds.top, storageWidth, storageHeight, 0, 0)
             val buffer = FPDFBitmap_GetBuffer(bitmap) ?: continue
-            val bytes = ByteArray(bounds.width * bounds.height * 4)
+            val bytes = ByteArray(storageWidth * storageHeight * 4)
             if (bytes.isNotEmpty()) {
                 bytes.usePinned { pinned ->
                     platform.posix.memcpy(pinned.addressOf(0), buffer, bytes.size.toULong())
                 }
             }
-            val jpegBase64 = reflowJpegBase64(bytes, bounds.width, bounds.height) ?: continue
+            val jpegBase64 = reflowJpegBase64(bytes, storageWidth, storageHeight, plan.quality) ?: continue
             images.add(
                 SharedPdfReflowImageElement(
                     base64Data = jpegBase64,
-                    width = bounds.width,
-                    height = bounds.height,
-                    yPos = bounds.top.toFloat(),
+                    // The page reserves the raster's own size; only the stored bytes are scaled.
+                    width = plan.layoutWidth,
+                    height = plan.layoutHeight,
+                    orderY = bounds.top.toFloat(),
                 )
             )
         } finally {
@@ -324,7 +435,7 @@ private fun reflowObjectBounds(
     }
 }
 
-private fun reflowJpegBase64(bgraBytes: ByteArray, width: Int, height: Int): String? {
+private fun reflowJpegBase64(bgraBytes: ByteArray, width: Int, height: Int, quality: Int): String? {
     if (bgraBytes.isEmpty()) return null
     val uBytes = bgraBytes.toUByteArray()
     val data = uBytes.usePinned { pinned ->
@@ -347,7 +458,7 @@ private fun reflowJpegBase64(bgraBytes: ByteArray, width: Int, height: Int): Str
         intent = CGColorRenderingIntent.kCGRenderingIntentDefault,
     ) ?: return null
     val uiImage = UIImage.imageWithCGImage(image) ?: return null
-    val jpegData = UIImageJPEGRepresentation(uiImage, 0.8) ?: return null
+    val jpegData = UIImageJPEGRepresentation(uiImage, quality / 100.0) ?: return null
     val length = jpegData.length.toInt()
     if (length <= 0) return null
     val bytes = ByteArray(length)

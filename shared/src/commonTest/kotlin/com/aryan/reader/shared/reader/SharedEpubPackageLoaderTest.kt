@@ -587,7 +587,7 @@ class SharedEpubPackageLoaderTest {
     }
 
     @Test
-    fun `epub3 nav without ncx keeps Android heading titles and empty toc`() {
+    fun `epub3 nav without ncx builds the toc from the navigation document`() {
         val archive = MapEpubArchive(
             mapOf(
                 "META-INF/container.xml" to """
@@ -637,15 +637,174 @@ class SharedEpubPackageLoaderTest {
         assertEquals("Complete & Styled", book.title)
         assertEquals("Reader Author", book.author)
         assertEquals(2, book.chapters.size)
-        assertEquals("Chapter One", book.chapters[0].title)
+        assertEquals("Opening", book.chapters[0].title)
         assertTrue(book.chapters[0].htmlContent.contains("<div class=\"empty\"></div>"))
         assertTrue(book.chapters[0].htmlContent.contains("<p class=\"lead\">Styled text.</p>"))
         assertTrue(book.chapters[0].htmlContent.contains(sharedEpubResourceUrl("book-id", "OPS/images/cover.png")))
         assertFalse(book.chapters[0].htmlContent.contains("<script", ignoreCase = true))
         assertTrue(book.css.values.single().contains(sharedEpubResourceUrl("book-id", "OPS/images/cover.png")))
-        assertEquals(emptyList(), book.tableOfContents)
+        // The nav supplies both rows, and its label replaces the heading-derived title. The second
+        // label's nested `<span>` must flatten into the same line the drawer renders.
+        assertEquals(
+            listOf(
+                SharedEpubTocEntry("Opening", "OPS/text/chapter1.xhtml", "opening", 0),
+                SharedEpubTocEntry("Second Styled Section", "OPS/text/chapter2.xhtml", null, 0)
+            ),
+            book.tableOfContents
+        )
+        assertEquals("Opening", book.chapters[0].title)
+        assertEquals("Second Styled Section", book.chapters[1].title)
         assertEquals(listOf(MobileEpubImage("OPS/images/cover.png")), book.images)
         assertEquals("OPS/images/cover.png", book.coverImagePath)
+    }
+
+    /** A minimal EPUB 3 package whose TOC lives in `nav.xhtml`, plus `extraEntries` for variants. */
+    private fun epub3NavArchive(
+        nav: String,
+        navItemAttributes: String = "properties=\"nav\"",
+        extraEntries: Map<String, ByteArray> = emptyMap(),
+        shouldUseToc: Boolean = true
+    ): SharedEpubBook = SharedEpubPackageLoader.load(
+        MapEpubArchive(
+            mapOf(
+                "META-INF/container.xml" to """
+                    <container><rootfiles><rootfile full-path="OPS/package.opf"/></rootfiles></container>
+                """.trimIndent().encodeToByteArray(),
+                "OPS/package.opf" to """
+                    <package><metadata><title>Nav Book</title></metadata><manifest>
+                      <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" $navItemAttributes/>
+                      <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+                      <item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/>
+                    </manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>
+                """.trimIndent().encodeToByteArray(),
+                "OPS/nav.xhtml" to nav.encodeToByteArray(),
+                "OPS/text/c1.xhtml" to "<html><body><h1>One</h1><p>Text.</p></body></html>".encodeToByteArray(),
+                "OPS/text/c2.xhtml" to "<html><body><h2>Two</h2><p>Text.</p></body></html>".encodeToByteArray()
+            ) + extraEntries
+        ),
+        "nav-book",
+        "nav-book.epub",
+        shouldUseToc = shouldUseToc
+    )
+
+    @Test
+    fun `epub3 nav keeps nesting and lifts children of a span group header`() {
+        val book = epub3NavArchive(
+            nav = """
+                <html><body>
+                  <nav epub:type="landmarks"><ol><li><a href="text/c2.xhtml">Landmark</a></li></ol></nav>
+                  <nav epub:type="toc"><ol>
+                    <li><a href="text/c1.xhtml">Part</a>
+                      <ol>
+                        <li><span>Group</span>
+                          <ol><li><a href="text/c2.xhtml#deep">Chapter</a></li></ol>
+                        </li>
+                      </ol>
+                    </li>
+                  </ol></nav>
+                </body></html>
+            """.trimIndent()
+        )
+
+        // The `landmarks` nav is not the TOC. The span header owns no row of its own, so the row it
+        // groups surfaces one level below it: the drawer renders it indented under "Part".
+        assertEquals(
+            listOf(
+                SharedEpubTocEntry("Part", "OPS/text/c1.xhtml", null, 0),
+                SharedEpubTocEntry("Chapter", "OPS/text/c2.xhtml", "deep", 1)
+            ),
+            book.tableOfContents
+        )
+    }
+
+    @Test
+    fun `epub3 nav wins over ncx and keeps nav labels`() {
+        val book = epub3NavArchive(
+            nav = """
+                <html><body><nav epub:type="toc"><ol>
+                  <li><a href="text/c1.xhtml">Nav One</a></li>
+                  <li><a href="text/c2.xhtml">Nav Two</a></li>
+                </ol></nav></body></html>
+            """.trimIndent(),
+            extraEntries = mapOf(
+                "OPS/toc.ncx" to """
+                    <ncx><navMap>
+                      <navPoint><navLabel><text>Ncx One</text></navLabel><content src="text/c1.xhtml"/></navPoint>
+                      <navPoint><navLabel><text>Ncx Two</text></navLabel><content src="text/c2.xhtml"/></navPoint>
+                    </navMap><pageList>
+                      <pageTarget id="p1" value="1"><navLabel><text>Page</text></navLabel><content src="text/c2.xhtml#p1"/></pageTarget>
+                    </pageList></ncx>
+                """.trimIndent().encodeToByteArray()
+            )
+        )
+
+        assertEquals(listOf("Nav One", "Nav Two"), book.chapters.map { it.title })
+        assertEquals(listOf("Nav One", "Nav Two"), book.tableOfContents.map { it.label })
+    }
+
+    @Test
+    fun `epub3 nav whose targets mostly miss the archive falls back to ncx`() {
+        val book = epub3NavArchive(
+            nav = """
+                <html><body><nav epub:type="toc"><ol>
+                  <li><a href="text/gone1.xhtml">Gone One</a></li>
+                  <li><a href="text/gone2.xhtml">Gone Two</a></li>
+                  <li><a href="text/c1.xhtml">Reachable</a></li>
+                </ol></nav></body></html>
+            """.trimIndent(),
+            extraEntries = mapOf(
+                "OPS/toc.ncx" to """
+                    <ncx><navMap>
+                      <navPoint><navLabel><text>Ncx One</text></navLabel><content src="text/c1.xhtml"/></navPoint>
+                      <navPoint><navLabel><text>Ncx Two</text></navLabel><content src="text/c2.xhtml"/></navPoint>
+                    </navMap></ncx>
+                """.trimIndent().encodeToByteArray()
+            )
+        )
+
+        // The nav is rejected, so nothing of it reaches the books: no nav label may title a chapter.
+        assertFalse(book.chapters.any { it.title in setOf("Gone One", "Gone Two", "Reachable") })
+    }
+
+    @Test
+    fun `epub3 nav property token is read from a space separated list`() {
+        val nav = """
+            <html><body><nav epub:type="toc"><ol>
+              <li><a href="text/c1.xhtml">Only One</a></li>
+            </ol></nav></body></html>
+        """.trimIndent()
+
+        listOf("properties=\"scripted nav\"", "properties=\"nav  scripted\"", "properties=\"NAV\"").forEach {
+            assertEquals("Only One", epub3NavArchive(nav, it).chapters.first().title, it)
+        }
+        // A token that merely starts with "nav" is not the nav property, so no TOC is derived.
+        assertEquals(emptyList(), epub3NavArchive(nav, "properties=\"navigation\"").tableOfContents)
+    }
+
+    @Test
+    fun `legacy package without a nav item keeps reading through ncx`() {
+        val archive = MapEpubArchive(
+            mapOf(
+                "META-INF/container.xml" to "<container><rootfiles><rootfile full-path='content.opf'/></rootfiles></container>".encodeToByteArray(),
+                "content.opf" to """
+                    <package><metadata><title>EPUB Two</title></metadata><manifest>
+                      <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                      <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+                    </manifest><spine toc="ncx"><itemref idref="one"/></spine></package>
+                """.trimIndent().encodeToByteArray(),
+                "toc.ncx" to """
+                    <ncx><navMap>
+                      <navPoint><navLabel><text>Ncx One</text></navLabel><content src="one.xhtml"/></navPoint>
+                    </navMap></ncx>
+                """.trimIndent().encodeToByteArray(),
+                "one.xhtml" to "<html><body><h1>One</h1><p>Text.</p></body></html>".encodeToByteArray()
+            )
+        )
+
+        val book = SharedEpubPackageLoader.load(archive, "epub-two", "epub-two.epub")
+
+        assertEquals(listOf("Ncx One"), book.chapters.map { it.title })
+        assertEquals(listOf("Ncx One"), book.tableOfContents.map { it.label })
     }
 
     @Test

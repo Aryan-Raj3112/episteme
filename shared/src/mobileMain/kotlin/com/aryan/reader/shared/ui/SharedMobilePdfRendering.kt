@@ -185,6 +185,7 @@ import com.aryan.reader.shared.pdf.PdfPageBounds
 import com.aryan.reader.shared.pdf.PdfPagePoint
 import com.aryan.reader.shared.pdf.RealisticPdfPageTurnAnimationSpec
 import com.aryan.reader.shared.pdf.pdfPaginatedPagePaperColor
+import com.aryan.reader.shared.pdf.pdfPaginatedViewerBackgroundColor
 import com.aryan.reader.shared.pdf.shouldPlayRealisticPdfPageTurn
 import com.aryan.reader.shared.pdf.pdfPagerTurnStackOrder
 import com.aryan.reader.shared.pdf.sharedPdfSnapHighlighterPoint
@@ -274,9 +275,10 @@ internal fun sharedMobilePdfThumbnailBlendMode(theme: ReaderTheme): BlendMode {
 
 @Composable
 internal fun sharedMobilePdfViewerBackground(theme: ReaderTheme, displayMode: PdfDisplayMode): Color {
+    if (displayMode == PdfDisplayMode.PAGINATION) return pdfPaginatedViewerBackgroundColor(theme)
     return when (theme.id) {
-        "no_theme", "system" -> if (displayMode == PdfDisplayMode.VERTICAL_SCROLL) MaterialTheme.colorScheme.surfaceContainer else Color.Black
-        "reverse" -> if (displayMode == PdfDisplayMode.VERTICAL_SCROLL) Color.Black else Color.White
+        "no_theme", "system" -> MaterialTheme.colorScheme.surfaceContainer
+        "reverse" -> Color.Black
         else -> theme.backgroundColor.takeIf { it.isSpecified } ?: Color.White
     }
 }
@@ -808,6 +810,11 @@ internal fun SharedMobilePdfVerticalPages(
     showAllTextHighlights: Boolean = false,
     onAllTextHighlightsLoadingChange: (Boolean) -> Unit = {},
     onToggleChrome: () -> Unit,
+    // Dismisses any active text selection/menu from the screen (a tap outside the page canvas or
+    // on another page): the dismissing tap must only clear the selection.
+    textSelectionClearTrigger: Long = 0L,
+    onTextSelectionActiveChange: (pageIndex: Int, active: Boolean) -> Unit = { _, _ -> },
+    isTextSelectionActiveElsewhere: (pageIndex: Int) -> Boolean = { false },
     modifier: Modifier = Modifier,
     eraserStrokeWidth: Float = SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
     onInkStrokeStart: (Int) -> Boolean = { false },
@@ -1050,6 +1057,9 @@ internal fun SharedMobilePdfVerticalPages(
                             showAllTextHighlights = showAllTextHighlights,
                             onAllTextHighlightsLoadingChange = onAllTextHighlightsLoadingChange,
                             onSelectionDragActiveChange = { selectionDragActive = it },
+                            textSelectionClearTrigger = textSelectionClearTrigger,
+                            onTextSelectionActiveChange = onTextSelectionActiveChange,
+                            isTextSelectionActiveElsewhere = isTextSelectionActiveElsewhere,
                             eraserStrokeWidth = eraserStrokeWidth,
                             onInkStrokeStart = onInkStrokeStart,
                             onEraseAnnotations = onEraseAnnotations,
@@ -1238,6 +1248,9 @@ internal fun SharedMobilePdfPaginatedPages(
     eraserStrokeWidth: Float = SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
     onInkStrokeStart: (Int) -> Boolean = { false },
     onEraseAnnotations: (Int, Set<String>) -> Unit = { _, _ -> },
+    textSelectionClearTrigger: Long = 0L,
+    onTextSelectionActiveChange: (pageIndex: Int, active: Boolean) -> Unit = { _, _ -> },
+    isTextSelectionActiveElsewhere: (pageIndex: Int) -> Boolean = { false },
     /**
      * SELECT-tool host forwarded to every page surface (null when inactive).
      */
@@ -1280,9 +1293,11 @@ internal fun SharedMobilePdfPaginatedPages(
         if (isPagerDragged) onManualPageTurnStarted()
     }
     // Android-benchmark realistic page turn: pager pages read their continuous
-    // offset and render the curl while the turn animates. Disabled while zoomed
-    // because the zoom camera would rescale the curl's counter-translation.
-    val realisticTurnActive = pageTurnAnimationEnabled && !zoomCamera.isZoomed()
+    // offset and render the curl while the turn animates. Purely a rendering policy:
+    // it must not depend on the zoom scale. Gating it on `isZoomed()` swapped the
+    // slot's geometry on the first zoom frame, re-measuring the page mid-pinch, and
+    // page turns already require an unzoomed camera (pager userScrollEnabled).
+    val realisticTurnActive = pageTurnAnimationEnabled
     val latestRealisticTurnActive by rememberUpdatedState(realisticTurnActive)
     val pagePaperColor = pdfPaginatedPagePaperColor(activeTheme)
     var pageTurnTouchY by remember(book.id) { mutableStateOf<Float?>(null) }
@@ -1646,6 +1661,9 @@ internal fun SharedMobilePdfPaginatedPages(
                                     showAllTextHighlights = showAllTextHighlights,
                                     onAllTextHighlightsLoadingChange = onAllTextHighlightsLoadingChange,
                                     onSelectionDragActiveChange = { paginatedSelectionDragActive = it },
+                                    textSelectionClearTrigger = textSelectionClearTrigger,
+                                    onTextSelectionActiveChange = onTextSelectionActiveChange,
+                                    isTextSelectionActiveElsewhere = isTextSelectionActiveElsewhere,
                                     eraserStrokeWidth = eraserStrokeWidth,
                                     onInkStrokeStart = onInkStrokeStart,
                                     onEraseAnnotations = onEraseAnnotations,
@@ -2341,6 +2359,9 @@ internal fun SharedMobilePdfPageSurface(
     showAllTextHighlights: Boolean = false,
     onAllTextHighlightsLoadingChange: (Boolean) -> Unit = {},
     onSelectionDragActiveChange: (Boolean) -> Unit = {},
+    textSelectionClearTrigger: Long = 0L,
+    onTextSelectionActiveChange: (pageIndex: Int, active: Boolean) -> Unit = { _, _ -> },
+    isTextSelectionActiveElsewhere: (pageIndex: Int) -> Boolean = { false },
     modifier: Modifier = Modifier,
     eraserStrokeWidth: Float = SharedPdfAnnotationDefaults.configFor(PdfInkTool.ERASER).strokeWidth,
     onInkStrokeStart: (Int) -> Boolean = { false },
@@ -3251,6 +3272,11 @@ internal fun SharedMobilePdfPageSurface(
                 onAiDefine = onAiDefine,
                 onClipboardError = onClipboardError,
                 onSelectionDragActiveChange = onSelectionDragActiveChange,
+                clearSelectionTrigger = textSelectionClearTrigger,
+                onSelectionActiveChange = { active ->
+                    onTextSelectionActiveChange(pageIndex, active)
+                },
+                isSelectionActiveElsewhere = { isTextSelectionActiveElsewhere(pageIndex) },
                 modifier = Modifier.fillMaxSize()
             )
             if (showPageNumberOverlay) {

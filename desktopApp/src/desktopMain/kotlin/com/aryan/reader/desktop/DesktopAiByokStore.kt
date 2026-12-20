@@ -3,6 +3,10 @@ package com.aryan.reader.desktop
 import com.aryan.reader.shared.DEFAULT_CLOUD_TTS_SPEAKER_ID
 import com.aryan.reader.shared.GEMINI_CLOUD_TTS_MODEL_ID
 import com.aryan.reader.shared.ReaderAiByokSettings
+import com.aryan.reader.shared.decodeReaderAiCustomModels
+import com.aryan.reader.shared.decodeReaderAiCustomProviders
+import com.aryan.reader.shared.encodeReaderAiCustomModels
+import com.aryan.reader.shared.encodeReaderAiCustomProviders
 import com.sun.jna.Library
 import com.sun.jna.Memory
 import com.sun.jna.Native
@@ -67,7 +71,15 @@ internal class DesktopAiByokStore(
                 recapModel = properties.getProperty("recapModel", ""),
                 ttsModel = properties.getProperty("ttsModel", ""),
                 hideReaderAiFeatures = properties.getProperty("hideReaderAiFeatures", "false").toBooleanStrictOrNull() ?: false,
-                ttsSpeakerId = properties.getProperty("ttsSpeakerId", DEFAULT_CLOUD_TTS_SPEAKER_ID)
+                ttsSpeakerId = properties.getProperty("ttsSpeakerId", DEFAULT_CLOUD_TTS_SPEAKER_ID),
+                customProviders = decodeReaderAiCustomProviders(
+                    properties.getProperty("customProvidersProtected", "")
+                        .takeIf { it.isNotBlank() }
+                        ?.let { runCatching { secretCodec.unprotect("customProvidersProtected", it) }.getOrDefault("") }
+                        .orEmpty(),
+                ),
+                customModels = decodeReaderAiCustomModels(properties.getProperty("customModels", "")),
+                customTtsModels = decodeReaderAiCustomModels(properties.getProperty("customTtsModels", "")),
             ).sanitized()
             val settings = if (loadedSettings.geminiKey.isNotBlank() && loadedSettings.ttsModel.isBlank()) {
                 loadedSettings.copy(ttsModel = GEMINI_CLOUD_TTS_MODEL_ID)
@@ -112,6 +124,17 @@ internal class DesktopAiByokStore(
             setProperty("ttsModel", sanitized.ttsModel)
             setProperty("hideReaderAiFeatures", sanitized.hideReaderAiFeatures.toString())
             setProperty("ttsSpeakerId", sanitized.ttsSpeakerId)
+            setProperty("customModels", encodeReaderAiCustomModels(sanitized.customModels))
+            setProperty("customTtsModels", encodeReaderAiCustomModels(sanitized.customTtsModels))
+            runCatching {
+                setProperty(
+                    "customProvidersProtected",
+                    secretCodec.protect(
+                        "customProvidersProtected",
+                        encodeReaderAiCustomProviders(sanitized.customProviders),
+                    ),
+                )
+            }
         }
         settingsFile.parentFile?.mkdirs()
         settingsFile.storePropertiesAtomically(properties, "Episteme desktop AI keys and models")

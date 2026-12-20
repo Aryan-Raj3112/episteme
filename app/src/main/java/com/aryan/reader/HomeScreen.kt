@@ -87,6 +87,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.core.os.LocaleListCompat
 import androidx.navigation.NavHostController
 import com.aryan.reader.data.RecentFileItem
@@ -127,7 +128,7 @@ fun RecentFileCard(
     isDownloading: Boolean,
     usePdfFileNameAsDisplayName: Boolean = false,
 ) {
-    val progressPercent = item.progressPercentage?.takeIf { it > 0f }?.coerceIn(0f, 100f)?.toInt()
+    val progressPercent = item.progressPercentage?.takeIf { it > 0f }?.coerceIn(0f, 100f)?.roundToInt()
     val authorText = item.author?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) } ?: " "
     com.aryan.reader.shared.ui.SharedAndroidHomeRecentCard(
         bookId = item.bookId,
@@ -732,6 +733,7 @@ fun AppThemeBottomSheet(
     onSeedColorChanged: (Color?) -> Unit,
     onCustomThemeAdded: (CustomAppTheme) -> Unit,
     onCustomThemeDeleted: (String) -> Unit,
+    onWinterThemeChanged: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     SharedAppThemeBottomSheet(
@@ -748,6 +750,8 @@ fun AppThemeBottomSheet(
         onSeedColorChanged = onSeedColorChanged,
         onCustomThemeAdded = onCustomThemeAdded,
         onCustomThemeDeleted = onCustomThemeDeleted,
+        winterThemeEnabled = uiState.appWinterThemeEnabled,
+        onWinterThemeChanged = onWinterThemeChanged,
         onDismiss = onDismiss
     )
 }

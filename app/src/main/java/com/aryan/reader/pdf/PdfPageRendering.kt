@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1538,7 +1539,8 @@ internal fun PdfPageRenderer(
                     magnifierZoomFactor
                 }
 
-                val popupPositionProvider = remember(pos, layoutCoordinates, density) {
+                val latestPopupPos = rememberUpdatedState(pos)
+                val popupPositionProvider = remember(layoutCoordinates, density) {
                     object : androidx.compose.ui.window.PopupPositionProvider {
                         override fun calculatePosition(
                             anchorBounds: androidx.compose.ui.unit.IntRect,
@@ -1548,7 +1550,7 @@ internal fun PdfPageRenderer(
                         ): androidx.compose.ui.unit.IntOffset {
                             val coords = layoutCoordinates ?: return androidx.compose.ui.unit.IntOffset.Zero
 
-                            val windowPos = coords.localToWindow(pos)
+                            val windowPos = coords.localToWindow(latestPopupPos.value)
                             val offsetPx = with(density) { magnifierOffsetAboveHandle.toPx() }
 
                             val x = (windowPos.x - popupContentSize.width / 2).toInt()

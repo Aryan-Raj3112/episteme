@@ -2,6 +2,7 @@ package com.aryan.reader.desktop
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.aryan.reader.shared.isProEntitlementActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -17,6 +18,10 @@ import java.util.Properties
 internal data class DesktopAccountProfile(
     val isProUser: Boolean = false,
     val credits: Int = 0,
+    // USD wallet (Android benchmark parity): migrated users spend
+    // balance_micros; legacy users keep spending credits.
+    val walletMicros: Long = 0L,
+    val walletMigrated: Boolean = false,
     val fetchedAtEpochMillis: Long = 0L
 )
 
@@ -71,9 +76,22 @@ internal class DesktopAccountProfileRepository(
                 throw IllegalStateException("Could not check account status: HTTP ${connection.responseCode}")
             }
             val fields = DesktopAccountJson.parseToJsonElement(text).jsonObject["fields"].jsonObjectOrNull()
+            val proSources = fields?.get("proEntitlements")
+                ?.jsonObjectOrNull()
+                ?.get("mapValue")
+                ?.jsonObjectOrNull()
+                ?.get("fields")
+                ?.jsonObjectOrNull()
             val profile = DesktopAccountProfile(
-                isProUser = fields?.booleanField("isPro") == true,
+                isProUser = isProEntitlementActive(
+                    isProFlag = fields?.booleanField("isPro") == true,
+                    legacy = proSources?.stringField("legacy"),
+                    googlePlayLifetime = proSources?.stringField("googlePlayLifetime"),
+                    appStoreLifetime = proSources?.stringField("appStoreLifetime"),
+                ),
                 credits = fields?.numberField("credits")?.toInt() ?: 0,
+                walletMicros = fields?.numberField("balance_micros")?.toLong() ?: 0L,
+                walletMigrated = fields?.booleanField("credits_migrated") == true,
                 fetchedAtEpochMillis = System.currentTimeMillis()
             )
             profile
@@ -95,6 +113,8 @@ internal class DesktopAccountProfileStore(
             DesktopAccountProfile(
                 isProUser = properties.getProperty("isProUser", "false").toBooleanStrictOrNull() ?: false,
                 credits = properties.getProperty("credits", "0").toIntOrNull() ?: 0,
+                walletMicros = properties.getProperty("walletMicros", "0").toLongOrNull() ?: 0L,
+                walletMigrated = properties.getProperty("walletMigrated", "false").toBooleanStrictOrNull() ?: false,
                 fetchedAtEpochMillis = properties.getProperty("fetchedAtEpochMillis", "0").toLongOrNull() ?: 0L
             )
         }.getOrNull()
@@ -106,6 +126,8 @@ internal class DesktopAccountProfileStore(
             setProperty("uid", uid)
             setProperty("isProUser", profile.isProUser.toString())
             setProperty("credits", profile.credits.toString())
+            setProperty("walletMicros", profile.walletMicros.toString())
+            setProperty("walletMigrated", profile.walletMigrated.toString())
             setProperty("fetchedAtEpochMillis", profile.fetchedAtEpochMillis.toString())
         }
         settingsFile.storePropertiesAtomically(properties, "Episteme desktop account profile")
@@ -125,6 +147,14 @@ private fun JsonObject?.booleanField(key: String): Boolean? {
         ?.jsonPrimitive
         ?.contentOrNull
         ?.toBooleanStrictOrNull()
+}
+
+private fun JsonObject.stringField(key: String): String? {
+    return this[key]
+        ?.jsonObjectOrNull()
+        ?.get("stringValue")
+        ?.jsonPrimitive
+        ?.contentOrNull
 }
 
 private fun JsonObject?.numberField(key: String): Double? {

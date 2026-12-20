@@ -29,6 +29,9 @@ import androidx.core.content.edit
 import androidx.media3.common.util.UnstableApi
 import com.aryan.reader.BuildConfig
 import com.aryan.reader.R
+import com.aryan.reader.shared.ReaderCloudTtsVoices
+import com.aryan.reader.shared.isReaderTtsFishReferenceId
+import com.aryan.reader.shared.normalizeReaderTtsSpeakerId
 import com.aryan.reader.shared.ui.sanitizeSharedMobileTtsSampleText
 import com.aryan.reader.shared.compareByNatural
 import com.aryan.reader.shared.patchReaderTtsWavHeader
@@ -64,61 +67,20 @@ internal const val TTS_SETTINGS_PREFS_NAME = "epub_reader_settings"
 internal const val TTS_SPEAKER_KEY = "tts_speaker"
 internal const val TTS_SPEAKER_NAME_KEY = "tts_speaker_name"
 
+/**
+ * Android benchmark view of the shared catalog (SU-3): the voice list and the speaker-id rule live
+ * in `commonMain` (`ReaderCloudTtsVoices` / [normalizeReaderTtsSpeakerId]) so they cannot drift
+ * from what iOS sends.
+ */
 data class GeminiVoice(val id: String, val name: String, val description: String)
 
-val GEMINI_TTS_SPEAKERS = listOf(
-    GeminiVoice("Zephyr", "Zephyr", "Bright, Higher pitch"),
-    GeminiVoice("Puck", "Puck", "Upbeat, Middle pitch"),
-    GeminiVoice("Charon", "Charon", "Informative, Lower pitch"),
-    GeminiVoice("Kore", "Kore", "Firm, Middle pitch"),
-    GeminiVoice("Fenrir", "Fenrir", "Excitable, Lower middle pitch"),
-    GeminiVoice("Leda", "Leda", "Youthful, Higher pitch"),
-    GeminiVoice("Orus", "Orus", "Firm, Lower middle pitch"),
-    GeminiVoice("Aoede", "Aoede", "Breezy, Middle pitch"),
-    GeminiVoice("Callirrhoe", "Callirrhoe", "Easy-going, Middle pitch"),
-    GeminiVoice("Autonoe", "Autonoe", "Bright, Middle pitch"),
-    GeminiVoice("Enceladus", "Enceladus", "Breathy, Lower pitch"),
-    GeminiVoice("Iapetus", "Iapetus", "Clear, Lower middle pitch"),
-    GeminiVoice("Umbriel", "Umbriel", "Easy-going, Lower middle pitch"),
-    GeminiVoice("Algieba", "Algieba", "Smooth, Lower pitch"),
-    GeminiVoice("Despina", "Despina", "Smooth, Middle pitch"),
-    GeminiVoice("Erinome", "Erinome", "Clear, Middle pitch"),
-    GeminiVoice("Algenib", "Algenib", "Gravelly, Lower pitch"),
-    GeminiVoice("Rasalgethi", "Rasalgethi", "Informative, Middle pitch"),
-    GeminiVoice("Laomedeia", "Laomedeia", "Upbeat, Higher pitch"),
-    GeminiVoice("Achernar", "Achernar", "Soft, Higher pitch"),
-    GeminiVoice("Alnilam", "Alnilam", "Firm, Lower middle pitch"),
-    GeminiVoice("Schedar", "Schedar", "Even, Lower middle pitch"),
-    GeminiVoice("Gacrux", "Gacrux", "Mature, Middle pitch"),
-    GeminiVoice("Pulcherrima", "Pulcherrima", "Forward, Middle pitch"),
-    GeminiVoice("Achird", "Achird", "Friendly, Lower middle pitch"),
-    GeminiVoice("Zubenelgenubi", "Zubenelgenubi", "Casual, Lower middle pitch"),
-    GeminiVoice("Vindemiatrix", "Vindemiatrix", "Gentle, Middle pitch"),
-    GeminiVoice("Sadachbia", "Sadachbia", "Lively, Lower pitch"),
-    GeminiVoice("Sadaltager", "Sadaltager", "Lively, Lower pitch"),
-    GeminiVoice("Sulafat", "Sulafat", "Warn, Middle pitch"),
-)
-
-internal fun normalizeTtsSpeakerId(speakerId: String?): String {
-    val cleanSpeakerId = speakerId?.trim()?.takeIf { it.isNotBlank() } ?: return DEFAULT_SPEAKER_ID
-    if (GEMINI_TTS_SPEAKERS.any { it.id == cleanSpeakerId }) return cleanSpeakerId
-    // Fish voices: BYOK reference_ids are UUID-shaped, worker catalog aliases
-    // use the documented `fish-` prefix (see worker/tts-worker.js).
-    if (cleanSpeakerId.length <= 64 &&
-        (isFishReferenceId(cleanSpeakerId) || cleanSpeakerId.startsWith("fish-"))
-    ) {
-        return cleanSpeakerId
-    }
-    return DEFAULT_SPEAKER_ID
+val GEMINI_TTS_SPEAKERS: List<GeminiVoice> = ReaderCloudTtsVoices.map {
+    GeminiVoice(it.id, it.name, it.description)
 }
 
-internal fun isFishReferenceId(value: String): Boolean {
-    val v = value.trim()
-    // Fish model IDs are 32-char hex without dashes (e.g. from the Fish voice
-    // library); dashed UUIDs are accepted too for forward compatibility.
-    return v.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) ||
-        v.matches(Regex("[0-9a-fA-F]{32}"))
-}
+internal fun normalizeTtsSpeakerId(speakerId: String?): String = normalizeReaderTtsSpeakerId(speakerId)
+
+internal fun isFishReferenceId(value: String): Boolean = isReaderTtsFishReferenceId(value)
 
 internal fun saveTtsSpeaker(context: Context, speakerId: String) {
     val prefs = context.getSharedPreferences(TTS_SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)

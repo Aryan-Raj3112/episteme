@@ -5,6 +5,7 @@
 
 package com.aryan.reader.shared.ui
 
+import com.aryan.reader.shared.isCloudTtsModelEnabled
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,6 +21,8 @@ import com.aryan.reader.shared.ReaderTtsCacheChapter
 import com.aryan.reader.shared.ReaderTtsCacheSummary
 import com.aryan.reader.shared.READER_TTS_AUDIO_SESSION_HANDOFF_GRACE_MS
 import com.aryan.reader.shared.ReaderTtsChunk
+import com.aryan.reader.shared.normalizeReaderTtsSpeakerId
+import com.aryan.reader.shared.shouldGiveUpSharedTtsChunkGeneration
 import com.aryan.reader.shared.ReaderTtsProgress
 import com.aryan.reader.shared.ReaderVoiceSampleState
 import com.aryan.reader.shared.readerTtsCacheDisplayLabel
@@ -122,10 +125,6 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     private val fileManager = NSFileManager.defaultManager
     private val cacheRoot: String = iosCloudTtsCacheRoot()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val audioDelegate = IosCloudAudioDelegate(
-        onFinished = { callbackPlayer, success -> onAudioFinished(callbackPlayer, success) },
-        onDecodeError = { callbackPlayer -> onAudioDecodeError(callbackPlayer) },
-    )
     private val interruptionMonitor = IosTtsAudioInterruptionMonitor(::handleAudioInterruption)
 
     override var state by mutableStateOf(ReaderCloudTtsState())
@@ -147,6 +146,14 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     // session never inherits another surface's voice or mode.
     private var sessionSpeakerId: String? = null
     private var sessionCloudAsserted = false
+    // Android benchmark (`PlaybackParameters`): the cloud player applies speed and pitch at
+    // playback time, so a slider move never re-synthesizes or restarts the chunk, and the audio
+    // cache stays independent of both. Observable because the overlay renders the sliders.
+    override val supportsSpeechParameters: Boolean get() = true
+    override var speechRate by mutableStateOf(1f)
+        private set
+    override var speechPitch by mutableStateOf(1f)
+        private set
     private var chunks: List<ReaderTtsChunk> = emptyList()
     private var bookTitle = ""
     // Observable because audiobook Listen projects its whole UI state out of these, and reads
@@ -161,7 +168,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     private var wantsPlayback = true
     private var interruptionState = LocalTtsInterruptionState()
     private var playbackContinuation: CompletableDeferred<Boolean>? = null
-    private var player: AVAudioPlayer? = null
+    private var player: IosCloudAudioPlayer? = null
     private var playJob: Job? = null
     // The audio session is kept active across a chapter hand-off (see playChunks); this releases
     // it once the hand-off window passes without a new chapter claiming it.
@@ -170,11 +177,19 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     // after the one playing is fetched while it plays, so the hand-off has
     // audio ready instead of a network round-trip of silence.
     private var prefetchJob: Job? = null
-    private val prefetchedAudio = mutableMapOf<Int, ByteArray>()
+    // Keyed by the chunk's cache path rather than by its index in `chunks`: the path is the
+    // chunk's identity (text + voice) within a session, so a skip to any chunk — forward or
+    // back — reuses whatever was already synthesized for that text instead of whatever
+    // happened to be prefetched for a particular position.
+    private val prefetchedAudio = mutableMapOf<String, ByteArray>()
     // Voice the kept prefetches were synthesized with. Skip keeps completed entries (same
     // chunks, same session voice), so reuse is gated on it: a voice change between prefetch
     // and skip must re-synthesize rather than play one chunk in the old voice.
     private var prefetchedSpeakerId: String? = null
+    // Android parity (`MAX_CHUNK_GENERATION_FAILURES`): a chunk is attempted twice before the
+    // session gives up, so one bad round-trip does not end read-aloud mid-chapter. Keyed by the
+    // chunk's cache path — its identity within the session — like the prefetch map.
+    private val chunkGenerationFailures = mutableMapOf<String, Int>()
     // Start-session stopwatch for ReaderTtsStart diagnostics: set at start(),
     // consumed at the first player.play(), cleared at stop().
     private var ttsStartMark: TimeMark? = null
@@ -254,6 +269,8 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         totalChapters: Int,
         speakerId: String?,
         cloudModeAsserted: Boolean,
+        speechRate: Float,
+        speechPitch: Float,
     ) {
         val readable = chunks.filter { it.spokenText.isNotBlank() }
         if (readable.isEmpty()) {
@@ -280,6 +297,8 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         // cloud decision, not whatever the reader's settings hold right now.
         this.sessionSpeakerId = speakerId?.ifBlank { null }
         this.sessionCloudAsserted = cloudModeAsserted
+        this.speechRate = speechRate.coerceIn(MIN_TTS_RATE, MAX_TTS_RATE)
+        this.speechPitch = speechPitch.coerceIn(MIN_TTS_PITCH, MAX_TTS_PITCH)
         this.activePlaybackSource = playbackSource
         this.activeTotalChapters = totalChapters
         this.currentChunkIndex = startChunkIndex.coerceIn(0, readable.lastIndex)
@@ -291,6 +310,9 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
             this.sessionSpendMicros = 0L
         }
         this.rateLimitRetriesLeft = 1
+        // A new session starts with a fresh budget (Android clears `chunkGenerationFailures` at
+        // session start).
+        chunkGenerationFailures.clear()
         val requestedSession = sessionId
         ttsStartMark = TimeSource.Monotonic.markNow()
         iosTtsStartLog(
@@ -362,6 +384,21 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     override fun skipNext() {
         if (chunks.isEmpty()) return
         restartAt((currentChunkIndex + 1).coerceAtMost(chunks.lastIndex))
+    }
+
+    /**
+     * Android benchmark (`SET_PLAYBACK_PARAMS_COMMAND` in CLOUD mode): apply the change to the
+     * player that is speaking right now. Nothing restarts, and the chunk's cached audio is
+     * reused because neither value is baked into the synthesis.
+     */
+    override fun setSpeechParameters(rate: Float, pitch: Float) {
+        speechRate = rate.coerceIn(MIN_TTS_RATE, MAX_TTS_RATE)
+        speechPitch = pitch.coerceIn(MIN_TTS_PITCH, MAX_TTS_PITCH)
+        player?.apply {
+            this.rate = speechRate
+            this.pitch = speechPitch
+        }
+        iosCloudTtsTraceLog("cloud.parameters", "rate=$speechRate pitch=$speechPitch")
     }
 
     override fun setVoice(identifier: String) {
@@ -479,10 +516,9 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
 
     private var samplePlayer: AVAudioPlayer? = null
     private var sampleJob: Job? = null
-    private val sampleDelegate = IosCloudAudioDelegate(
-        onFinished = { callbackPlayer, _ -> onSampleFinished(callbackPlayer) },
-        onDecodeError = { callbackPlayer -> onSampleFinished(callbackPlayer) },
-    )
+    private val sampleDelegate = IosSampleAudioDelegate { callbackPlayer ->
+        onSampleFinished(callbackPlayer)
+    }
 
     private fun sampleFile(voiceId: String): String =
         "$cacheRoot/voice_sample_${safeSpeakerId(voiceId)}.wav"
@@ -820,10 +856,30 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
                 }
                 iosCloudTtsTraceLog("cloud.loaded", "session=$requestedSession index=$currentChunkIndex bytes=${audio?.size ?: -1}")
                 if (audio == null || audio.size <= WAV_HEADER_SIZE) {
-                    iosCloudTtsTraceLog("cloud.loopBreak", "session=$requestedSession reason=empty-audio index=$currentChunkIndex")
-                    return
+                    val failures = recordChunkGenerationFailure(chunk)
+                    if (shouldGiveUpSharedTtsChunkGeneration(failures)) {
+                        iosCloudTtsTraceLog(
+                            "cloud.loopBreak",
+                            "session=$requestedSession reason=empty-audio index=$currentChunkIndex failures=$failures"
+                        )
+                        // The generation path reports its own reason; this covers a silent empty
+                        // result so the overlay never sits on a spinner forever.
+                        if (state.errorMessage == null) fail("Cloud TTS failed")
+                        return
+                    }
+                    iosCloudTtsTraceLog(
+                        "cloud.loopRetry",
+                        "session=$requestedSession index=$currentChunkIndex failures=$failures"
+                    )
+                    state = state.copy(errorMessage = null)
+                    // Retry the same chunk: `currentChunkIndex` does not advance here.
+                    continue
                 }
-                val played = playAudioAndWait(audio, requestedSession)
+                chunkGenerationFailures.remove(cacheFile(chunk))
+                // The player streams from the cached file (every path — cached, prefetched,
+                // freshly synthesized — writes it first), so the bytes above are only a
+                // size/validity check.
+                val played = playAudioAndWait(audio, NSURL.fileURLWithPath(cacheFile(chunk)), requestedSession)
                 iosCloudTtsTraceLog("cloud.played", "session=$requestedSession index=$currentChunkIndex ok=$played")
                 if (!played) return
                 if (requestedSession != sessionId) {
@@ -870,7 +926,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         // match: skip keeps entries across sessions, and a voice change in between must
         // re-synthesize rather than play one stale-voiced chunk.
         if (prefetchedSpeakerId == sessionSpeaker()) {
-            prefetchedAudio.remove(chunk.index)?.let { prefetched ->
+            prefetchedAudio.remove(file)?.let { prefetched ->
                 iosCloudTtsTraceLog("cloud.prefetchUse", "session=$requestedSession index=${chunk.index} bytes=${prefetched.size}")
                 return prefetched
             }
@@ -936,9 +992,9 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
 
     /**
      * Fish Audio synthesis (Android `FishRestTtsClient` parity). One request =
-     * one mp3 chunk, cached under the existing chunk filename (AVAudioPlayer
-     * sniffs content, so the `.wav` name is cosmetic and cache browsers keep
-     * working). Throws [FishRateLimited] so the loop can wait out the window
+     * one mp3 chunk, cached under the existing chunk filename (AVAudioFile and
+     * AVAudioPlayer both sniff content, so the `.wav` name is cosmetic and cache
+     * browsers keep working). Throws [FishRateLimited] so the loop can wait out the window
      * and retry once; all other failures go through [fail].
      */
     private suspend fun fishSynthesize(
@@ -982,6 +1038,9 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
                 put("temperature", 0.7)
                 put("top_p", 0.7)
                 put("repetition_penalty", 1.2)
+                // Synthesis stays at 1x: speed and pitch are applied by the player (like
+                // Android's PlaybackParameters), so one cached file serves every rate and
+                // changing the slider never costs a re-synthesis.
                 put("prosody", buildJsonObject {
                     put("speed", 1)
                     put("volume", 0)
@@ -1065,7 +1124,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         val model = settings.ttsModel.substringAfter(':').ifBlank { GEMINI_TTS_MODEL_LITE }
         iosCloudTtsTraceLog("cloud.geminiFetch", "session=$requestedSession model=$model textLen=${chunk.spokenText.length}")
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent" +
-            "?key=${urlEncode(settings.geminiKey)}"
+            "?key=${urlEncode(settings.apiKeyFor("gemini"))}"
         val body = buildJsonObject {
             put("contents", buildJsonArray {
                 add(buildJsonObject {
@@ -1083,7 +1142,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         }.toString()
         val response = try {
             withTimeout(CLOUD_TTS_TIMEOUT_MILLIS) {
-                IosReaderAiHttpClient.post(url, body, mapOf("x-goog-api-key" to settings.geminiKey))
+                IosReaderAiHttpClient.post(url, body, mapOf("x-goog-api-key" to settings.apiKeyFor("gemini")))
             }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
@@ -1144,7 +1203,11 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         return null
     }
 
-    private suspend fun playAudioAndWait(audio: ByteArray, requestedSession: Long): Boolean {
+    private suspend fun playAudioAndWait(
+        audio: ByteArray,
+        audioFileUrl: NSURL,
+        requestedSession: Long,
+    ): Boolean {
         cancelIdleAudioSessionTeardown()
         // Wait for the route: a chapter hand-off re-activates the session, and starting the
         // player before that finishes makes play() return false with no delegate callback —
@@ -1153,8 +1216,14 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         iosCloudTtsTraceLog("cloud.playEntry", "session=$requestedSession bytes=${audio.size} wantsPlayback=$wantsPlayback")
         val completed = CompletableDeferred<Boolean>()
         playbackContinuation = completed
-        val createdPlayer = AVAudioPlayer(data = audio.toNSData(), error = null)
-        val prepared = createdPlayer.prepareToPlay()
+        val createdPlayer = IosCloudAudioPlayer(
+            scope = scope,
+            onFinished = ::onAudioFinished,
+            onDecodeError = ::onAudioDecodeError,
+        )
+        createdPlayer.rate = speechRate
+        createdPlayer.pitch = speechPitch
+        val prepared = createdPlayer.prepare(audioFileUrl)
         iosCloudTtsTraceLog("cloud.playerReady", "session=$requestedSession prepared=$prepared duration=${createdPlayer.duration}")
         if (!prepared) {
             playbackContinuation = null
@@ -1162,7 +1231,6 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
             return false
         }
         player = createdPlayer
-        createdPlayer.delegate = audioDelegate
         state = state.copy(
             isLoading = false,
             isPlaying = wantsPlayback,
@@ -1239,6 +1307,13 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
      * actually speaking.
      */
     /** Drops any in-flight or completed prefetch; a new session never reuses one. */
+    private fun recordChunkGenerationFailure(chunk: ReaderTtsChunk): Int {
+        val key = cacheFile(chunk)
+        val failures = (chunkGenerationFailures[key] ?: 0) + 1
+        chunkGenerationFailures[key] = failures
+        return failures
+    }
+
     private fun cancelPrefetch() {
         prefetchJob?.cancel()
         prefetchJob = null
@@ -1255,10 +1330,11 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         prefetchJob = null
     }
 
-    private fun prefetchNextChunk(requestedSession: Long) {        if (!useStatelessRestBackend()) return
+    private fun prefetchNextChunk(requestedSession: Long) {
+        if (!useStatelessRestBackend()) return
         val nextIndex = currentChunkIndex + 1
         val nextChunk = chunks.getOrNull(nextIndex) ?: return
-        if (nextIndex in prefetchedAudio) return
+        if (cacheFile(nextChunk) in prefetchedAudio) return
         prefetchJob?.cancel()
         iosCloudTtsTraceLog("cloud.prefetchStart", "session=$requestedSession index=$nextIndex")
         prefetchJob = scope.launch(Dispatchers.Default) {
@@ -1279,7 +1355,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
             withContext(Dispatchers.Main.immediate) {
                 if (requestedSession != sessionId) return@withContext
                 if (audio != null && audio.size > WAV_HEADER_SIZE) {
-                    prefetchedAudio[nextIndex] = audio
+                    prefetchedAudio[cacheFile(nextChunk)] = audio
                     prefetchedSpeakerId = sessionSpeaker()
                     iosCloudTtsTraceLog("cloud.prefetchReady", "index=$nextIndex bytes=${audio.size}")
                 } else {
@@ -1317,7 +1393,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     private fun useStatelessRestBackend(): Boolean = useFishRest() || useGeminiRest()
 
     private fun startPlaybackMonitor(
-        activePlayer: AVAudioPlayer,
+        activePlayer: IosCloudAudioPlayer,
         completed: CompletableDeferred<Boolean>,
         requestedSession: Long,
     ): Job {
@@ -1330,7 +1406,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
                 if (requestedSession != sessionId) return@launch
                 val duration = activePlayer.duration
                 val position = activePlayer.currentTime
-                val playing = activePlayer.isPlaying()
+                val playing = activePlayer.isPlaying
                 // End detection comes first: a player that ran off the end on
                 // its own already reports isPlaying == false, so gating this on
                 // `playing` would miss exactly the case being recovered from.
@@ -1408,7 +1484,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         }
     }
 
-    private fun onAudioFinished(callbackPlayer: AVAudioPlayer, success: Boolean) {
+    private fun onAudioFinished(callbackPlayer: IosCloudAudioPlayer, success: Boolean) {
         val identityMatch = player === callbackPlayer
         val continuation = playbackContinuation
         iosCloudTtsTraceLog(
@@ -1425,7 +1501,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         }
     }
 
-    private fun onAudioDecodeError(callbackPlayer: AVAudioPlayer) {
+    private fun onAudioDecodeError(callbackPlayer: IosCloudAudioPlayer) {
         iosCloudTtsTraceLog(
             "cloud.delegateDecodeError",
             "identityMatch=${player === callbackPlayer} continuationActive=${playbackContinuation?.isActive}"
@@ -1493,7 +1569,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     }
 
     private suspend fun ensureConnected() {
-        val directKey = settings.geminiKey.takeIf { byokAvailable() }
+        val directKey = settings.apiKeyFor("gemini").takeIf { byokAvailable() }
         val url = if (directKey != null) {
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${urlEncode(directKey)}"
         } else {
@@ -1693,7 +1769,10 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         isSignedIn && !authToken.isNullOrBlank() && !byokAvailable() && !fishByokAvailable()
 
     /** Voice the running session speaks with: the calling surface's pick, else configured. */
-    private fun sessionSpeaker(): String = sessionSpeakerId ?: settings.ttsSpeakerId
+    // Android benchmark (`normalizeTtsSpeakerId` at every load/start): a stored id that outlived
+    // its catalog — most often a Fish reference id — falls back to the default instead of being
+    // sent verbatim, which made every Gemini request for that session fail.
+    private fun sessionSpeaker(): String = normalizeReaderTtsSpeakerId(sessionSpeakerId ?: settings.ttsSpeakerId)
 
     /** Cloud mode for session-scoped decisions: asserted per start, else the reader setting. */
     private fun sessionCloudMode(): Boolean = sessionCloudAsserted || cloudTtsModeEnabled()
@@ -1717,7 +1796,7 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
         settings.ttsModel.substringAfter(':', "").ifBlank { FISH_TTS_MODEL_DEFAULT }
 
     private fun cloudTtsModeEnabled(): Boolean =
-        com.aryan.reader.shared.isCloudTtsModelEnabled(settings.ttsModel)
+        settings.isCloudTtsModelEnabled()
 
     private fun hasActiveSession(): Boolean = chunks.isNotEmpty() && (state.isLoading || state.isPlaying || state.isPaused)
 
@@ -1972,20 +2051,25 @@ internal class IosSharedMobileCloudTts : SharedMobileEpubCloudTts {
     )
 }
 
-private class IosCloudAudioDelegate(
-    private val onFinished: (AVAudioPlayer, Boolean) -> Unit,
-    private val onDecodeError: (AVAudioPlayer) -> Unit,
+/** Completion/decode hook for the voice-sample preview, which only needs bytes at 1x. */
+private class IosSampleAudioDelegate(
+    private val onEnded: (AVAudioPlayer) -> Unit,
 ) : NSObject(), AVAudioPlayerDelegateProtocol {
     @ObjCSignatureOverride
     override fun audioPlayerDidFinishPlaying(player: AVAudioPlayer, successfully: Boolean) {
-        onFinished(player, successfully)
+        onEnded(player)
     }
 
     @ObjCSignatureOverride
     override fun audioPlayerDecodeErrorDidOccur(player: AVAudioPlayer, error: platform.Foundation.NSError?) {
-        onDecodeError(player)
+        onEnded(player)
     }
 }
+
+private const val MIN_TTS_RATE = 0.5f
+private const val MAX_TTS_RATE = 3f
+private const val MIN_TTS_PITCH = 0.5f
+private const val MAX_TTS_PITCH = 2f
 
 private fun iosCloudTtsCacheRoot(): String {
     val caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true)

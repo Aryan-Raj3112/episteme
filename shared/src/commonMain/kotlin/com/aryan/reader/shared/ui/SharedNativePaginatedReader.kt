@@ -86,6 +86,23 @@ internal enum class SharedPaginatedTapAction {
     NEXT_PAGE
 }
 
+internal enum class SharedNativeReaderTapAction {
+    READER_TAP,
+    CLEAR_SELECTION
+}
+
+/**
+ * A tap on the reader surface while a text selection is active must only clear that selection: it
+ * must not also toggle the chrome or turn a page. Android benchmark parity: the tap that dismisses
+ * the selection is consumed as a selection dismiss.
+ */
+internal fun sharedNativeReaderTapAction(hasActiveSelection: Boolean): SharedNativeReaderTapAction =
+    if (hasActiveSelection) {
+        SharedNativeReaderTapAction.CLEAR_SELECTION
+    } else {
+        SharedNativeReaderTapAction.READER_TAP
+    }
+
 internal fun sharedPaginatedTapAction(
     horizontalFraction: Float,
     tapToNavigateEnabled: Boolean,
@@ -441,8 +458,10 @@ fun SharedNativePaginatedReader(
     Box(
         modifier = modifier
             .readerHorizontalTapPointerInput { horizontalFraction, touchY ->
-                if (activeSelection == null) {
-                    onReaderHorizontalTap?.invoke(horizontalFraction, touchY) ?: onReaderTap()
+                when (sharedNativeReaderTapAction(activeSelection != null)) {
+                    SharedNativeReaderTapAction.CLEAR_SELECTION -> updateActiveSelection(null)
+                    SharedNativeReaderTapAction.READER_TAP ->
+                        onReaderHorizontalTap?.invoke(horizontalFraction, touchY) ?: onReaderTap()
                 }
             }
             .then(
@@ -1054,8 +1073,9 @@ fun SharedNativeVerticalReader(
     Box(
         modifier = modifier
             .readerChromeTapTogglePointerInput {
-                if (activeSelection == null) {
-                    onReaderTap()
+                when (sharedNativeReaderTapAction(activeSelection != null)) {
+                    SharedNativeReaderTapAction.CLEAR_SELECTION -> updateActiveSelection(null)
+                    SharedNativeReaderTapAction.READER_TAP -> onReaderTap()
                 }
             }
             .onGloballyPositioned { readerCoordinates = it }

@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aryan.reader.pdf.MagnifierTileSource
 import com.aryan.reader.shared.ui.SharedPdfMagnifier
-import timber.log.Timber
 
 /**
  * Android's adapter onto the shared magnifier lens. The lens, its sampling geometry and its tile
@@ -93,6 +92,5 @@ fun MagnifierComposable(
         },
         highlightColor = highlightColor,
         colorFilter = colorFilter,
-        onDebug = { Timber.d(it) },
     )
 }

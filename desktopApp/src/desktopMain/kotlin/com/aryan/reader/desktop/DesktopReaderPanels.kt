@@ -46,11 +46,11 @@ import com.aryan.reader.shared.GEMINI_CLOUD_TTS_MODEL
 import com.aryan.reader.shared.GEMINI_CLOUD_TTS_MODEL_ID
 import com.aryan.reader.shared.ReaderAiByokSettings
 import com.aryan.reader.shared.ReaderAiModelOption
-import com.aryan.reader.shared.ReaderAiModelOptions
 import com.aryan.reader.shared.ReaderAiResultState
 import com.aryan.reader.shared.ReaderCloudTtsVoices
 import com.aryan.reader.shared.ReaderExtrasState
 import com.aryan.reader.shared.ReaderTtsReplacementPreferences
+import com.aryan.reader.shared.textProviders
 import com.aryan.reader.shared.maskedReaderAiKey
 import com.aryan.reader.shared.ui.SharedMarkdownText
 import com.aryan.reader.shared.ui.SharedReaderPopupLayer
@@ -261,11 +261,19 @@ internal fun DesktopAiByokSettingsDialog(
                     )
                 }
 
+                // Only ids the user picked or typed: no baked-in model list.
+                val textModelOptions = sanitized.textProviders().flatMap { provider ->
+                    sanitized.customModels[provider.id].orEmpty().map {
+                        ReaderAiModelOption(provider.id, it.id, "${provider.label} · ${it.displayName}")
+                    }
+                }
+
                 if (sanitized.useOneModel) {
                     DesktopAiModelSelector(
                         title = readerString("ai_settings_all_features", "All AI features"),
                         description = readerString("ai_settings_all_features_desc", "Smart dictionary, summaries, and recaps all use this model."),
                         selectedId = sanitized.modelForAll,
+                        options = textModelOptions,
                         onSelected = { onSettingsChange(sanitized.copy(modelForAll = it)) }
                     )
                 } else {
@@ -273,18 +281,21 @@ internal fun DesktopAiByokSettingsDialog(
                         title = readerString("ai_settings_smart_dictionary", "Smart dictionary"),
                         description = readerString("ai_settings_smart_dictionary_desc", "Used when defining selected words or phrases."),
                         selectedId = sanitized.defineModel,
+                        options = textModelOptions,
                         onSelected = { onSettingsChange(sanitized.copy(defineModel = it)) }
                     )
                     DesktopAiModelSelector(
                         title = readerString("ai_settings_summaries", "Summaries"),
                         description = readerString("desktop_ai_settings_summaries_desc", "Used for EPUB summaries and PDF page summaries."),
                         selectedId = sanitized.summarizeModel,
+                        options = textModelOptions,
                         onSelected = { onSettingsChange(sanitized.copy(summarizeModel = it)) }
                     )
                     DesktopAiModelSelector(
                         title = readerString("ai_settings_recaps", "Recaps"),
                         description = readerString("ai_settings_recaps_desc", "Used for story recap generation."),
                         selectedId = sanitized.recapModel,
+                        options = textModelOptions,
                         onSelected = { onSettingsChange(sanitized.copy(recapModel = it)) }
                     )
                 }
@@ -332,7 +343,7 @@ private fun DesktopAiModelSelector(
     title: String,
     description: String,
     selectedId: String,
-    options: List<ReaderAiModelOption> = ReaderAiModelOptions,
+    options: List<ReaderAiModelOption>,
     onSelected: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
