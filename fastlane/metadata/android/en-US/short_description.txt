@@ -1,1 +1,1 @@
-A document reader for PDF and E-Books
+A document and e-book reader for PDF, EPUB, MOBI and FB2 files.
